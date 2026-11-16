@@ -1,0 +1,35 @@
+# Management Cluster (로컬 축소안, design.md §3.10)
+#   server-0 : 제어 평면 (워크로드 배치 가능)
+#   agent-0  : 플랫폼 워커  workload=platform
+#   agent-1  : CI 빌드 워커 workload=ci-build + taint dedicated=ci-build:NoSchedule
+#
+# k3s 이미지는 k3d 버전의 기본값을 쓴다. 1단계 실행 후 실제 버전을 docs/lab/local-k3d.md 에 기록한다.
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: mgmt
+servers: 1
+agents: 2
+network: telos-lab
+options:
+  k3d:
+    wait: true
+    timeout: "180s"
+  k3s:
+    extraArgs:
+      - arg: --disable=traefik          # Ingress 는 필요해질 때 따로 고른다
+        nodeFilters:
+          - server:*
+      - arg: --node-taint=dedicated=ci-build:NoSchedule
+        nodeFilters:
+          - agent:1
+    nodeLabels:
+      - label: workload=platform
+        nodeFilters:
+          - agent:0
+      - label: workload=ci-build
+        nodeFilters:
+          - agent:1
+  kubeconfig:
+    updateDefaultKubeconfig: false      # ~/.kube/config 를 건드리지 않는다
+    switchCurrentContext: false

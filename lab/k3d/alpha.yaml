@@ -1,0 +1,27 @@
+# Alpha Cluster (로컬 축소안, design.md §3.10)
+#   server-0 한 대가 제어 평면과 워커를 겸한다.
+#
+# Management 의 Argo CD 는 같은 Docker 네트워크에서 https://k3d-alpha-server-0:6443 으로 접근한다.
+# 그 이름이 API 서버 인증서에 들어가도록 tls-san 을 추가한다.
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: alpha
+servers: 1
+agents: 0
+network: telos-lab
+options:
+  k3d:
+    wait: true
+    timeout: "180s"
+  k3s:
+    extraArgs:
+      - arg: --disable=traefik
+        nodeFilters:
+          - server:*
+      - arg: --tls-san=k3d-alpha-server-0
+        nodeFilters:
+          - server:0
+  kubeconfig:
+    updateDefaultKubeconfig: false
+    switchCurrentContext: false

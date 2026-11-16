@@ -1,0 +1,810 @@
+# Telos: 멀티 클러스터 GitOps 배포 플랫폼 설계
+
+> 개인 설계 메모. GitHub 소스 변경을 Jenkins가 빌드하고, Management Cluster의 Argo CD가 독립된 Alpha Cluster에 배포하는 플랫폼을 처음부터 설계한다. 첫 실습의 완료 기준은 **소스 커밋 하나에서 출발해 Alpha에서 실행 중인 이미지까지 추적하고, 이전 버전으로 복구하는 것**이다.
+>
+> **이름.** Telos(텔로스)는 그리스 철학에서 어떤 활동이 지향하는 목적, 완성을 뜻한다. 이 플랫폼에서 배포의 완료는 개발자가 고른 환경에서 의도한 버전이 정상 동작하는 상태이고, 커밋·빌드·동기화는 그 목적에 이르는 단계다. 그래서 상태 표시도 "CI 성공"이 아니라 "배포 정상"을 끝으로 둔다(§4.2-6).
+
+---
+
+## 0) 목적 (Goal)
+
+- 사용자는 저장소와 배포 환경만 고르고, 빌드 도구·실행 위치·자격 증명·배포 경로는 플랫폼이 관리하는 **셀프서비스 CI/CD 경로**를 만든다.
+- 빌드(CI)와 배포(CD)의 권한을 분리해, **어느 한 구성요소가 뚫려도 피해가 그 구성요소의 책임 범위에서 멈추도록** 신뢰 경계를 설계한다.
+- 개인 환경(로컬 VM)에서 같은 흐름을 재현하고, 이후 Beta·Prod 클러스터를 같은 규약으로 추가할 수 있게 한다.
+
+---
+
+## 1) 결론 요약 (TL;DR)
+
+1. **CI는 이미지와 Git 변경까지, CD는 Argo CD만.** Jenkins는 어떤 대상 클러스터에도 접근하지 않고, Argo CD도 클러스터마다 범위를 제한한 전용 계정으로만 접근한다.
+2. **배포 경계는 세 겹으로 둔다.** GitOps 저장소의 브랜치 보호, Argo CD AppProject, 대상 클러스터의 RBAC와 어드미션 정책. 어느 한 겹만으로 권한을 판단하지 않는다.
+3. **추적과 복구의 단위는 서명된 digest다.** 소스 SHA, 빌드 ID, 이미지 digest, Git 리비전을 하나로 잇고, 복구는 항상 Git revert로 한다.
+
+---
+
+## 2) 배경 (Context)
+
+### 2.1 설계 표기 규약
+
+| 표기 | 의미 |
+|---|---|
+| **[확정]** | 이 설계의 전제. 바꾸려면 문서를 고쳐야 한다 |
+| **[제안]** | 초기 구현안. 실습 결과로 바뀔 수 있다 |
+| **[미결정]** | 구축 전 또는 해당 단계 전에 선택한다. 선택 기준은 §8에 둔다 |
+| **(라이브 미검증)** | 설계만 되어 있고 실제 환경에서 확인하지 않은 항목 |
+
+현재 이 문서의 모든 항목은 **(라이브 미검증)** 상태다. 단계별 실측 결과가 나오면 해당 항목에서 표기를 지운다.
+
+### 2.2 범위
+
+| 범위 안 | 범위 밖 |
+|---|---|
+| 소스 → 빌드 → 이미지 → GitOps → Alpha 배포 → 복구 | 상태 저장 워크로드의 DB 마이그레이션 자동화 |
+| Management·Alpha 두 클러스터의 신뢰 경계 | Beta·Prod의 실제 구축 (등록 규약만 정의) |
+| 빌드 노드 격리, 이미지 서명·검증, 드리프트 통제 | 멀티 테넌트 과금 |
+| Telos 포털의 역할, 경계, 권한 모델 (§3.11) | 포털 화면 상세 설계 (별도 문서) |
+
+### 2.3 결정 현황
+
+| 상태 | 항목 |
+|---|---|
+| **[확정]** | 소스와 GitOps 배포 정의는 GitHub에서 관리한다. 소스 저장소와 GitOps 저장소는 분리한다. |
+| **[확정]** | Jenkins Controller는 플랫폼 노드에서 실행하고, Kubernetes Plugin이 빌드마다 전용 빌드 노드에 임시 Agent Pod를 만든다. |
+| **[확정]** | Management Cluster는 Platform Worker 3대와 CI Build Worker 1대로 구성한다. 첫 배포 대상은 자체 제어 평면을 가진 Alpha Cluster이고, Beta·Prod는 같은 등록 규약으로 추후 추가한다. |
+| **[확정]** | Argo CD는 Management에 하나만 둔다(hub-spoke). Jenkins에는 어떤 대상 클러스터 권한도 주지 않는다. |
+| **[확정]** | Argo CD의 대상 클러스터 계정은 cluster-admin을 쓰지 않는다. `default` AppProject는 쓰지 않는다. |
+| **[확정]** | Management(Argo CD, Jenkins) 장애를 이유로 대상 클러스터의 워크로드를 바꾸지 않는다. 신규 배포만 멈춘다. |
+| **[확정]** | 롤백은 Git revert로만 한다. 클러스터에 직접 적용한 변경은 break-glass 절차 밖에서는 허용하지 않는다. |
+| **[확정]** | 사용자의 진입점은 **Telos 포털 하나**다. Jenkins, Argo CD, Harbor, Grafana의 웹 UI는 운영자 전용이며 사용자에게 노출하지 않는다(§3.11). |
+| **[확정]** | 레지스트리는 **Harbor**를 쓴다(§3.12). |
+| **[제안]** | 7 VM 실습 사양, 단일 Jenkins Controller, BuildKit rootless, cosign 키 기반 서명, Kyverno 이미지 검증, Keycloak·OpenBao·ESO, Prometheus·Grafana·Loki. |
+| **[미결정]** | 호스트와 Kubernetes 배포판, OpenBao 인증 방식(JWT·Kubernetes), 포털 구현 기술, 테넌트 격리 수준, Beta·Prod 승인 규칙과 RTO·RPO 수치. |
+
+---
+
+## 3) 설계/구조 (Design)
+
+### 3.1 전체 구조
+
+실선은 첫 배포 경로, 점선은 향후 등록할 클러스터다.
+
+```mermaid
+flowchart LR
+    Src["GitHub 소스 저장소"] -->|"Webhook (서명 검증)"| J
+    subgraph mgmt ["Management Cluster"]
+        subgraph plat ["Platform Worker x3"]
+            J["Jenkins Controller"]
+            Argo["Argo CD"]
+            Bao["OpenBao"]
+            KC["Keycloak"]
+        end
+        MAPI["Management API"]
+        subgraph build ["CI Build Worker x1"]
+            Agent["임시 Agent Pod"]
+        end
+        J -->|"Pod 생성 요청 (ci 네임스페이스 한정)"| MAPI
+        MAPI -->|"taint/toleration 으로 전용 배치"| Agent
+    end
+    Src -->|"체크아웃"| Agent
+    Agent -->|"push + 서명"| Reg[("레지스트리")]
+    Agent -->|"digest 반영 (봇 계정)"| GitOps["GitHub GitOps 저장소"]
+    GitOps -->|"조회"| Argo
+    Argo -->|"동기화 (범위 제한 SA + CA 검증)"| Alpha["Alpha Cluster"]
+    Reg -->|"digest pull + 서명 검증"| Alpha
+    Alpha -->|"ESO: Secret 조회"| Bao
+    Argo -.->|"향후"| Future["Beta / Prod"]
+```
+
+### 3.2 구성요소 배치
+
+| 구성요소 | 위치 | 책임 | 상태 |
+|---|---|---|---|
+| GitHub (소스·GitOps) | 외부 | 소스 이력과 환경별 배포 이력 분리. 저장소 연결은 설치 범위를 제한할 수 있는 GitHub App | [확정] |
+| Jenkins Controller + Kubernetes Plugin | Management 플랫폼 노드 | 대기열과 Agent 수명 관리. Controller 1개, 내장 노드 executor 0개 | [확정] |
+| Jenkins Agent (Gradle/Maven, BuildKit) | Management 빌드 노드 | 빌드별 작업 공간에서 테스트, 이미지 생성, 서명, GitOps 변경 | [제안] |
+| Shared Library, JCasC, Job DSL | GitHub에 정의 | 공통 빌드 절차, Controller 설정, Job 생성을 버전 관리. 플러그인 버전도 고정해 복구 대상에 포함 | [제안] |
+| Argo CD | Management 플랫폼 노드 | 환경별 Application과 AppProject로 Git 경로와 대상 클러스터·네임스페이스를 연결 | [확정] |
+| Harbor | Management 플랫폼 노드 (amd64 환경). arm64 로컬 실습은 클러스터 밖 별도 서버(§3.12) | 프로젝트별 robot 계정으로 CI push, 대상 클러스터 pull. cosign 서명 보관, 취약점 스캔, 태그 불변·보존 정책 | [확정] |
+| Keycloak + PostgreSQL | Management 플랫폼 노드 | Jenkins·Argo CD·Grafana OIDC 로그인. 서비스별 DB 계정 분리 | [제안] |
+| OpenBao + ESO | OpenBao는 Management, ESO는 각 대상 클러스터 | 클러스터별 인증 역할로 허용 경로만 읽어 해당 네임스페이스에 Secret 동기화 | [제안] |
+| Kyverno | 각 대상 클러스터 | 서명 검증, digest 강제, 특권 컨테이너 차단 | [제안] |
+| Prometheus, Grafana, Loki | Management, 수집기는 대상 클러스터 | 빌드 대기·Agent 자원·배포 상태·드리프트 수집 | [제안] |
+| Telos 포털 (UI + API) | Management 플랫폼 노드 | 사용자 단일 진입점. 저장소 연결, 환경 선택, 빌드 실행, 배포 추적(소스 SHA → 빌드 → digest → 리비전 → 상태), 롤백 요청 (§3.11) | 방향 [확정], 구현 [제안] |
+| 사용자 애플리케이션 | Alpha 워커 | 첫 워크로드는 상태 없는 서비스 하나 | [확정] |
+
+### 3.3 클러스터 식별과 등록
+
+#### 3.3.1 클러스터 식별자
+
+- 대상 클러스터마다 **변경하지 않는 `CLUSTER_ID`** 를 둔다 (`alpha`, `beta`, `prod`). RFC 1123 라벨 형식이다.
+- 이 값은 kubeconfig 컨텍스트 이름, API 주소, DNS 이름에서 유추하지 않는다. 클러스터 생성 시 인벤토리에 적고 그 값을 그대로 쓴다.
+- 클러스터를 새로 만들면 새 ID를 받는다. 같은 ID를 재사용하려면 이전 클러스터의 폐기를 먼저 끝낸다.
+- Argo CD 클러스터 Secret의 `name`과 라벨에 같은 ID를 쓴다. 나중에 ApplicationSet cluster generator가 이 라벨로 대상을 고른다.
+
+```yaml
+# Argo CD 클러스터 등록 Secret (Management, argocd 네임스페이스)
+apiVersion: v1
+kind: Secret
+metadata:
+  name: cluster-alpha
+  namespace: argocd
+  labels:
+    argocd.argoproj.io/secret-type: cluster
+    telos.lab/cluster-id: alpha
+    telos.lab/environment: development
+type: Opaque
+stringData:
+  name: alpha
+  server: https://<alpha-api>:6443
+  config: |
+    {
+      "bearerToken": "<OpenBao 또는 수동 주입. Git 커밋 금지>",
+      "tlsClientConfig": {
+        "insecure": false,
+        "caData": "<Alpha CA base64>"
+      }
+    }
+```
+
+이 Secret은 Git에 넣지 않는다. 등록 스크립트가 OpenBao에서 값을 읽어 만들거나, ESO가 Management 쪽에서 동기화한다. [제안]
+
+#### 3.3.2 Argo CD의 대상 클러스터 권한
+
+`argocd cluster add` 기본 동작은 대상 클러스터에 전체 권한 ServiceAccount를 만든다. 이 설계에서는 쓰지 않는다. 대상 클러스터에 아래를 미리 만들고 그 토큰만 등록한다. [확정]
+
+| 역할 | 범위 | 권한 |
+|---|---|---|
+| `argocd-deployer` (ClusterRole) | 클러스터 전체 | 네임스페이스·CRD 조회(`get`, `list`, `watch`)만. 상태 표시와 리소스 탐색용 |
+| `argocd-deployer` (Role, 네임스페이스마다) | `app-*` 네임스페이스 | 앱 리소스(Deployment, Service, ConfigMap, Ingress, HPA, ExternalSecret 등) 생성·수정·삭제 |
+| `argocd-platform` (ClusterRole, 별도 SA) | 플랫폼 애드온 | CRD·ClusterRole·Namespace 생성이 필요한 플랫폼 앱 전용. AppProject `platform-alpha`에서만 사용 |
+
+한 클러스터에 SA를 두 개 두고 Argo CD에 같은 서버를 두 번 등록하는 대신, **[미결정]** 으로 둔다.
+- 1안: 플랫폼 애드온은 클러스터 부트스트랩 스크립트가 설치하고, Argo CD에는 앱 권한만 준다.
+- 2안: 플랫폼 SA 하나로 등록하고 AppProject로 앱 쪽을 좁힌다. 이때 대상 클러스터 RBAC 한 겹이 사라지므로 Kyverno 정책을 더 엄격히 둔다.
+
+#### 3.3.3 토큰 수명과 회전
+
+| 항목 | 1차 실습 [제안] | 이후 [제안] |
+|---|---|---|
+| 토큰 종류 | `kubectl create token --duration` 으로 만든 기한 있는 토큰 (API 서버의 최대 만료 설정을 먼저 확인) | 회전을 자동화한 짧은 수명 토큰, 또는 exec 기반 인증 |
+| 회전 주기 | [미결정]. 만료 전에 수동 회전 (§7 Runbook R3) | 자동 회전과 만료 알림 |
+| 저장 위치 | OpenBao `kv/clusters/<CLUSTER_ID>/argocd` | 동일 |
+| 금지 | Git, CI 로그, 채팅, 티켓 첨부에 토큰·kubeconfig를 남기지 않는다. 내보낸 파일은 디렉터리 0700, 파일 0600 | 동일 |
+
+#### 3.3.4 클러스터 등록 상태
+
+```mermaid
+flowchart LR
+    P["requested<br/>등록 요청"] --> V["verified<br/>소유·ID 중복 확인"]
+    V --> A["active<br/>배포 대상"]
+    A --> D["degraded<br/>헬스 실패"]
+    D --> A
+    A --> Q["quarantined<br/>자격 의심·ID 충돌"]
+    D --> Q
+    Q -->|"새 자격 + 승인"| A
+    A --> DR["draining<br/>신규 배포 중단"]
+    Q --> DR
+    DR --> R["revoked<br/>자격 폐기 확인"]
+```
+
+- `active` 이고 헬스 확인을 통과한 클러스터만 신규 배포 대상이다.
+- `revoked` 는 자격 폐기를 확인한 뒤에만 표시한다. 등록 기록은 지우지 않는다.
+- 1차 실습에서는 이 상태를 별도 시스템 없이 Argo CD 클러스터 Secret 라벨(`telos.lab/state`)과 운영 기록으로 관리한다. [제안]
+
+### 3.4 배포 경계: AppProject
+
+`default` 프로젝트는 원본 저장소·대상·리소스 제한이 전부 열려 있어, 저장소에 들어온 Application 하나가 어디에든 무엇이든 배포할 수 있다. 프로젝트를 용도별로 나눈다. [확정]
+
+| AppProject | 대상 | 클러스터 범위 리소스 | 용도 |
+|---|---|---|---|
+| `platform-mgmt` | Management 내부 네임스페이스 | 허용 | Argo CD 자체, Jenkins, OpenBao 등 |
+| `platform-alpha` | Alpha 플랫폼 네임스페이스 | 필요한 것만 화이트리스트 | ESO, Kyverno, DNS 등 애드온 |
+| `apps-alpha` | Alpha `app-*` | 금지 | 사용자 애플리케이션 |
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: apps-alpha
+  namespace: argocd
+spec:
+  description: Alpha 사용자 애플리케이션. 클러스터 범위 리소스 금지.
+  sourceRepos:
+    - https://github.com/<org>/telos-gitops.git      # 와일드카드 금지
+  destinations:
+    - name: alpha                                       # 클러스터 Secret 의 name
+      namespace: app-*
+  clusterResourceWhitelist: []                          # Namespace, ClusterRole, CRD 생성 불가
+  namespaceResourceBlacklist:
+    - group: ""
+      kind: ResourceQuota                               # 쿼터는 플랫폼이 관리
+    - group: rbac.authorization.k8s.io
+      kind: RoleBinding                                 # 권한 부여는 플랫폼이 관리
+  orphanedResources:
+    warn: true                                          # 수동 생성 리소스 탐지
+  roles:
+    - name: app-team-readonly
+      policies:
+        - p, proj:apps-alpha:app-team-readonly, applications, get, apps-alpha/*, allow
+      groups:
+        - app-developers                                # Keycloak 그룹
+```
+
+- AppProject는 **Application보다 먼저** 만든다. 존재하지 않는 프로젝트를 가리키는 Application은 거부되므로 부트스트랩 순서가 곧 요구사항이다.
+- AppProject 자체도 GitOps로 관리하고, 그 Application은 `platform-mgmt` 프로젝트에 둔다.
+- Keycloak 그룹이 Argo CD RBAC에 매핑되지 않으면 기본 권한은 없음으로 둔다(`policy.default: ""`). [제안]
+
+### 3.5 GitOps 저장소 구조와 쓰기 권한
+
+```text
+telos-gitops/
+├── projects/                  # AppProject (platform-mgmt 이 동기화)
+├── clusters/
+│   ├── mgmt/                  # Management 플랫폼 앱
+│   └── alpha/
+│       ├── platform/          # Alpha 애드온 (platform-alpha)
+│       └── apps/
+│           └── <app>/
+│               ├── kustomization.yaml
+│               └── image.yaml   # digest 와 추적 정보만 담는 파일
+└── bootstrap/                 # app-of-apps 루트
+```
+
+`image.yaml` 은 CI가 고치는 유일한 파일이다. 사람이 고치는 매니페스트와 CI가 고치는 값을 분리해 충돌과 리뷰 부담을 줄인다.
+
+```yaml
+# clusters/alpha/apps/<app>/image.yaml (CI 봇이 갱신)
+images:
+  - name: app
+    newName: <registry>/<team>/<app>
+    digest: sha256:<index-digest>
+# 추적 정보 (kustomize commonAnnotations 로 Pod 에 전파)
+commonAnnotations:
+  telos.lab/source-sha: "<소스 커밋 SHA>"
+  telos.lab/build-id: "<Jenkins 빌드 번호>"
+```
+
+| 환경 | 쓰기 방식 | 봇 권한 | 상태 |
+|---|---|---|---|
+| Alpha | 봇이 `main`에 직접 커밋 | `clusters/alpha/apps/**` 경로만 (CODEOWNERS + 브랜치 보호 규칙) | [제안] |
+| Beta·Prod | 봇은 PR만 연다. 사람이 승인해 병합 | 봇 계정을 보호 브랜치 push 허용 목록에서 제외 | [확정] |
+
+- 봇 자격 증명은 GitOps 저장소 하나에만 설치된 GitHub App의 설치 토큰(1시간 수명)이다. Jenkins Credential에는 App 개인키를 두지 않고, 신뢰된 게시 단계에서만 OpenBao에서 받아 토큰으로 바꾼다. [제안]
+- 대안은 §8의 Argo CD Image Updater.
+
+### 3.6 신뢰 경계와 자격 증명 방향
+
+```mermaid
+flowchart LR
+    subgraph mgmt ["Management Cluster"]
+        J["Jenkins"]
+        Ag["Agent Pod"]
+        Argo["Argo CD"]
+        Bao["OpenBao"]
+    end
+    subgraph alpha ["Alpha Cluster"]
+        AAPI["Alpha API"]
+        ESO["ESO"]
+        Kyv["Kyverno"]
+    end
+    GH["GitHub"]
+    Reg[("레지스트리")]
+
+    J -->|"1. Pod 관리 (ci 네임스페이스)"| Ag
+    Ag -->|"2. push 토큰 (게시 단계만)"| Reg
+    Ag -->|"3. GitHub App 토큰 (게시 단계만)"| GH
+    Argo -->|"4. 범위 제한 SA 토큰 + CA"| AAPI
+    ESO -->|"5. 클러스터별 역할로 조회"| Bao
+    Bao -.->|"6. TokenReview (k8s auth 선택 시)"| AAPI
+    Kyv -->|"7. 서명 공개키로 검증"| Reg
+```
+
+| # | 주체 → 대상 | 자격 증명 | 차단해야 하는 것 |
+|---|---|---|---|
+| 1 | Jenkins → Management API | ci 네임스페이스 Role | 다른 네임스페이스 Pod 생성, Secret 조회 |
+| 2·3 | Agent → 레지스트리·GitHub | 게시 단계에서만 주입하는 짧은 수명 토큰 | PR 빌드·테스트 단계에서의 접근 |
+| 4 | Argo CD → Alpha API | §3.3.2 범위 제한 SA | cluster-admin, `insecure: true` |
+| 5 | Alpha ESO → OpenBao | Alpha 전용 인증 역할 | 다른 클러스터 경로 읽기 |
+| 6 | OpenBao → Alpha API | OpenBao가 TokenReview를 호출할 계정 | (JWT 인증을 고르면 이 경로 자체가 없음) |
+| 7 | Alpha Kyverno → 레지스트리 | 서명 조회 (pull 자격) | 쓰기 권한 |
+
+**OpenBao 인증 방식 [미결정]**
+
+| 방식 | 동작 | 장점 | 비용 |
+|---|---|---|---|
+| Kubernetes auth | ESO가 낸 SA 토큰을 OpenBao가 Alpha API의 TokenReview로 확인 | 토큰 폐기가 즉시 반영됨 | Management → Alpha API 경로와 TokenReview 계정이 하나 더 필요 |
+| JWT auth (권장) | Alpha SA 토큰 서명을 OpenBao가 공개키로 직접 확인. 공개키는 `jwt_validation_pubkeys`로 등록 | 역방향 네트워크 경로가 없음 | Alpha SA 서명키를 바꾸면 OpenBao 설정도 갱신. 토큰 폐기는 만료까지 유효 |
+
+### 3.7 빌드 노드 격리
+
+빌드 노드에 라벨 `workload=ci-build`, 테인트 `dedicated=ci-build:NoSchedule`를 둔다. 플랫폼 Pod는 `workload=platform` 라벨을 선택한다. 아래는 Jenkins Agent Pod 템플릿이다. [제안]
+
+```yaml
+apiVersion: v1
+kind: Pod
+spec:
+  nodeSelector:
+    workload: ci-build
+  tolerations:
+    - key: dedicated
+      operator: Equal
+      value: ci-build
+      effect: NoSchedule
+  automountServiceAccountToken: false     # Agent 는 Kubernetes API 를 쓰지 않는다
+  securityContext:
+    runAsNonRoot: true
+    seccompProfile:
+      type: Unconfined                    # rootless BuildKit 요구. 호환성 실험 후 범위 축소
+  containers:
+    - name: jnlp
+      resources:
+        requests: { cpu: 200m, memory: 256Mi }
+        limits: { memory: 512Mi }
+    - name: build
+      image: <gradle 또는 maven 이미지>@sha256:<digest>
+      resources:
+        requests: { cpu: "1", memory: 2Gi, ephemeral-storage: 5Gi }
+        limits: { memory: 4Gi, ephemeral-storage: 10Gi }
+    - name: buildkit
+      image: moby/buildkit:<버전>-rootless@sha256:<digest>
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+      resources:
+        requests: { cpu: "1", memory: 2Gi, ephemeral-storage: 10Gi }
+        limits: { memory: 4Gi, ephemeral-storage: 20Gi }
+```
+
+- 호스트 Docker 소켓, `privileged: true`, hostPath는 Kyverno로 ci 네임스페이스에서도 막는다. rootless BuildKit의 seccomp·AppArmor 요구는 배포판마다 다르므로 실험으로 범위를 좁힌다. (라이브 미검증)
+- 빌드 노드가 가득 차면 후속 빌드는 대기한다. 동시 빌드 한도는 Kubernetes Plugin의 container cap으로 정하고, 1차 실습은 1로 둔다.
+- 대안 빌드 도구는 §8에 둔다.
+
+### 3.8 이미지 공급망: digest, 서명, 검증
+
+| 단계 | 규칙 | 상태 |
+|---|---|---|
+| 기반 이미지 | 빌드 이미지·기반 이미지 모두 `tag@sha256:digest`로 고정 | [제안] |
+| 게시 | push 결과로 받은 **index digest**(멀티 아키텍처 매니페스트 목록의 digest)를 기록한다. 플랫폼별 digest를 기록하면 다른 아키텍처 노드에서 pull이 깨진다 | [확정] |
+| 서명 | 게시 단계에서 cosign으로 digest에 서명한다. Jenkins는 OIDC 신원 발급자가 아니므로 **키 기반 서명**을 쓰고, 개인키는 OpenBao Transit 또는 KMS에 둔다 | [제안] |
+| SBOM | 빌드 시 SBOM을 만들어 이미지에 attestation으로 붙인다. 형식은 [미결정] | [제안] |
+| 배포 시 검증 | Alpha Kyverno가 `app-*` 네임스페이스에서 서명 검증과 digest 사용을 강제한다 | [제안] |
+
+```yaml
+# Alpha: 서명되지 않았거나 digest 가 아닌 이미지는 거부 (Kyverno 버전별 필드 확인 필요)
+apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata:
+  name: verify-app-images
+spec:
+  validationFailureAction: Enforce
+  webhookTimeoutSeconds: 15
+  rules:
+    - name: verify-signature
+      match:
+        any:
+          - resources:
+              kinds: [Pod]
+              namespaces: ["app-*"]
+      verifyImages:
+        - imageReferences:
+            - "harbor.telos.internal/*"
+          mutateDigest: false
+          verifyDigest: true          # digest 없는 참조 거부
+          required: true
+          attestors:
+            - entries:
+                - keys:
+                    publicKeys: |-
+                      -----BEGIN PUBLIC KEY-----
+                      <cosign 공개키>
+                      -----END PUBLIC KEY-----
+```
+
+### 3.9 테스트베드와 사양
+
+| 환경 | 선택할 때 | 따로 검증할 것 |
+|---|---|---|
+| 개인 PC의 kind | 32 GB급 Mac에서 저장소 연결, Agent 수명, 노드 배치, 원격 동기화를 빠르게 반복 | 노드가 호스트 자원을 공유한다. Apple Silicon에서는 Agent·배포 이미지 아키텍처와 index digest를 확인 |
+| Linux VM + k3s | 설치 부담을 줄이고 CI/CD 경로부터 검증 | 기본 Ingress·스토리지 구성, 노드 이동 시 볼륨 복구 |
+| Linux VM + kubeadm | CNI, 노드 가입, 인증서, 업그레이드, 장애 대응까지 직접 검증 | 제어 평면 백업과 복구를 운영자가 관리 |
+| AWS EKS | IAM, Pod Identity, ECR, ALB, 빌드 노드 자동 확장이 목표일 때 | 계정·네트워크·비용을 따로 산정 |
+
+**VM 기반 기능 검증 시작값** [제안]. 두 제어 평면 모두 단일 노드이고 Alpha 워커도 1대라, 이 구성의 복구 실험은 서비스 중단을 동반할 수 있다.
+
+| VM | 수량 | vCPU | RAM | 디스크 |
+|---|---:|---:|---:|---:|
+| Management 제어 평면 | 1 | 2 | 3 GB | 30 GB |
+| Management 플랫폼 워커 | 3 | 2 | 4 GB | 40 GB |
+| Management 빌드 워커 | 1 | 4 | 8 GB | 80 GB |
+| Alpha 제어 평면 | 1 | 2 | 2 GB | 25 GB |
+| Alpha 워커 | 1 | 2 | 4 GB | 40 GB |
+| **합계** | **7** | **16** | **29 GB** | **295 GB** |
+
+- 단일 물리 호스트 권장 시작점은 **RAM 48~64 GB, SSD 500 GB 이상**과 별도 백업 공간이다.
+- 플랫폼 워커 RAM 합계 12 GB는 Jenkins, Argo CD, Keycloak, PostgreSQL, OpenBao, 관측 스택이 모두 올라가면 빠듯하다. 단계별로 올리고, **3단계와 6단계 완료 시점에 노드별 메모리 사용량을 다시 재서** 워커를 6 GB로 올릴지 정한다. Harbor는 3단계부터 쓰므로 플랫폼 워커 메모리 산정에 포함한다.
+
+### 3.10 로컬 실습 프로필 (24 GB Mac)
+
+7 VM 구성이 들어가지 않는 개인 Mac에서는 k3d로 토폴로지를 줄여 1~4단계를 검증한다. 노드 대응, 메모리 예산, 검증 가능 범위는 [로컬 실습 프로필](lab/local-k3d.md), 선택 근거는 [ADR 0001](adr/0001-local-lab-on-k3d.md)에 둔다. [제안]
+
+| 설계 구성 | 로컬 축소안 |
+|---|---|
+| Management 제어 평면 + 플랫폼 워커 3대 | `k3d-mgmt-server-0` + `k3d-mgmt-agent-0` (`workload=platform`) |
+| CI 빌드 워커 | `k3d-mgmt-agent-1` (`workload=ci-build`, 테인트) |
+| Alpha 제어 평면 + 워커 | `k3d-alpha-server-0` 한 대 |
+
+### 3.11 Telos 포털
+
+#### 3.11.1 원칙
+
+- 개발자는 **포털 하나만** 쓴다. 저장소 연결부터 배포 확인, 롤백 요청까지 OSS 도구 화면을 오가지 않는다. [확정]
+- Jenkins, Argo CD, Harbor, Grafana의 웹 UI는 **운영자 전용**이다. 사설 경로에만 열고, 포털에서 사용자에게 링크로 노출하지 않는다. 운영자는 장애 진단과 break-glass 때만 쓴다. [확정]
+- 포털은 **배포 경로 밖**에 둔다. 포털이 멈춰도 커밋 → 빌드 → GitOps → 동기화는 계속 동작한다. 포털은 요청을 만들고 결과를 모아 보여 줄 뿐이고, 클러스터에 직접 쓰지 않는다. [확정]
+- 포털이 하는 모든 쓰기는 기존 경로를 거친다. 빌드는 Jenkins Job 실행, 배포·롤백은 GitOps 저장소의 커밋이나 PR이다. 그래서 감사 이력이 Git과 Jenkins에 그대로 남는다. [확정]
+
+#### 3.11.2 기능 범위
+
+| 기능 | 사용자가 보는 것 | 포털이 실제로 하는 일 | 단계 |
+|---|---|---|---|
+| 저장소 연결 | 저장소와 대상 환경 선택 | GitHub App 설치 확인, Jenkins Job 생성(Job DSL), GitOps 앱 디렉토리 생성 PR | 5 |
+| 빌드 | 실행, 진행 상황, 로그 | Jenkins API로 Job 실행과 로그 조회 | 5 |
+| **배포 추적** | 커밋 하나의 여정: CI 성공 → GitOps 반영 → 배포 정상 | 아래 배포 기록을 모아 표시 | **5 (MVP 핵심)** |
+| 롤백 | "이전 정상 버전으로" 버튼 | GitOps 저장소에 revert 커밋(Alpha) 또는 PR(Beta·Prod) | 5 |
+| 이미지 | digest, 서명 여부, 취약점 요약 | Harbor API 조회 | 5 |
+| 런타임 상태 | Pod 상태, 이벤트, 최근 로그 | 대상 클러스터 읽기 전용 조회 (해당 팀 네임스페이스만) | 6 |
+
+#### 3.11.3 구조
+
+```mermaid
+flowchart LR
+    User["개발자 브라우저"] -->|"OIDC 로그인"| UI["포털 UI"]
+    UI --> API["포털 API (BFF)<br/>인가 결정"]
+    API --> KC["Keycloak"]
+    API --> DB[("포털 DB<br/>배포 기록·감사 로그")]
+    API -->|"Job 실행·조회"| Jen["Jenkins API"]
+    API -->|"commit / PR"| GH["GitHub App"]
+    API -->|"읽기"| Argo["Argo CD API"]
+    API -->|"읽기"| Har["Harbor API"]
+    API -->|"읽기 전용"| K8s["대상 클러스터 API"]
+    Jen -.->|"빌드 이벤트 webhook"| API
+    Argo -.->|"sync 이벤트 (notifications)"| API
+```
+
+**배포 기록(Delivery Record)** 은 포털의 핵심 데이터다. 커밋 하나를 한 행으로 추적한다.
+
+| 필드 | 출처 |
+|---|---|
+| 앱, 환경, 소스 커밋 SHA | Jenkins 빌드 이벤트 |
+| 빌드 ID, 결과, 시각 | Jenkins 빌드 이벤트 |
+| 이미지 index digest, 서명 여부 | 빌드 이벤트, Harbor 조회 |
+| GitOps 리비전 | GitOps 커밋 (CI 봇) |
+| 동기화 리비전, Synced·Healthy, 시각 | Argo CD notifications |
+| 상태 | `building` → `ci-succeeded` → `gitops-applied` → `deployed`, 실패 시 실패 단계 표시 |
+
+이벤트가 유실되거나 순서가 바뀔 수 있으므로, 포털은 이벤트만 믿지 않고 주기적으로 Argo CD와 Jenkins를 조회해 기록을 맞춘다. 이벤트는 빠른 갱신용이고, 조회 결과가 정답이다. [제안]
+
+#### 3.11.4 권한 모델
+
+포털이 OSS 도구를 대신 호출하므로, 포털 계정이 **모든 도구의 관리자 권한을 모은 단일 공격 지점**이 되기 쉽다. 이를 막는 규칙:
+
+| 규칙 | 내용 |
+|---|---|
+| 인가는 포털이 결정 | Keycloak 그룹 → 팀 → 허용된 앱·환경 매핑을 포털이 매 요청마다 확인한다. 매핑이 없으면 거부한다 |
+| 도구별 계정 분리 | Jenkins(Job 실행·조회), GitHub App(GitOps 앱 경로 쓰기), Argo CD(읽기 전용 프로젝트 역할), Harbor(읽기 전용 robot), 대상 클러스터(팀 네임스페이스 읽기)를 각각 다른 계정으로 쓴다 |
+| 클러스터 쓰기 권한 없음 | 포털 계정은 어떤 대상 클러스터에도 쓰기 권한이 없다. 배포는 Git으로만 일어난다 |
+| 비밀값 | 도구 계정 자격 증명은 OpenBao에서 ESO로 받는다. 포털 DB에는 저장하지 않는다 |
+| 감사 | 사용자 요청과 포털이 실행한 하위 호출을 같은 요청 ID로 기록한다 |
+
+사용자 토큰을 하위 도구에 그대로 넘기는 방식(Argo CD, Harbor, Jenkins 모두 OIDC 연동 가능)은 도구마다 권한 설정을 따로 맞춰야 하므로 1차에서는 쓰지 않는다. [제안]
+
+#### 3.11.5 저장소와 배포
+
+- 새 저장소 `telos-portal` 에서 개발한다. [제안]
+- 포털 자체도 Telos 파이프라인으로 빌드해 Management에 배포한다. 플랫폼이 자기 앱을 같은 경로로 배포해 보는 첫 사례가 된다. 포털이 배포 경로 밖에 있으므로 순환 의존은 생기지 않는다.
+- 구현 기술은 [미결정]. 5단계 시작 전에 정한다.
+
+### 3.12 Harbor
+
+#### 3.12.1 프로젝트와 계정
+
+| 항목 | 규칙 | 상태 |
+|---|---|---|
+| 프로젝트 | 팀(또는 앱 묶음) 단위, 모두 private | [제안] |
+| CI push 계정 | 프로젝트별 robot 계정 `ci-push-<project>`. push·서명 쓰기만. 게시 단계에서만 OpenBao에서 받는다 | [확정] |
+| 대상 pull 계정 | 클러스터별 robot 계정 `pull-<CLUSTER_ID>`. pull만. 대상 클러스터 노드 설정이나 imagePullSecret으로 배포 | [확정] |
+| 포털 계정 | 읽기 전용 robot 계정 | [제안] |
+| 사람 로그인 | Keycloak OIDC. 운영자만 | [제안] |
+
+#### 3.12.2 정책
+
+| 정책 | 내용 | 상태 |
+|---|---|---|
+| 태그 불변 | 한 번 push한 태그를 덮어쓰지 못하게 한다. 배포는 어차피 digest로 하지만, 태그가 사람에게 보이는 이름이므로 바뀌지 않게 한다 | [제안] |
+| 서명 | cosign 서명을 Harbor에 함께 저장한다. 서명 없는 이미지의 pull을 막는 프로젝트 설정을 켜서 Kyverno 검증과 이중으로 막는다 | [제안] |
+| 취약점 스캔 | push 시 스캔. 차단 기준(심각도)은 [미결정] | [제안] |
+| 보존 | 최근 N개를 남기는 보존 규칙. 현재 배포 중인 digest와 직전 정상 digest가 지워지지 않는지 6단계에서 시험한다 | [제안] |
+
+#### 3.12.3 배치
+
+| 환경 | 배치 | 이유 |
+|---|---|---|
+| amd64 VM, 클라우드 | Management 플랫폼 노드에 Helm으로 설치. DB와 이미지 저장소는 백업 대상 | 설계 기본안 |
+| arm64 로컬 실습 (Apple Silicon) | **클러스터 밖 별도 서버.** 공식 설치기(docker compose)로 Docker Desktop에 띄우고 `telos-lab` 네트워크에 연결. amd64 이미지를 에뮬레이션으로 실행 | 공식 이미지가 amd64 전용이라 arm64 k3s 노드에서 pull되지 않음 ([ADR 0003](adr/0003-harbor-placement-on-arm64-lab.md)) |
+
+- 호스트 이름은 `harbor.telos.internal`, TLS는 실습용 사설 CA로 발급하고 대상 클러스터 노드가 그 CA를 신뢰하게 한다. HTTP 레지스트리는 쓰지 않는다. [제안]
+- Harbor 웹 UI는 운영자 전용이다(§3.11.1).
+
+---
+
+## 4) 동작 흐름 (Flow)
+
+### 4.1 CI/CD 시퀀스
+
+```mermaid
+sequenceDiagram
+    participant G as GitHub 소스
+    participant J as Jenkins Controller
+    participant E as 빌드 Agent
+    participant R as 레지스트리
+    participant D as GitOps 저장소
+    participant A as Argo CD
+    participant K as Alpha
+    G->>J: push Webhook (서명 검증, 이벤트 ID 중복 제거)
+    J->>E: ci 네임스페이스에 임시 Pod 생성
+    E->>G: 이벤트의 커밋 SHA 체크아웃
+    E->>E: 테스트, 이미지 빌드
+    Note over E: 실패 시 여기서 종료. GitOps 변경 없음
+    E->>R: push (게시 단계 토큰)
+    R-->>E: index digest
+    E->>R: cosign 서명, SBOM 첨부
+    E->>D: image.yaml 갱신 (순서 역전 검사 후)
+    D-->>A: 새 리비전 감지
+    A->>K: apps-alpha 범위로 동기화
+    K->>R: digest pull, Kyverno 서명 검증
+    K-->>A: 롤아웃, Healthy 보고
+    A-->>J: 동기화 결과 (notifications)
+```
+
+### 4.2 단계별 규칙
+
+1. **연결.** 사용자는 소스 저장소, 브랜치, 대상 환경을 고른다. 플랫폼 API 도입 후에는 표준 Job과 Webhook 등록을 자동화한다.
+2. **빌드.** Jenkins는 이벤트의 커밋 SHA로 빌드를 예약한다. 브랜치 이름으로 다시 체크아웃하지 않는다. 외부 기여자의 PR 빌드는 게시·서명·GitOps 자격 증명 없이 테스트만 한다.
+3. **게시.** 보호 브랜치의 빌드만 게시 단계에 들어간다. 이 단계에서만 레지스트리 토큰, 서명키 접근, GitHub App 토큰을 받는다.
+4. **순서 역전 방지.** GitOps 변경 직전에, 현재 `image.yaml`의 `source-sha`가 이번 빌드 커밋의 조상인지 확인한다(`git merge-base --is-ancestor <현재 배포 SHA> <이번 SHA>`). 조상이 아니면 오래된 빌드이므로 반영하지 않고 종료한다. push가 충돌하면 GitOps 저장소를 다시 읽고 같은 검사를 반복한다.
+5. **동기화.** Argo CD가 새 리비전을 감지해 Alpha에 동기화한다. 정책은 §4.3.
+6. **상태 표시.** 플랫폼은 **CI 성공**, **GitOps 반영**, **배포 정상**을 따로 표시한다. 배포 정상은 해당 리비전의 Synced, Healthy, 서비스 응답 확인까지를 뜻한다.
+7. **승격.** Beta·Prod는 Alpha에서 검증한 **같은 digest**를 PR로 올린다. 다시 빌드하지 않는다.
+
+### 4.3 Argo CD 동기화 정책
+
+```yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: alpha-<app>
+  namespace: argocd
+spec:
+  project: apps-alpha
+  source:
+    repoURL: https://github.com/<org>/telos-gitops.git
+    targetRevision: main
+    path: clusters/alpha/apps/<app>
+  destination:
+    name: alpha
+    namespace: app-<app>
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:                     # 같은 커밋에서 실패한 자동 동기화는 다시 시도되지 않으므로 필수
+      limit: 5
+      backoff:
+        duration: 10s
+        factor: 2
+        maxDuration: 3m
+    syncOptions:
+      - ServerSideApply=true
+      - PruneLast=true
+```
+
+| 환경 | automated | prune | selfHeal | 상태 |
+|---|---|---|---|---|
+| Alpha | 켬 | 켬 | 켬 | [제안] |
+| Beta | 켬 | 켬 | 켬 | [미결정] |
+| Prod | [미결정] | 끔 (삭제는 수동 확인) | 켬 | [미결정] |
+
+---
+
+## 5) 예외/에러 처리
+
+| 상황 | 감지 | 처리 | 복구 확인 |
+|---|---|---|---|
+| Agent Pending, 빌드 노드 장애 | Pod 이벤트, 대기열 시간 알림 | 라벨·테인트·요청량·디스크 압력 확인. 노드 복구 후 같은 SHA로 재실행 | 전용 노드 배치, 중복 게시 없음 |
+| Webhook 중복, 완료 순서 역전 | 이벤트 ID 중복, §4.2-4 조상 검사 실패 | 중복은 버리고, 오래된 빌드는 GitOps 변경 없이 종료 | 오래된 빌드가 새 배포를 덮지 않음 |
+| 게시 성공, GitOps 변경 실패 | 파이프라인 단계 실패 | digest와 서명을 확인하고 GitOps 단계만 재시도 | Git의 digest와 레지스트리 digest 일치 |
+| 서명 실패 또는 서명 누락 | Kyverno 어드미션 거부 이벤트 | 배포 실패로 표시. 서명 단계 재실행 후 같은 digest로 재동기화 | 서명 검증 통과, Pod Running |
+| 동기화 실패 (같은 커밋 재시도 소진) | Application `OutOfSync`·`Degraded` 지속 알림 | 원인을 고친 새 커밋을 넣거나 수동 sync. 자동 재시도에 기대지 않음 | Synced, Healthy |
+| 롤아웃 실패 | Argo CD Degraded, readiness 실패 | 대상 리비전 → Alpha 이벤트 → 이미지 pull → readiness 순서로 확인. 필요하면 R1(Git revert) | 실제 Pod 이미지 digest, 서비스 응답 |
+| Argo CD의 Alpha 토큰 만료 | 클러스터 연결 실패, 만료 사전 알림 | R3 토큰 회전. 그 사이 Alpha 워크로드는 그대로 둠 | 클러스터 상태 Successful, 시험 동기화 |
+| Alpha API 단절 | 클러스터 연결 실패 | Alpha 대상 동기화만 멈춤. 다른 클러스터는 계속. 자동 failover·drain 하지 않음 | 연결 회복 후 Synced 확인 |
+| 수동 변경 감지 | selfHeal 이벤트, orphaned 경고 | §6.4 드리프트 분류에 따라 처리 | 기록 남김, Git과 일치 |
+| Controller·제어 평면 장애 | 헬스체크 실패 | R4 Management 복구 순서 | 자격 증명, Agent 생성, Alpha 읽기, 시험 배포 순서로 확인 |
+
+---
+
+## 6) 운영 고려사항 (Operations)
+
+### 6.1 네트워크
+
+| 경로 | 규칙 |
+|---|---|
+| 외부 → Webhook | TLS 수신점에서 GitHub 서명 검증. 개인 PC가 NAT 안이면 인증된 중계 경로를 쓰거나 첫 실습은 수동 실행 |
+| 사용자 → 플랫폼 | 사용자에게는 **포털만** 연다. Jenkins, Argo CD, Harbor, Grafana 웹 UI는 운영자 사설 경로에만 둔다 |
+| 포털 → 도구 API | 포털 API에서 Jenkins, Argo CD, Harbor, GitHub, 대상 클러스터 API(읽기)로 가는 경로만 허용 |
+| Management 내부 | Controller → Management API, Agent → Controller만 허용. ci 네임스페이스는 기본 차단 후 DNS, GitHub, 의존성 저장소, 레지스트리, OpenBao(게시 단계 키 접근)만 연다. CNI가 NetworkPolicy를 실제로 집행하는지 먼저 확인 |
+| Agent → 대상 클러스터 | **차단.** Agent에서 Alpha API, Argo CD API, 플랫폼 관리 서비스에 닿지 않는지 시험한다 |
+| Management → Alpha | Argo CD → Alpha API (사설 경로, CA 검증). OpenBao Kubernetes auth를 고르면 OpenBao → Alpha API도 연다 |
+| Alpha → Management | Alpha ESO → OpenBao, Alpha 노드 → 레지스트리 |
+| 주소 대역 | VM·Pod·Service·VPN 대역이 두 클러스터 사이에서 겹치지 않게 정한다 |
+
+### 6.2 스토리지와 백업
+
+| 데이터 | 백업 방법 | Git으로 복원되는가 |
+|---|---|---|
+| JENKINS_HOME | 영속 볼륨 + 정기 백업. JCasC·Job DSL·플러그인 목록은 Git | 설정은 예, 빌드 이력은 아니오 |
+| Argo CD 클러스터 등록 Secret | OpenBao에 원본 보관, 등록 스크립트로 재생성 | **아니오.** 별도 백업 필수 |
+| AppProject, Application | Git | 예 |
+| PostgreSQL (Keycloak, 포털 배포 기록 등) | 덤프 또는 WAL 백업 | 아니오 |
+| Harbor DB와 이미지 저장소 | Harbor DB 덤프 + 저장소 볼륨 스냅샷. 둘을 같은 시점으로 맞춘다 | 아니오 |
+| OpenBao | 스냅샷과 unseal 키 분리 보관 | 아니오 |
+| 레지스트리 이미지와 서명 | 보존 정책이 현재·직전 정상 digest와 그 서명을 지우지 않는지 확인 | 아니오 |
+
+로컬 볼륨은 노드 장애 시 다른 노드에서 바로 열 수 없다. 공유 스토리지를 쓰거나 복원 절차를 시험한다.
+
+### 6.3 빌드 작업 공간과 캐시
+
+- 체크아웃·테스트 산출물은 Pod 단위로 회수한다. 컨테이너별 CPU·메모리·임시 디스크 요청량과 상한을 둔다.
+- Gradle·Maven 의존성은 프로젝트별 PVC 또는 원격 캐시, BuildKit 레이어는 레지스트리 캐시를 후보로 둔다. [제안]
+- 캐시 쓰기 범위는 테넌트·저장소·신뢰 수준별로 나눈다. PR 빌드는 캐시를 읽기만 한다.
+- 캐시가 없으면 원본에서 다시 빌드한다. 효과는 콜드·웜 빌드 시간과 저장량으로 판단한다.
+
+### 6.4 드리프트 통제
+
+selfHeal은 클러스터에 직접 적용한 변경을 몇 분 안에 조용히 되돌린다. 되돌린 기록을 남기지 않으면 누가 무엇을 바꿨는지 알 수 없다.
+
+| 분류 | 정의 | 처리 |
+|---|---|---|
+| expected | 설계상 생성되는 것 (ESO가 만든 Secret, cert-manager 인증서, API 서버 기본값) | 예외 목록을 Git에 두고 `ignoreDifferences`로 처리 |
+| tolerated | 범위가 정해진 운영상 차이 (sync 훅 Job, Progressing 상태) | 보고만 |
+| unauthorized | 그 밖의 모든 차이 | 알림 후 selfHeal 복구, 기록 |
+
+- **알림과 기록**: Argo CD notifications로 sync 상태 변경을 채널과 로그에 보낸다. `argocd_app_info` 메트릭으로 일정 시간 이상 `Synced`가 아닌 앱을 알린다.
+- **고아 리소스**: 모든 AppProject에 `orphanedResources.warn: true`.
+- **범위 밖**: Argo CD가 관리하지 않는 부트스트랩 애드온은 드리프트를 볼 수 없다. 이런 구성요소 목록을 따로 두고 버전을 고정해 정기 점검한다.
+
+### 6.5 관측성
+
+| 축 | 수집 항목 |
+|---|---|
+| Metrics | 빌드 대기열 시간, Agent Pod 생성 시간, 빌드 시간, 빌드 노드 디스크 압력, Argo CD 동기화 지연·실패 수, 클러스터 연결 상태, 토큰 만료까지 남은 시간 |
+| Logs | 빌드 ID, 소스 SHA, 이미지 digest, GitOps 리비전을 구조화 키로 남긴다. 토큰·키 값은 마스킹 |
+| Tracing | 플랫폼 API 도입 시 OpenTelemetry로 요청 → 빌드 → 배포를 traceId로 연결 |
+| 확장 판단 | 대기열이 지속되면 빌드 워커 증설. 플랫폼 API 복제 수는 HPA 적용 여부를 따로 판단 |
+
+### 6.6 관리 평면 장애 원칙
+
+- Management가 멈추면 **신규 빌드와 배포만 멈추고** 대상 클러스터 워크로드는 그대로 둔다. Management 헬스를 이유로 대상 워크로드를 지우거나 옮기지 않는다.
+- 복구는 속도보다 **중복 변경 방지**가 우선이다. 순서는 R4를 따른다.
+- 대상 클러스터 하나가 단절되면 그 클러스터 대상 작업만 멈춘다.
+- 가용성 목표(RTO·RPO)는 수치를 정하기 전까지 "HA 완료"로 표시하지 않는다. 수치 없이 목표를 적지 않는다.
+
+### 6.7 실습 기록 규약
+
+실패가 나면 아래 네 칸을 채워 남긴다. 판별자는 같은 증상이 다시 났을 때 원인을 구분하는 근거가 되고, 쌓이면 §5 표와 회귀 점검 항목으로 옮긴다.
+
+| 날짜 | 사건 (증상) | 실제 원인 | 판별자 (비슷한 원인과 구분하는 법) | 회귀 점검 |
+|---|---|---|---|---|
+
+### 6.8 보안 체크리스트
+
+- [ ] Jenkins Controller의 Pod 관리 권한이 ci 네임스페이스로 제한된다.
+- [ ] Agent에서 Alpha API, Argo CD API, 플랫폼 관리 서비스로의 접근이 차단된다.
+- [ ] PR·외부 기여 빌드에는 게시·서명·GitOps 자격 증명이 주입되지 않는다.
+- [ ] 게시 단계 토큰은 짧은 수명이고 저장소·레지스트리 프로젝트 단위 권한이다.
+- [ ] Argo CD의 대상 클러스터 계정이 cluster-admin이 아니고, 클러스터 Secret에 CA가 있으며 `insecure`가 꺼져 있다.
+- [ ] `default` AppProject를 쓰는 Application이 없다. 사용자 앱 프로젝트는 클러스터 범위 리소스가 금지다.
+- [ ] Beta·Prod 경로는 봇이 PR만 열 수 있다.
+- [ ] 대상 클러스터가 서명되지 않은 이미지와 digest 없는 참조를 거부한다.
+- [ ] 호스트 Docker 소켓, 특권 컨테이너, hostPath가 차단된다.
+- [ ] Git에는 Secret 참조만 있다. 로그·캐시·이미지 레이어에 인증정보가 남지 않는다.
+- [ ] 클러스터 토큰과 kubeconfig가 Git, CI 로그, 채팅, 티켓에 남지 않는다.
+- [ ] Keycloak 그룹 매핑이 없는 사용자는 Argo CD·Jenkins 권한이 없다.
+- [ ] 서로 신뢰하지 않는 조직의 코드를 같은 Management에서 빌드할 경우, 전용 노드만으로 충분한지 검토하고 필요하면 빌드 클러스터를 분리한다.
+
+---
+
+## 7) 구축 순서, 완료 기준, Runbook
+
+### 7.1 구축 순서
+
+| 단계 | 범위 | 다음 단계로 넘어갈 기준 |
+|---|---|---|
+| 1 | 두 클러스터, `CLUSTER_ID`, 노드 역할, 네트워크, 스토리지 | 두 클러스터의 API·자격 증명이 분리되고, 테스트 Pod가 의도한 노드에만 배치된다. NetworkPolicy가 실제로 집행된다 |
+| 2 | Jenkins, Kubernetes Plugin, GitHub 연동 | 정상·실패 빌드 모두 Agent가 회수된다. 두 번째 동시 요청은 한도에 따라 대기한다. Agent에서 대상 클러스터 접근이 막힌다 |
+| 3 | 테스트, 이미지 빌드, Harbor | 성공한 소스 SHA에 대응하는 index digest를 Harbor에 기록하고 Alpha 노드가 pull 전용 robot 계정으로 pull한다. 테스트 실패 시 GitOps 변경이 없다. 메모리 재측정 |
+| 4 | GitOps 저장소, Argo CD, **AppProject 먼저**, 범위 제한 클러스터 등록, Alpha 앱 | 소스 변경 한 건으로 Alpha 응답이 바뀐다. Git revert로 이전 digest 복귀를 확인한다. `apps-alpha`로 클러스터 범위 리소스 생성이 거부된다 |
+| 5 | 서명·검증, 인증·비밀 관리, Telos 포털 MVP | 서명 없는 이미지가 Alpha에서 거부된다. 사용자가 **OSS 도구 화면에 들어가지 않고 포털에서만** 저장소 연결, 빌드, 배포 추적, 롤백 요청을 끝낸다. 허용되지 않은 앱·환경 요청은 거부된다 |
+| 6 | 드리프트 알림, 캐시, 관측, 백업 복구 | 수동 변경이 알림과 기록으로 남는다. 캐시 전후 시간, 대기열, 백업 복구 시간을 기록한다. 메모리 재측정. Beta·Prod 등록 전에 승인자·권한·RTO·RPO를 정한다 |
+
+### 7.2 Runbook
+
+**R1. 배포 롤백**
+
+자동 동기화를 켠 Application은 `argocd app rollback`이 막혀 있다. 롤백은 Git으로 한다.
+
+```bash
+# GitOps 저장소에서 문제 커밋을 되돌린다 (image.yaml 변경 커밋)
+git log --oneline -- clusters/alpha/apps/<app>/image.yaml
+git revert <문제 커밋>
+git push origin main          # Alpha 는 봇과 같은 경로. Beta/Prod 는 PR
+# 확인
+argocd app get alpha-<app> --refresh
+kubectl --context alpha -n app-<app> get pods \
+  -o jsonpath='{range .items[*]}{.status.containerStatuses[*].imageID}{"\n"}{end}'
+```
+
+⚠️ DB 스키마가 함께 바뀐 배포는 이미지 롤백만으로 복구되지 않는다. 호환성과 데이터 복구 절차를 따로 확인한다.
+
+**R2. break-glass (긴급 직접 변경)**
+
+1. 기록을 먼저 연다: 누가, 무엇을, 왜, 언제까지.
+2. 해당 Application의 자동 동기화를 끈다. 정확한 방법은 사용 중인 Argo CD 버전 문서로 확인한다.
+3. 클러스터에 변경을 적용한다.
+4. **같은 변경을 Git에 커밋하고 push한다.** 로컬 커밋만으로는 반영되지 않는다.
+5. 자동 동기화를 다시 켜고 Synced·Healthy를 확인한 뒤 기록을 닫는다.
+
+**R3. 대상 클러스터 토큰 회전**
+
+1. 대상 클러스터에서 같은 SA로 새 토큰을 만든다. 기존 토큰은 아직 지우지 않는다.
+2. OpenBao의 `kv/clusters/<CLUSTER_ID>/argocd` 값을 새 토큰으로 바꾼다.
+3. Management의 클러스터 Secret을 갱신한다(ESO 동기화 또는 등록 스크립트).
+4. Argo CD에서 클러스터 연결 상태와 시험 동기화를 확인한다.
+5. 확인이 끝난 뒤에만 이전 토큰을 폐기한다. 유출이 의심되면 순서를 바꿔 **먼저 폐기**하고 클러스터를 `quarantined`로 둔다.
+
+**R4. Management 복구 순서**
+
+1. **격리**: Jenkins 신규 빌드를 막고 Argo CD 자동 동기화를 멈춘다. Alpha 워크로드는 건드리지 않는다.
+2. **상태 복원**: 제어 평면 데이터 저장소 → PostgreSQL → OpenBao(unseal) → JENKINS_HOME 순서로 복원한다.
+3. **자격 증명 복원**: Argo CD 클러스터 Secret을 OpenBao 원본으로 재생성한다. AppProject·Application은 Git에서 다시 동기화된다.
+4. **읽기 확인**: Alpha 연결, 각 Application의 대상 리비전과 실제 상태를 비교한다. 이 단계에서는 쓰지 않는다.
+5. **재개**: 시험 배포 한 건이 끝까지 통과한 뒤 자동 동기화와 빌드를 다시 연다.
+
+---
+
+## 8) 대안 및 트레이드오프
+
+### 8.1 주요 대안
+
+| 결정 | 이 설계의 선택 | 대안 | 대안을 고를 때 |
+|---|---|---|---|
+| Argo CD 배치 | Management 하나 (hub-spoke) | 클러스터마다 Argo CD | Prod 격리가 중요하거나 Management 침해 시 영향 범위를 줄여야 할 때. 대신 인스턴스 운영과 상태 취합 화면이 따로 필요 |
+| digest 반영 주체 | CI 봇이 GitOps 커밋 | Argo CD Image Updater | CI에서 Git 쓰기 권한을 없애고 싶을 때. 순서 역전 처리와 감사 추적이 도구 동작에 묶이고, 소스 SHA 연결이 약해진다 |
+| 이미지 빌드 | rootless BuildKit | Kaniko 계열, Buildah | seccomp 완화가 어려운 환경. 원본 Kaniko의 유지보수 상태를 채택 전에 확인한다 |
+| 서명 방식 | cosign 키 기반 (OpenBao·KMS) | keyless (OIDC 신원) | CI가 OIDC 신원을 발급할 수 있는 환경(GitHub Actions 등)으로 옮길 때 |
+| OpenBao 인증 | JWT auth | Kubernetes auth | 토큰 폐기의 즉시 반영이 중요할 때 |
+| 빌드 격리 | 전용 노드 + 테인트 | 별도 빌드 클러스터, 조직별 Controller | 서로 신뢰하지 않는 조직의 코드를 빌드할 때 |
+
+### 8.2 미결정 사항과 선택 기준
+
+| 결정할 것 | 선택 기준 |
+|---|---|
+| 실습 호스트·배포판 | 32 GB 개인 PC 빠른 검증은 kind, 7 VM에서 플랫폼 구축 집중은 k3s, 노드·CNI 운영까지 검증은 kubeadm |
+| Harbor 저장소와 볼륨 | 저장 이미지 수, 백업 공간, 노드 이동 필요성으로 StorageClass와 이미지 저장소(볼륨 또는 S3 호환 저장소)를 정한다 |
+| 포털 구현 기술 | 5단계 전에 정한다. 기준은 Jenkins·Argo CD·Harbor·GitHub API 클라이언트 지원, OIDC 연동, 혼자 유지보수할 수 있는지 |
+| Harbor 취약점 차단 기준 | 차단 심각도와 예외 절차. 너무 엄격하면 기반 이미지 때문에 배포가 계속 막힌다 |
+| 플랫폼 애드온 설치 주체 | §3.3.2 1안(부트스트랩 스크립트)과 2안(Argo CD 플랫폼 SA) 중 선택. 드리프트 가시성과 권한 크기를 비교 |
+| 토큰 회전 주기 | 수동 회전 부담과 유출 시 노출 기간을 비교. 자동화 전까지는 짧게 잡지 않는다 |
+| 테넌트 범위 | 단일 조직인지 여러 조직인지 정한 뒤 GitHub App 설치 범위, Controller 공유, 캐시·자격 증명 격리 결정 |
+| 환경별 승인 | Beta·Prod 보호 브랜치 승인자, Prod 자동 동기화·prune 허용 여부. 기준은 배포 속도, 변경 감사, 장애 영향 범위 |
+| 동시 빌드·가용성 | 대표 프로젝트의 빌드 시간과 자원 피크로 동시 실행 한도 결정. Beta·Prod는 RTO·RPO 수치부터 정하고 제어 평면·워커·저장소 중복성을 산정 |
+| SBOM 형식 | 사용할 취약점 스캐너와 어드미션 도구가 읽는 형식으로 결정 |
