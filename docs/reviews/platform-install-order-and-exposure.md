@@ -114,6 +114,8 @@ flowchart LR
 
 메모리(로컬 13.7 GiB)는 두 안이 같다. Argo CD는 4단계에 어차피 올라간다.
 
+**결정 (2026-11-16): A안.** 도구는 처음부터 Argo CD Application으로 설치하고, 설치 후 도구 내부 설정은 Ansible(기반)과 Telos 프로비저너(팀 단위)가 맡는다. design.md §3.14, ADR 0007.
+
 ## 4. 외부 노출: LoadBalancer 공급자
 
 | 프로필 | 선택지 | 비고 |
@@ -174,7 +176,7 @@ flowchart LR
 
 | 항목 | 선택지 | 시한 |
 |---|---|---|
-| 2단계 Jenkins 설치 주체 | §3.5 A·B | 2단계 시작 전 |
+| 2단계 Jenkins 설치 주체 | **A안으로 결정** (§3.5) | 결정됨 |
 | Gateway API 채택 여부 | 채택(권장) / Ingress 유지 | 3단계 재생성 전 |
 | 구현체 | Traefik / Envoy Gateway / Istio Gateway | 3단계 재생성 전 |
 | 로컬 포트 매핑과 호스트 이름 체계 | `*.telos.internal`, 443 매핑 | 3단계 재생성 전 |

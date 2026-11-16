@@ -10,6 +10,7 @@
 | [0004](0004-helm-as-default-packaging.md) | 클러스터 배포 정의는 Helm 차트를 기본으로 한다 | 채택 |
 | [0005](0005-single-credential-central-policy-iam.md) | 사용자는 자격 증명 하나로 Telos API만 쓰고, 권한은 중앙 정책으로 제어한다 | 채택 |
 | [0006](0006-terraform-ansible-gitops-layers.md) | 인프라는 Terraform, 호스트 구성과 공통 부트스트랩은 Ansible, 클러스터 안은 Argo CD | 채택 |
+| [0007](0007-tool-lifecycle-and-config-ownership.md) | 도구 설치는 Argo CD, 도구 내부 설정은 Ansible(기반)과 Telos 프로비저너(팀 단위)가 소유한다 | 채택 |
 
 ## 형식
 

@@ -59,6 +59,7 @@
 | **[확정]** | 사용자의 진입점은 **Telos 포털 하나**다. Jenkins, Argo CD, Harbor, Grafana의 웹 UI는 운영자 전용이며 사용자에게 노출하지 않는다(§3.11). |
 | **[확정]** | 레지스트리는 **Harbor**를 쓴다(§3.12). |
 | **[확정]** | 인증은 **Keycloak(사람 ID) + OpenBao(머신 자격 증명·비밀값)** 이다. 사람과 머신 ID를 분리하고, 사용자에게 OSS 도구별 계정·토큰·kubeconfig를 발급하지 않는다. 사용자는 Keycloak 자격 증명 하나로 Telos API만 쓰고, 권한은 제품·액션·리소스 정책으로 제어한다(§3.13, [ADR 0005](adr/0005-single-credential-central-policy-iam.md)). |
+| **[확정]** | 플랫폼 도구는 Argo CD Application으로 설치하고, 도구 내부 설정은 Argo CD에 맡기지 않는다. 시스템 수준 기반 설정은 Ansible, 팀·앱 단위 설정은 Telos 프로비저너가 소유한다(§3.14, [ADR 0007](adr/0007-tool-lifecycle-and-config-ownership.md)). |
 | **[확정]** | 관리형 Kubernetes의 인프라 자원은 **Terraform**, 호스트 구성과 모든 프로필 공통 부트스트랩은 **Ansible**, 부트스트랩 이후 클러스터 안 상태는 **Argo CD**가 맡는다. Makefile은 얇은 진입점이다(§3.9.3, [ADR 0006](adr/0006-terraform-ansible-gitops-layers.md)). |
 | **[확정]** | 로그·트레이스·메트릭 보관 주기는 **30일**이다(§6.5). 감사 기록은 이 정책과 분리한다. |
 | **[확정]** | 클러스터 안 도구와 사용자 앱의 배포 정의는 **Helm 차트 + Git의 values** 로 둔다. 플랫폼 도구는 upstream 차트, 사용자 앱은 Telos 표준 앱 차트를 쓴다(§3.5, [ADR 0004](adr/0004-helm-as-default-packaging.md)). |
@@ -828,6 +829,62 @@ policies: ["team-developer"]
 
 감사 기록을 Loki로도 보내 검색할 수 있게 하되, Loki의 30일 삭제가 감사 원본을 지우지 않도록 원본은 별도 저장소에 둔다. [제안]
 
+### 3.14 플랫폼 도구 수명과 내부 설정 소유
+
+Argo CD는 Git의 Kubernetes 리소스만 맞춘다. Harbor 프로젝트, robot 계정, Keycloak client, OpenBao 정책처럼 **도구 API 안에만 있는 상태**는 Argo CD가 보지도 맞추지도 못한다. 그래서 도구 하나를 세 층으로 나눠 소유한다. 결정 근거는 [ADR 0007](adr/0007-tool-lifecycle-and-config-ownership.md). [확정]
+
+| 층 | 소유자 | 내용 |
+|---|---|---|
+| 설치 | Argo CD Application (Helm) | 도구마다 Application 하나. 버전, 동기화 상태, 롤백을 Argo CD에서 운영한다 |
+| 기반 설정 (도구당 1회, 시스템 수준) | Ansible (§3.9.3 공통 부트스트랩 다음 단계) | OIDC 연결, 시스템 계정·robot, 정책 기본값, 인증 마운트 |
+| 테넌트 설정 (팀·앱 단위, 요청마다) | **Telos 프로비저너** (포털 백엔드 모듈) | 팀 프로젝트, 팀 robot, 팀 그룹, 팀 비밀 경로 |
+
+도구가 Git 선언 방식을 지원하면 그것을 먼저 쓰고(Argo CD 소유), 지원하지 않는 것만 도구 API로 처리한다.
+
+```mermaid
+sequenceDiagram
+    participant G as telos-gitops
+    participant A as Argo CD
+    participant T as 도구 (예: Harbor)
+    participant S as Ansible (기반 설정)
+    participant B as OpenBao
+    participant P as Telos 프로비저너
+
+    G->>A: 1. 도구 Application (차트 + values)
+    A->>T: 2. 설치·동기화, Healthy
+    S->>T: 3. 상태 API 확인 후 기반 설정
+    S->>B: 4. 생성된 자격 증명 저장
+    S->>P: 5. 도구 등록 (엔드포인트, 버전, 자격 증명 경로)
+    Note over P: 이후 사용자 요청마다
+    P->>T: 6. 팀 단위 오브젝트 생성 (멱등)
+    P->>B: 7. 팀 자격 증명 저장, ESO가 배포
+    P->>P: 8. 주기 대조로 도구 내부 드리프트 감지
+```
+
+| 도구 | Git 선언 → Argo CD | 기반 설정 → Ansible | 팀·앱 단위 → 프로비저너 |
+|---|---|---|---|
+| Argo CD | AppProject, Application, 저장소 연결 Secret(ESO) | 관리자 계정 OpenBao 이관, OIDC 전환 | 팀 AppProject와 앱 디렉토리는 GitOps PR로 만든다 (API 직접 호출 안 함) |
+| Jenkins | JCasC, Job DSL seed, 플러그인 목록 | 시스템 자격 증명 OpenBao 연동 | 팀 폴더·Job은 Job DSL 정의 PR. 빌드 실행·조회는 API |
+| Harbor | 선언 방식 없음 | OIDC, 시스템 robot, 보존·불변 정책 기본값, 프로필 CA | 팀 프로젝트, `ci-push-<team>` robot, 클러스터별 pull robot, 멤버 |
+| Keycloak | Operator realm 가져오기는 생성 시 1회라 지속 관리에 쓰지 않음 | realm `telos`, 도구별 OIDC client, 기본 그룹 | 팀 그룹, 구성원 (정책 바인딩은 `iam/` PR, §3.13.4) |
+| OpenBao | 선언 방식 없음 | 인증 마운트(클러스터별 JWT, OIDC), 엔진, 플랫폼 정책 | 팀 경로와 팀 정책 |
+| Grafana | 데이터소스·대시보드 (ConfigMap sidecar) | OIDC | 없음 (운영자 전용) |
+| GitHub | 없음 | GitHub App 생성과 설치 범위 | 저장소 연결 확인, GitOps 앱 디렉토리 PR |
+
+**규칙** [제안]
+
+| 규칙 | 내용 |
+|---|---|
+| 오브젝트 소유자는 하나 | 시스템 수준은 Ansible, 팀 수준은 프로비저너. **오브젝트 종류**로 나누고, 둘이 같은 오브젝트를 고치지 않는다 |
+| 멱등 | 모든 설정 작업은 재실행해도 결과가 같아야 한다. 실패 후 재시도와 재해 복구의 전제다 |
+| 관리 표식 | 프로비저너가 만든 오브젝트는 이름 규칙이나 설명 필드에 `telos-managed`, 팀, 요청 ID를 남긴다 |
+| 원하는 상태의 원본 | 도구 안 상태를 원본으로 두지 않는다. 원하는 상태는 Git(`telos-gitops`) 또는 포털 DB에 있고, 도구를 다시 설치해도 재생성할 수 있어야 한다 |
+| 자격 증명 | 도구가 돌려준 토큰은 받는 즉시 OpenBao에 저장한다. Git, 로그, 포털 DB에 남기지 않는다 |
+| 드리프트 | 프로비저너가 주기적으로 원하는 상태와 도구 실제 상태를 대조하고, 차이를 감사 기록과 알림으로 남긴다. 자동 복구 여부는 오브젝트 종류별로 정한다 |
+
+- **5단계 전 (2~4단계)**: 프로비저너가 없으므로 팀 단위 설정(예: 3단계 샘플 앱의 Harbor 프로젝트·robot)은 Ansible 역할로 임시 처리한다. 이 역할은 디렉토리와 이름에 "팀 단위"를 표시하고, 5단계에서 프로비저너가 넘겨받은 뒤 삭제한다(§7.1).
+- 프로비저너는 포털 백엔드 모듈로 시작한다. 포털 장애 중에는 신규 팀 설정과 드리프트 대조가 멈추지만, 이미 만들어진 도구 상태와 배포 경로는 영향이 없다(§3.11.1). 대조 주기가 중요해지면 별도 컨트롤러로 분리한다. [제안]
+
 ---
 
 ## 4) 동작 흐름 (Flow)
@@ -948,6 +1005,7 @@ spec:
 | JENKINS_HOME | 영속 볼륨 + 정기 백업. JCasC·Job DSL·플러그인 목록은 Git | 설정은 예, 빌드 이력은 아니오 |
 | Argo CD 클러스터 등록 Secret | OpenBao에 원본 보관, 등록 스크립트로 재생성 | **아니오.** 별도 백업 필수 |
 | AppProject, Application | Git | 예 |
+| 도구 내부 설정 (Harbor 프로젝트·robot, Keycloak realm·client·그룹, OpenBao 정책) | 원하는 상태(Git, 포털 DB)에서 Ansible·프로비저너로 재생성. 생성된 자격 증명은 OpenBao 백업에 포함 | 재생성 (§3.14) |
 | PostgreSQL (Keycloak, 포털 배포 기록 등) | 덤프 또는 WAL 백업 | 아니오 |
 | Harbor DB와 이미지 저장소 | Harbor DB 덤프 + 저장소 볼륨 스냅샷. 둘을 같은 시점으로 맞춘다 | 아니오 |
 | OpenBao | 스냅샷과 unseal 키 분리 보관 | 아니오 |
@@ -1072,7 +1130,7 @@ Prometheus 3.x, Loki 3.x, Tempo 모두 OTLP를 직접 받으므로 위 스택은
 | 2 | Jenkins, Kubernetes Plugin, GitHub 연동 | 정상·실패 빌드 모두 Agent가 회수된다. 두 번째 동시 요청은 한도에 따라 대기한다. Agent에서 대상 클러스터 접근이 막힌다 |
 | 3 | 테스트, 이미지 빌드, Harbor | 성공한 소스 SHA에 대응하는 index digest를 Harbor에 기록하고 Alpha 노드가 pull 전용 robot 계정으로 pull한다. 테스트 실패 시 GitOps 변경이 없다. 메모리 재측정 |
 | 4 | GitOps 저장소, Argo CD, **AppProject 먼저**, 범위 제한 클러스터 등록, Alpha 앱 | 소스 변경 한 건으로 Alpha 응답이 바뀐다. Git revert로 이전 digest 복귀를 확인한다. `apps-alpha`로 클러스터 범위 리소스 생성이 거부된다 |
-| 5 | 서명·검증, 인증·비밀 관리, Telos 포털 MVP | 서명 없는 이미지가 Alpha에서 거부된다. 사용자가 **OSS 도구 화면에 들어가지 않고 포털에서만** 저장소 연결, 빌드, 배포 추적, 롤백 요청을 끝낸다. 허용되지 않은 앱·환경 요청은 거부된다 |
+| 5 | 서명·검증, 인증·비밀 관리, Telos 포털 MVP | 서명 없는 이미지가 Alpha에서 거부된다. 사용자가 **OSS 도구 화면에 들어가지 않고 포털에서만** 저장소 연결, 빌드, 배포 추적, 롤백 요청을 끝낸다. 허용되지 않은 앱·환경 요청은 거부된다. 팀 단위 도구 설정을 프로비저너가 넘겨받고 임시 Ansible 팀 단위 역할을 삭제한다 |
 | 6 | 드리프트 알림, 캐시, 관측, 백업 복구 | 수동 변경이 알림과 기록으로 남는다. 캐시 전후 시간, 대기열, 백업 복구 시간을 기록한다. 메모리 재측정. Beta·Prod 등록 전에 승인자·권한·RTO·RPO를 정한다 |
 
 ### 7.2 Runbook
