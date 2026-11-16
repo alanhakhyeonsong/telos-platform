@@ -419,6 +419,10 @@ spec:
 - 버전 정책 [제안]: JDK 는 현재 LTS 두 개(21, 25), Go 는 최신 안정판 두 개, Node 는 Active LTS. 이미지는 digest 로 고정하고 분기마다 갱신한다.
 - `package-repository` 역할(§3.16)을 켜면 미러 설정이 그 저장소를 가리키고, 끄면 공개 저장소를 가리킨다. 파이프라인은 바뀌지 않는다.
 - 빌드 캐시(Gradle·Maven·Go 모듈·npm 저장소)는 §6.3 규칙을 따른다.
+- 표준 템플릿이 반드시 가질 것 (3단계 실측, lessons-log):
+  - 상속하는 기본 템플릿과 yaml 을 합친다(`yamlMergeStrategy merge()`). 기본값 override 는 빌드 노드 toleration 을 버려 Agent 가 스케줄되지 않는다.
+  - BuildKit 컨테이너는 사설 CA 를 두 곳에 준다. buildkitd 는 `buildkitd.toml` 의 `ca`, 레지스트리 토큰을 받는 `buildctl` 클라이언트는 `SSL_CERT_DIR`.
+  - 첫 빌드의 이미지 내려받기를 견디도록 Agent 연결 대기 시간을 넉넉히 둔다(로컬 600초). 빌드 이미지는 레지스트리 캐시(§3.12)로 미리 받아 둔다.
 
 #### 3.7.2 Jenkins 플러그인 기준 [확정]
 

@@ -47,10 +47,11 @@ Telos 플랫폼 운영자 저장소다. 설계 문서, ADR, 환경 프로필, �
 source profiles/local/env.sh
 make tools              # 처음 한 번: .venv (ansible-core, kubernetes, ansible-lint), 컬렉션
 make gitops-deploy-key  # 처음 한 번: Argo CD 용 읽기 전용 deploy key
-make up                 # cluster + bootstrap
+make up                 # cluster + bootstrap + configure
 make verify-stage1      # 1단계 완료 기준
 make verify-stage2      # 2단계 완료 기준 (약 10분)
 make verify-tenancy     # 멀티테넌시 실증 (약 2분)
+make verify-stage3      # 3단계 완료 기준 (약 13분, 샘플 앱 빌드 2회)
 make lint               # 커밋 전 필수: bash -n, shellcheck, ansible-lint
 make down CONFIRM=yes
 ```

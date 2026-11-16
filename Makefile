@@ -1,12 +1,12 @@
 SHELL := /bin/bash
 # mise 로 설치한 shellcheck 는 전역 버전이 없을 수 있어 버전을 명시해 실행한다
 SHELLCHECK ?= mise x shellcheck@0.10.0 -- shellcheck
-SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh
+SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/verify-stage3.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh
 VENV := .venv
 PROFILE ?= local
 ANSIBLE_PLAYBOOK := cd ansible && ../$(VENV)/bin/ansible-playbook -i localhost,
 
-.PHONY: help tools gitops-deploy-key preflight cluster bootstrap configure up status verify-stage1 verify-stage2 verify-tenancy down lint
+.PHONY: help tools gitops-deploy-key preflight cluster bootstrap configure up status verify-stage1 verify-stage2 verify-tenancy verify-stage3 down lint
 
 help:
 	@echo "make tools              Ansible 실행 환경 (.venv, 컬렉션) 설치"
@@ -20,6 +20,7 @@ help:
 	@echo "make verify-stage1      1단계 완료 기준 검증 (design.md §7.1)"
 	@echo "make verify-stage2      2단계 완료 기준 검증 (design.md §7.1)"
 	@echo "make verify-tenancy     멀티테넌시 실증 (design.md §3.15)"
+	@echo "make verify-stage3      3단계 완료 기준 검증 (design.md §7.1, 약 10분)"
 	@echo "make down CONFIRM=yes   로컬 프로필 리소스 삭제"
 	@echo "make lint               셸·Ansible 정적 검사"
 	@echo ""
@@ -61,6 +62,9 @@ verify-stage2:
 
 verify-tenancy:
 	@scripts/verify-tenancy.sh
+
+verify-stage3:
+	@scripts/verify-stage3.sh
 
 down:
 	@if [ "$(CONFIRM)" != "yes" ]; then echo "make down CONFIRM=yes 로 실행하세요."; exit 1; fi
