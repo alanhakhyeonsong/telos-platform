@@ -39,8 +39,12 @@ yq -p json -r '.secret' < "$ROBOT_FILE" | \
   helm registry login "$REGISTRY" --username "$(yq -p json -r '.username' < "$ROBOT_FILE")" --password-stdin --ca-file "$CA_FILE" >/dev/null
 
 if helm show chart "oci://$REGISTRY/$PROJECT/$CHART" --version "$version" --ca-file "$CA_FILE" > "$workdir/remote.yaml" 2>/dev/null; then
+  mkdir -p "$workdir/remote"   # helm pull -d 는 디렉토리를 만들지 않는다
   helm pull "oci://$REGISTRY/$PROJECT/$CHART" --version "$version" --ca-file "$CA_FILE" -d "$workdir/remote" >/dev/null 2>&1 || true
-  if diff -rq <(tar -xOzf "$pkg" | shasum) <(tar -xOzf "$workdir/remote/$CHART-$version.tgz" 2>/dev/null | shasum) >/dev/null; then
+  # 패키지(gzip)는 만들 때마다 바이트가 달라지므로 풀어낸 파일 내용의 해시로 비교한다
+  local_sum="$(tar -xOzf "$pkg" | shasum | cut -d' ' -f1)"
+  remote_sum="$(tar -xOzf "$workdir/remote/$CHART-$version.tgz" 2>/dev/null | shasum | cut -d' ' -f1)"
+  if [[ "$local_sum" == "$remote_sum" ]]; then
     log "$CHART $version 은 이미 같은 내용으로 게시되어 있습니다"
     exit 0
   fi

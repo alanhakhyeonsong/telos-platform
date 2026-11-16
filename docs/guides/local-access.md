@@ -35,7 +35,12 @@ for h in $TELOS_HOST_ALIASES; do
 done
 ```
 
-등록되는 이름: `argocd.ops.telos.internal`, `jenkins.ops.telos.internal`, `harbor.telos.internal`, `sso.telos.internal`, `portal.telos.internal`. 4단계에서 앱 주소(`*.apps.telos.internal`)가 생기면 이름을 더한다. `/etc/hosts` 는 와일드카드를 지원하지 않는다.
+등록되는 이름: `argocd.ops.telos.internal`, `jenkins.ops.telos.internal`, `harbor.telos.internal`, `sso.telos.internal`, `portal.telos.internal`. `/etc/hosts` 는 와일드카드를 지원하지 않으므로 사용자 앱 주소는 앱마다 더한다.
+
+```bash
+# 4단계 샘플 앱 (형식: <app>.<tenant>.apps.telos.internal)
+echo "127.0.0.1 sample-app.team-sample.apps.telos.internal" | sudo tee -a /etc/hosts
+```
 
 ### 3.2 로컬 CA 신뢰
 
@@ -59,6 +64,7 @@ security find-certificate -c "Telos local CA" /Library/Keychains/System.keychain
 | Argo CD | `https://argocd.ops.telos.internal` | `admin` | 클러스터 Secret `telos-argocd/argocd-initial-admin-secret` |
 | Jenkins | `https://jenkins.ops.telos.internal` | `admin` | `~/.telos/local/secrets/jenkins-admin` |
 | Harbor | `https://harbor.telos.internal` | `admin` | `~/.telos/local/secrets/harbor-admin` |
+| 샘플 앱 (alpha) | `https://sample-app.team-sample.apps.telos.internal/version` | 없음 | |
 
 비밀번호는 화면에 찍지 않고 클립보드로 복사한다.
 

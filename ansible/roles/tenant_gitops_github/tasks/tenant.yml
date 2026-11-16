@@ -56,7 +56,8 @@
         labels: { telos.io/tenant: "{{ tenant.id }}", telos.io/managed-by: ansible-tenant-temporary }
       type: Opaque
       stringData:
-        ssh-privatekey: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/gitops-' ~ tenant.id ~ '-ci') }}"
+        # lookup 은 끝 줄바꿈을 지운다. OpenSSH 는 줄바꿈 없는 개인키를 읽지 못한다 (error in libcrypto)
+        ssh-privatekey: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/gitops-' ~ tenant.id ~ '-ci') ~ '\n' }}"
   no_log: true
 
 - name: "빌드 네임스페이스 GitOps 설정: {{ tenant.id }}"

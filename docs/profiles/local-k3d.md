@@ -96,6 +96,29 @@ Management에서 Alpha API로 가는 경로(Argo CD 전제)는 4단계 첫 작�
 
 GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원격과 GitHub App 을 준비할 때 추가한다. 웹훅은 NAT 때문에 수동 실행·폴링으로 시작한다(§6.1).
 
+## 4단계 구성과 검증 (`make verify-stage4`)
+
+1. 테넌트 GitOps 저장소 `telos-gitops-<tenant>` 를 만들고 작업 공간에 clone 한다(5단계 전 임시. `make configure` 가 `apps/*/app.yaml` 을 읽는다).
+2. `make configure` (Ansible):
+   - `chart_repository_harbor`: `telos-charts` 프로젝트(모든 태그 불변), robot `publish`·`argocd`, Argo CD OCI 저장소 자격 증명과 레지스트리 CA
+   - `ci_library_github`: Jenkins 가 공유 라이브러리(`telos-platform/pipeline-library`)를 읽는 키
+   - `tenant_gitops_github`: Argo CD 읽기 키, CI 게시 쓰기 키(`telos-gitops-push`), `telos-build-sources` 에 `GITOPS_REPO`·`DEPLOY_ENV`·`ssh_known_hosts`
+   - `target_platform_addons`: alpha 에 cert-manager, Gateway API·Envoy Gateway, 테넌트 리스너 Gateway (§3.3.2 1안)
+   - `target_cluster_registration`: alpha `argocd-deployer` 토큰과 Argo CD 클러스터 Secret (감시 범위 = 앱 네임스페이스)
+   - `tenant_app_namespaces`: `app-<tenant>-<app>` (PSS restricted, pull secret, RoleBinding, 쿼터, NetworkPolicy)
+3. `make chart-publish`: `telos-app` 을 `oci://harbor.telos.internal/telos-charts` 로 게시
+4. Argo CD: `tenant-gitops` ApplicationSet → `tenant-<id>` (AppProject, 앱 ApplicationSet) → `<tenant>-<app>-<CLUSTER_ID>`
+
+| §7.1 기준 | 시험 | 통과 조건 |
+|---|---|---|
+| 범위 제한 등록 | 클러스터 Secret, 배포 계정 `auth can-i` | 감시 범위가 앱 네임스페이스, 클러스터 범위 끔. 앱 네임스페이스 Deployment·HTTPRoute 허용(대조군), Namespace·ClusterRoleBinding·NetworkPolicy·RoleBinding·ResourceQuota·kube-system 거부 |
+| `tenant-<tenant>` 경계 | 시험 브랜치와 임시 Application 넷 | ConfigMap 은 동기화(대조군). NetworkPolicy·ClusterRole, kube-system 대상, 허용 밖 저장소는 `not permitted` |
+| 소스 변경 한 건으로 Alpha 응답 변경 | 소스 빈 커밋 → 빌드 → 게시 → 자동 동기화 | 배포 태그가 빌드 digest 를 가리킴, 봇 커밋은 `values-image.yaml` 하나, 동기화 주체 automated, `/version` 의 sourceSha 와 Pod digest 가 새 값 |
+| Git revert 로 복귀 | 봇 커밋 revert | `/version` 과 Pod digest 가 이전 값 |
+
+- 로컬은 GitHub 웹훅이 들어오지 않아 Argo CD 폴링 주기를 60초로 둔다(`timeout.reconciliation`).
+- 앱 주소는 `https://<app>.<tenant>.apps.telos.internal` 이다. 엣지가 `*.apps` 를 alpha Gateway 로 보내고, 테넌트 리스너(`*.<tenant>.apps.telos.internal`)가 자기 테넌트 라우트만 받는다.
+
 ## 메모리 예산 (추정, 실측으로 갱신)
 
 | 구성요소 | 추정 | 실측 |
@@ -106,7 +129,8 @@ GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원�
 | Envoy Gateway + cert-manager | 0.3 GB | 0.27 GiB (컨트롤러, 프록시 2개, cert-manager, 2026-11-16) |
 | 빌드 Agent Pod (Gradle + BuildKit, 빌드 중) | 4~6 GB | 미측정 |
 | Harbor (Trivy 제외, Valkey 포함) | 1~1.5 GB | 0.27 GiB (Pod 합계, 빌드·pull 직후, 2026-11-16) |
-| Alpha 앱 | 0.3 GB 이하 | 미측정 (4단계) |
+| Alpha 앱 | 0.3 GB 이하 | 0.20 GiB (sample-app 1개, 2026-11-17) |
+| Alpha 애드온 (cert-manager, Envoy Gateway, 프록시) | 0.3 GB | 0.28 GiB (2026-11-17) |
 | **1~4단계 합계** | **약 10.5~13.5 GB** | 미측정 |
 | 5단계 추가: 포털, Keycloak, PostgreSQL, OpenBao | +2~3 GB | 미측정 |
 
@@ -141,7 +165,7 @@ GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원�
 | 1. 클러스터, 노드 역할, NetworkPolicy | 가능 | k3s 내장 네트워크 정책 컨트롤러 집행 여부를 시험으로 확인 |
 | 2. Jenkins, Agent 수명, 대상 클러스터 차단 | 가능 | |
 | 3. 빌드, digest, Harbor push·pull | 가능 | rootless BuildKit 은 `--oci-worker-no-process-sandbox` 로 실행(설계 차이, §3.7). Harbor 는 클러스터 안 |
-| 4. AppProject, 범위 제한 등록, 동기화, Git revert | 가능 | 로컬 검증의 핵심 |
+| 4. AppProject, 범위 제한 등록, 동기화, Git revert | 가능 | 로컬 검증의 핵심. 웹훅 대신 60초 폴링 |
 | 5. 서명 검증, 포털 MVP, Keycloak, OpenBao | 부분 | 메모리 때문에 하나씩 |
 | 6. 백업 복구, 노드 장애, 확장 | 불가 | 별도 호스트 필요 |
 
@@ -183,3 +207,7 @@ GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원�
 | 2026-11-16 | 3단계 차트·이미지 | cert-manager v1.21.3, gateway-helm·gateway-crds-helm v1.10.0 (Gateway API v1.6.1 standard), harbor 차트 1.19.4 + 이미지 v2.16.0, Valkey 8.1 |
 | 2026-11-16 | 새 노드 첫 빌드 이미지 내려받기 | `jenkins/inbound-agent` (jdk25) 약 2분 40초. Agent 연결 대기 기본 100초를 넘김 |
 | 2026-11-16 | `make verify-stage3` (빌드 태그·태그 불변 규칙 반영 후) | PASS 24, FAIL 0, 약 14분 |
+| 2026-11-17 | 4단계 k3d 컨테이너 메모리 (빌드 없음) | 합계 약 7.2 GiB: mgmt-agent-0 2.98 GiB, alpha-server-0 2.05 GiB (애드온·앱 추가로 +1.2 GiB), mgmt-server-0 1.89 GiB, mgmt-agent-1 0.22 GiB |
+| 2026-11-17 | 4단계 차트·버전 | 표준 앱 차트 telos-app 0.1.0 (OCI telos-charts), alpha cert-manager v1.21.3, Envoy Gateway v1.10.0 |
+| 2026-11-17 | 게시 → 응답 변경 | 빌드 성공 후 게시 커밋까지 약 4초, 커밋 후 Alpha 반영 60초 안 (폴링 60초) |
+| 2026-11-17 | `make verify-stage4` | PASS 27, FAIL 0, 약 9분 (첫 실행 FAIL 4 는 판정 오류: 거부 문구, 롤링 업데이트 중 옛 Pod) |

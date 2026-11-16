@@ -169,11 +169,12 @@ stringData:
 |---|---|---|
 | `argocd-deployer` (ClusterRole) | 클러스터 전체 | 네임스페이스·CRD 조회(`get`, `list`, `watch`)만. 상태 표시와 리소스 탐색용 |
 | `argocd-deployer` (Role, 네임스페이스마다) | `app-*` 네임스페이스 | 표준 앱 차트가 만드는 리소스(§3.5.1: Deployment, CronJob, Service, ConfigMap, ServiceAccount, HTTPRoute, HPA, PDB, ExternalSecret, PodMonitor) 생성·수정·삭제 |
-| `argocd-platform` (ClusterRole, 별도 SA) | 플랫폼 애드온 | CRD·ClusterRole·Namespace 생성이 필요한 플랫폼 앱 전용. AppProject `platform-alpha`에서만 사용 |
 
-한 클러스터에 SA를 두 개 두고 Argo CD에 같은 서버를 두 번 등록하는 대신, **[미결정]** 으로 둔다.
-- 1안: 플랫폼 애드온은 클러스터 부트스트랩 스크립트가 설치하고, Argo CD에는 앱 권한만 준다.
-- 2안: 플랫폼 SA 하나로 등록하고 AppProject로 앱 쪽을 좁힌다. 이때 대상 클러스터 RBAC 한 겹이 사라지므로 Kyverno 정책을 더 엄격히 둔다.
+플랫폼 애드온의 권한 처리는 **1안으로 확정한다** (4단계, 2026-11-17). [확정]
+- 플랫폼 애드온(cert-manager, Gateway API·Envoy Gateway, 테넌트 리스너 Gateway, 이후 ESO·Kyverno)은 부트스트랩(`make configure` 의 `target_platform_addons`)이 helm 으로 설치한다. values 는 `telos-gitops/clusters/<CLUSTER_ID>/platform/` 에 두되 Argo CD 가 동기화하지 않는다(§6.4 범위 밖 목록).
+- Argo CD 에는 `telos-argocd/argocd-deployer` 의 기한 있는 토큰(720시간, 20일마다 재발급)만 등록한다. 클러스터 Secret 의 `namespaces` 를 앱 네임스페이스 목록으로, `clusterResources: false` 로 둬 감시 범위도 앱 네임스페이스로 줄인다.
+- 앱 네임스페이스는 플랫폼이 미리 만든다(라벨, PSS `restricted`, pull secret, `telos-argocd-app-deployer` RoleBinding, 쿼터, 기본 한도, 기본 차단 NetworkPolicy). 5단계 전에는 임시 Ansible 역할 `tenant_app_namespaces`, 이후 프로비저너.
+- 2안(플랫폼 SA 하나로 등록하고 AppProject 로 좁힘)은 대상 클러스터 RBAC 한 겹이 사라져 채택하지 않았다.
 
 #### 3.3.3 토큰 수명과 회전
 
@@ -211,7 +212,7 @@ flowchart LR
 | AppProject | 대상 | 클러스터 범위 리소스 | 용도 |
 |---|---|---|---|
 | `platform-mgmt` | Management 내부 네임스페이스 | 허용 | Argo CD 자체, Jenkins, OpenBao 등 |
-| `platform-alpha` | Alpha 플랫폼 네임스페이스 | 필요한 것만 화이트리스트 | ESO, Kyverno, DNS 등 애드온 |
+| (없음) | 대상 클러스터 플랫폼 애드온 | | Argo CD 가 아니라 부트스트랩이 설치한다 (§3.3.2 1안). 대상 클러스터에 플랫폼용 AppProject 를 두지 않는다 |
 | `tenant-<tenant>` | 등록된 대상 클러스터의 `app-<tenant>-*` | 금지 | 테넌트 사용자 애플리케이션 (테넌트마다 하나, ADR 0012) |
 
 ```yaml
@@ -1199,9 +1200,10 @@ spec:
 | 승격 | 포털 → 테넌트 저장소 PR | Alpha 에서 "배포 정상" 인 같은 digest 로 `envs/<beta·prod>/values-image.yaml` PR. 재빌드 없음. 보호 브랜치 승인자가 병합 | PR 미병합 |
 | 롤백 | 포털 → Git revert | Alpha 는 revert 커밋, Beta·Prod 는 revert PR | |
 
-- 사용자 Jenkinsfile 은 Shared Library 한 줄로 줄인다: `telosPipeline(type: 'gradle' | 'maven' | 'go' | 'npm' | 'pnpm', app: '<app>')`. 툴체인 템플릿은 §3.7.1, 주입 계약은 §3.16.2. [제안]
+- 사용자 Jenkinsfile 은 Shared Library 한 줄로 줄인다: `@Library('telos') _` 와 `telosPipeline(type: 'gradle' | 'maven' | 'go' | 'npm' | 'pnpm', app: '<app>')`. 툴체인 템플릿은 §3.7.1, 주입 계약은 §3.16.2 와 `pipeline-library/README.md`. [확정]
 - 테스트·커버리지·정적 분석 결과는 Jenkins(운영자 진단)와 포털 요약에 같이 남긴다(§3.7.2).
-- 3단계 구현은 CI 구간(Record 까지)이다. 게시·CD·배포 확인은 4단계, 승격·포털 화면은 5단계다.
+- 구현 상태: CI 구간(3단계), 게시·CD(4단계, 공유 라이브러리 `telos-platform/pipeline-library` 의 `telosPipeline`)까지 구현했다. 배포 확인 통지, 승격 PR, 포털 화면은 5단계다.
+- 게시 단계 자격 증명(레지스트리 `ci-push`, 테넌트 GitOps 쓰기 키)은 5단계 전까지 테넌트 빌드 네임스페이스 Secret 이다. 같은 테넌트의 PR 빌드도 Jenkinsfile 을 바꿔 마운트할 수 있으므로, 5단계에서 OpenBao 로 옮기고 보호 브랜치 빌드에만 발급한다. [제안]
 
 #### 4.4.1 이미지 태그 정책 [확정]
 

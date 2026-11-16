@@ -27,12 +27,14 @@ make verify-stage1     # 1단계 완료 기준 (design.md §7.1)
 make verify-stage2     # 2단계 완료 기준
 make verify-tenancy    # 멀티테넌시 실증 (design.md §3.15)
 make verify-stage3     # 3단계 완료 기준 (빌드·Harbor·Alpha pull, 약 13분)
+make chart-publish     # 표준 앱 차트 OCI 게시
+make verify-stage4     # 4단계 완료 기준 (등록 범위, 프로젝트 경계, 소스 변경 -> 배포, revert, 약 10분)
 make status
 make down CONFIRM=yes    # 로컬 프로필 리소스만 삭제
 ```
 
 로컬 kubeconfig 는 current-context 를 비워 둔다. kubectl 은 항상 `--context telos-local-mgmt` 또는 `--context telos-local-alpha` 를 붙인다 (design.md §3.9.3).
 
-처음 한 번: `make tools` (Ansible 실행 환경), `make gitops-deploy-key` (Argo CD 용 읽기 전용 deploy key). 그 다음 `make up` 이 클러스터 생성, 공통 부트스트랩, 도구 기반 설정(`make configure`)을 함께 한다. 브라우저 접속(CA 신뢰, 도구 로그인)은 [접속 가이드](docs/guides/local-access.md).
+처음 한 번: `make tools` (Ansible 실행 환경), `make gitops-deploy-key` (Argo CD 용 읽기 전용 deploy key), 테넌트 GitOps 저장소 clone (`git clone git@github.com:alanhakhyeonsong/telos-gitops-team-sample.git ../telos-gitops-team-sample`). 그 다음 `make up` 이 클러스터 생성, 공통 부트스트랩, 도구 기반 설정(`make configure`)을 함께 한다. 브라우저 접속(CA 신뢰, 도구 로그인)은 [접속 가이드](docs/guides/local-access.md).
 
 `make lint` 는 셸 스크립트를 `bash -n` 과 shellcheck 로 검사한다.

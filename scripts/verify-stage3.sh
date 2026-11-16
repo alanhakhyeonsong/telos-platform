@@ -6,7 +6,8 @@
 #   4. 테넌트 robot 권한과 태그 불변: pull robot 은 push 불가, 다른 테넌트 접근 불가, 빌드 태그는 삭제 불가 (대조군 포함)
 #   5. Alpha 노드는 레지스트리 자격 증명이 없고, 테넌트 pull robot imagePullSecret 으로만 digest pull 한다
 #   6. 노드별 메모리 사용량 기록 (판정 없음)
-# Jenkins Job team-sample/sample-app 을 두 번 실행한다(약 10분). Alpha 에 telos-verify 네임스페이스를 잠시 만든다.
+# Jenkins Job team-sample/sample-app 을 두 번 실행한다(약 13분). Alpha 에 telos-verify 네임스페이스를 잠시 만든다.
+# 4단계부터 정상 빌드는 게시 단계까지 가서 alpha 에 배포된다(autoDeploy: true).
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -170,7 +171,14 @@ verify_success_build() {
     fail "manifest $media, 플랫폼 '${refs:-없음}' (기대 OCI index, amd64,arm64)"
   fi
   tags="$(yq -p json -r '[.tags[]?.name] | join(",")' <<<"$art")"
-  if [[ "$tags" == "$IMAGE_TAG" ]]; then pass "태그는 빌드 태그 하나 (latest 없음)"; else fail "태그 '$tags'"; fi
+  # 4단계부터 main 빌드는 게시 단계가 배포 태그(<env>-<branch>-<시각>)를 더한다 (ADR 0013)
+  local other
+  other="$(tr ',' '\n' <<<"$tags" | grep -vx "$IMAGE_TAG" | grep -vEx '[a-z0-9-]+-[a-z0-9.-]+-[0-9]{14}' || true)"
+  if [[ ",$tags," == *",$IMAGE_TAG,"* && -z "$other" ]]; then
+    pass "태그는 빌드 태그와 배포 태그뿐 (latest·이동 태그 없음): $tags"
+  else
+    fail "태그 '$tags'"
+  fi
   child="$(yq -p json -r '.references[0].child_digest' <<<"$art")"
   revision="$(artifact_json "$child" | yq -p json -r '.extra_attrs.config.Labels["org.opencontainers.image.revision"]' 2>/dev/null || true)"
   if [[ "$revision" == "$SOURCE_SHA" ]]; then

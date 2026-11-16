@@ -16,7 +16,7 @@ help:
 	@echo "make bootstrap          공통 부트스트랩 (Ansible): CLUSTER_ID, 초기 비밀값, Argo CD"
 	@echo "make configure          도구 기반 설정과 임시 팀 단위 설정 (Ansible, ADR 0007)"
 	@echo "make chart-publish      표준 앱 차트를 OCI 로 게시 (telos-gitops 커밋 기준, ADR 0014)"
-	@echo "make up                 cluster + bootstrap + configure"
+	@echo "make up                 cluster + bootstrap + configure + chart-publish"
 	@echo "make status             노드 역할·테인트, 자원 사용량"
 	@echo "make verify-stage1      1단계 완료 기준 검증 (design.md §7.1)"
 	@echo "make verify-stage2      2단계 완료 기준 검증 (design.md §7.1)"
@@ -51,7 +51,7 @@ configure:
 	@test -x $(VENV)/bin/ansible-playbook || { echo "make tools 를 먼저 실행하세요"; exit 1; }
 	@source profiles/$(PROFILE)/env.sh && $(ANSIBLE_PLAYBOOK) playbooks/configure.yml
 
-up: cluster bootstrap configure
+up: cluster bootstrap configure chart-publish
 
 status:
 	@scripts/status.sh
