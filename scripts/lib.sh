@@ -30,10 +30,12 @@ guard_kubeconfig() {
     || die "KUBECONFIG 가 로컬 프로필 경로가 아닙니다 (현재: ${KUBECONFIG:-<unset>}, 기대: $expected)"
 }
 
-# k3d- 컨텍스트에만 kubectl 을 보낸다.
+# 프로필 인벤토리에 있는 컨텍스트에만 kubectl 을 보낸다 (design.md §3.9.3).
+# 이름 접두사로 판단하지 않는다. 사내 클러스터 컨텍스트와 이름 체계가 겹칠 수 있다.
 kctl() {
-  local ctx="$1"; shift
-  [[ "$ctx" == k3d-* ]] || die "로컬 프로필 컨텍스트(k3d-*)가 아닙니다: $ctx"
+  local ctx="$1" allowed; shift
+  allowed=" $(allowed_contexts | tr '\n' ' ')"
+  [[ "$allowed" == *" $ctx "* ]] || die "프로필 '$TELOS_PROFILE' 인벤토리에 없는 컨텍스트입니다: $ctx"
   guard_kubeconfig
   kubectl --kubeconfig "$KUBECONFIG" --context "$ctx" "$@"
 }
@@ -54,6 +56,15 @@ pinned_k3s_version() {
   [[ "$image" == *:v* ]] || return 1
   image="${image##*:}"
   echo "${image/-k3s/+k3s}"
+}
+
+# 클러스터(k3d 이름) → 컨텍스트 이름 telos-<프로필>-<CLUSTER_ID>
+ctx_of() { echo "telos-$TELOS_PROFILE-$(inventory_field "$1" id)"; }
+
+# 이 프로필에서 허용하는 컨텍스트 목록 (인벤토리 기준)
+allowed_contexts() {
+  local cluster
+  for cluster in "${TELOS_CLUSTERS[@]}"; do ctx_of "$cluster"; done
 }
 
 # k3d 클러스터 이름 → 인벤토리 필드 값. 없으면 빈 문자열.

@@ -35,7 +35,7 @@ workdir="$(mktemp -d "$TELOS_STATE_DIR/verify.XXXXXX")"   # 클라이언트 키�
 cleanup() {
   rm -rf "$workdir"
   for cluster in "${TELOS_CLUSTERS[@]}"; do
-    kctl "k3d-${cluster}" delete namespace "$NS" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+    kctl "$(ctx_of "$cluster")" delete namespace "$NS" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   done
 }
 trap cleanup EXIT
@@ -94,7 +94,8 @@ reset_namespace() {
 
 # 컨텍스트의 API 주소, CA, 관리자 클라이언트 인증서를 파일로 꺼낸다.
 export_credentials() {
-  local cluster="$1" ctx="k3d-$1" dir="$workdir/$1"
+  local cluster="$1" ctx dir="$workdir/$1"
+  ctx="$(ctx_of "$cluster")"
   mkdir -p "$dir"
   local view=(kubectl --kubeconfig "$KUBECONFIG" config view --raw --minify --context "$ctx")
   "${view[@]}" -o jsonpath='{.clusters[0].cluster.server}' > "$dir/server"
@@ -150,12 +151,12 @@ verify_cluster_id() {
   local cluster expected actual
   for cluster in "${TELOS_CLUSTERS[@]}"; do
     expected="$(inventory_field "$cluster" id)"
-    actual="$(kctl "k3d-${cluster}" -n kube-system get configmap "$TELOS_IDENTITY_CM" \
+    actual="$(kctl "$(ctx_of "$cluster")" -n kube-system get configmap "$TELOS_IDENTITY_CM" \
       -o jsonpath='{.data.cluster-id}' --ignore-not-found)"
     if [[ -n "$expected" && "$actual" == "$expected" ]]; then
-      pass "k3d-${cluster} CLUSTER_ID=$actual (인벤토리와 같음)"
+      pass "$(ctx_of "$cluster") CLUSTER_ID=$actual (인벤토리와 같음)"
     else
-      fail "k3d-${cluster} CLUSTER_ID='${actual}' 인벤토리='${expected}'"
+      fail "$(ctx_of "$cluster") CLUSTER_ID='${actual}' 인벤토리='${expected}'"
     fi
   done
 }
@@ -170,7 +171,7 @@ verify_definition_applied() {
   log "== 2-1. 정의 파일과 실행 중 클러스터 일치"
   local cluster ctx pinned versions
   for cluster in "${TELOS_CLUSTERS[@]}"; do
-    ctx="k3d-${cluster}"
+    ctx="$(ctx_of "$cluster")"
     pinned="$(pinned_k3s_version "$cluster" || true)"
     versions="$(kctl "$ctx" get nodes -o jsonpath='{.items[*].status.nodeInfo.kubeletVersion}' | tr ' ' '\n' | sort -u | tr '\n' ' ')"
     if [[ -n "$pinned" && "$versions" == "$pinned " ]]; then
@@ -181,8 +182,8 @@ verify_definition_applied() {
   done
 
   local mp ap ms as
-  mp="$(pod_prefix k3d-mgmt)"; ap="$(pod_prefix k3d-alpha)"
-  ms="$(svc_prefix k3d-mgmt)"; as="$(svc_prefix k3d-alpha)"
+  mp="$(pod_prefix "$TELOS_CTX_MGMT")"; ap="$(pod_prefix "$TELOS_CTX_ALPHA")"
+  ms="$(svc_prefix "$TELOS_CTX_MGMT")"; as="$(svc_prefix "$TELOS_CTX_ALPHA")"
   if [[ -n "$mp" && -n "$ap" && -n "$ms" && -n "$as" ]] \
      && [[ -z "$(printf '%s\n' "$mp" "$ms" | sort -u | comm -12 - <(printf '%s\n' "$ap" "$as" | sort -u))" ]]; then
     pass "주소 대역 분리: mgmt Pod ${mp}.x Service ${ms}.x / alpha Pod ${ap}.x Service ${as}.x"
@@ -194,8 +195,8 @@ verify_definition_applied() {
 # ---------------------------------------------------------------- 3. 노드 배치 (mgmt)
 
 verify_placement() {
-  log "== 3. 노드 역할과 배치 (k3d-mgmt)"
-  local ctx="k3d-mgmt" phase node reason
+  log "== 3. 노드 역할과 배치 ($TELOS_CTX_MGMT)"
+  local ctx="$TELOS_CTX_MGMT" phase node reason
   local toleration='  tolerations:
     - key: dedicated
       operator: Equal
@@ -365,15 +366,15 @@ EOF
 
 # ---------------------------------------------------------------- 실행
 
-for cluster in "${TELOS_CLUSTERS[@]}"; do reset_namespace "k3d-${cluster}"; done
+for cluster in "${TELOS_CLUSTERS[@]}"; do reset_namespace "$(ctx_of "$cluster")"; done
 
 verify_credentials
 verify_cluster_id
 verify_definition_applied
 verify_placement
 for cluster in "${TELOS_CLUSTERS[@]}"; do
-  verify_network_policy "k3d-${cluster}"
-  verify_storage "k3d-${cluster}"
+  verify_network_policy "$(ctx_of "$cluster")"
+  verify_storage "$(ctx_of "$cluster")"
 done
 
 log "== 결과: PASS $passed, FAIL $failed"

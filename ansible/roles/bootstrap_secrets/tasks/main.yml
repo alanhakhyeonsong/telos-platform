@@ -1,0 +1,80 @@
+# 초기 비밀값 (design.md §3.13, 검토 문서 §3.3). OpenBao(5단계) 전까지 프로필 상태 디렉토리가 원본이다.
+# 값은 Git 과 로그에 남기지 않는다 (no_log).
+- name: 비밀값 디렉토리 (0700)
+  ansible.builtin.file:
+    path: "{{ telos_state_dir }}/secrets"
+    state: directory
+    mode: "0700"
+
+- name: Jenkins 관리자 비밀번호 (없으면 생성)
+  ansible.builtin.set_fact:
+    bootstrap_secrets_jenkins_admin_password: >-
+      {{ lookup('ansible.builtin.password', telos_state_dir ~ '/secrets/jenkins-admin', length=32, chars=['ascii_letters', 'digits']) }}
+  no_log: true
+
+- name: Jenkins 관리자 비밀번호 파일 권한 0600
+  ansible.builtin.file:
+    path: "{{ telos_state_dir }}/secrets/jenkins-admin"
+    mode: "0600"
+
+- name: GitOps deploy key 존재 확인 (make gitops-deploy-key)
+  ansible.builtin.stat:
+    path: "{{ telos_gitops_deploy_key }}"
+  register: bootstrap_secrets_deploy_key
+
+- name: GitOps deploy key 가 있고 0600 이다
+  ansible.builtin.assert:
+    that:
+      - bootstrap_secrets_deploy_key.stat.exists
+      - bootstrap_secrets_deploy_key.stat.mode == '0600'
+    fail_msg: "{{ telos_gitops_deploy_key }} 가 없습니다. make gitops-deploy-key 로 만들고 GitHub 에 읽기 전용으로 등록하세요."
+    quiet: true
+
+- name: 플랫폼 네임스페이스 (argocd, jenkins)
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ item }}"
+  loop: [argocd, jenkins]
+
+- name: Jenkins 관리자 Secret
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: jenkins-admin
+        namespace: jenkins
+      type: Opaque
+      stringData:
+        jenkins-admin-user: admin
+        jenkins-admin-password: "{{ bootstrap_secrets_jenkins_admin_password }}"
+  no_log: true
+
+- name: Argo CD GitOps 저장소 자격 증명 (읽기 전용 deploy key)
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: repo-telos-gitops
+        namespace: argocd
+        labels:
+          argocd.argoproj.io/secret-type: repository
+      type: Opaque
+      stringData:
+        type: git
+        url: "{{ telos_gitops_repo_url }}"
+        sshPrivateKey: "{{ lookup('ansible.builtin.file', telos_gitops_deploy_key) }}"
+  no_log: true

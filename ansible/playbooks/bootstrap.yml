@@ -1,0 +1,39 @@
+# 공통 부트스트랩 (design.md §3.9.3, ADR 0006·0007)
+# 클러스터가 만들어진 뒤 모든 프로필에서 같은 코드로 실행한다.
+#   1. 접근 가드  2. CLUSTER_ID 기록  3. 초기 비밀값  4. Argo CD 최초 설치와 루트 Application
+# 이후 클러스터 안 상태는 Argo CD 가 관리한다. 이 플레이북은 Argo CD 가 관리하는 리소스를 계속 고치지 않는다.
+- name: Telos 공통 부트스트랩
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    # 시스템 Python 이 아니라 .venv(kubernetes 라이브러리 포함)를 쓴다
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    telos_profile: "{{ lookup('ansible.builtin.env', 'TELOS_PROFILE') }}"
+    telos_state_dir: "{{ lookup('ansible.builtin.env', 'TELOS_STATE_DIR') }}"
+    telos_kubeconfig: "{{ lookup('ansible.builtin.env', 'KUBECONFIG') }}"
+    telos_inventory_file: "{{ playbook_dir }}/../../profiles/{{ telos_profile }}/inventory.yaml"
+    telos_gitops_dir: "{{ lookup('ansible.builtin.env', 'TELOS_GITOPS_DIR') | default(playbook_dir ~ '/../../../telos-gitops', true) }}"
+    telos_gitops_repo_url: git@github.com:alanhakhyeonsong/telos-gitops.git
+    telos_gitops_deploy_key: "{{ telos_state_dir }}/gitops-deploy-key"
+    telos_identity_cm: telos-cluster-identity
+  pre_tasks:
+    # 여러 역할이 쓰는 공통 사실값. 가드(guard 역할)가 이 값으로 kubeconfig 를 검사한다
+    - name: 인벤토리 읽기
+      ansible.builtin.set_fact:
+        telos_inventory: "{{ lookup('ansible.builtin.file', telos_inventory_file) | from_yaml }}"
+
+    - name: 컨텍스트 이름 계산 (telos-<프로필>-<CLUSTER_ID>)
+      ansible.builtin.set_fact:
+        telos_clusters: >-
+          {{ telos_clusters | default([]) + [item | combine({'context': 'telos-' ~ telos_profile ~ '-' ~ item.id})] }}
+      loop: "{{ telos_inventory.clusters }}"
+
+    - name: Management 컨텍스트 지정
+      ansible.builtin.set_fact:
+        telos_mgmt_context: "{{ (telos_clusters | selectattr('role', 'equalto', 'management') | first).context }}"
+  roles:
+    - guard
+    - cluster_identity
+    - bootstrap_secrets
+    - argocd_bootstrap

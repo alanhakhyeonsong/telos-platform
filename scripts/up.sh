@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 네트워크와 mgmt / alpha 클러스터를 만든다. 이미 있으면 건너뛴다 (멱등).
+# 로컬 프로필: 네트워크와 mgmt / alpha 클러스터를 만들고 kubeconfig 를 쓴다. 이미 있으면 건너뛴다 (멱등).
 # Harbor 는 3단계에서 별도로 띄운다 (ADR 0003).
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -35,27 +35,14 @@ for cluster in "${TELOS_CLUSTERS[@]}"; do
 done
 (IFS=:; KUBECONFIG="${parts[*]}" kubectl config view --flatten) > "$tmpdir/merged"
 kubectl --kubeconfig "$tmpdir/merged" config unset current-context >/dev/null
+# k3d 가 붙인 컨텍스트 이름(k3d-<이름>)을 telos-<프로필>-<CLUSTER_ID> 로 바꾼다
+for cluster in "${TELOS_CLUSTERS[@]}"; do
+  kubectl --kubeconfig "$tmpdir/merged" config rename-context "k3d-${cluster}" "$(ctx_of "$cluster")" >/dev/null
+done
 mv "$tmpdir/merged" "$KUBECONFIG"
 rm -rf "$tmpdir"
 chmod 600 "$KUBECONFIG"
 
-# CLUSTER_ID 를 클러스터 안에 기록한다 (design.md §3.3.1). 다른 값이 이미 있으면 덮어쓰지 않는다.
-for cluster in "${TELOS_CLUSTERS[@]}"; do
-  ctx="k3d-${cluster}"
-  id="$(inventory_field "$cluster" id)"
-  env_name="$(inventory_field "$cluster" environment)"
-  if [[ -z "$(kctl "$ctx" -n kube-system get configmap "$TELOS_IDENTITY_CM" -o name --ignore-not-found)" ]]; then
-    log "$ctx CLUSTER_ID 기록: $id"
-    kctl "$ctx" -n kube-system create configmap "$TELOS_IDENTITY_CM" \
-      --from-literal=cluster-id="$id" --from-literal=environment="$env_name" >/dev/null
-  else
-    current="$(kctl "$ctx" -n kube-system get configmap "$TELOS_IDENTITY_CM" -o jsonpath='{.data.cluster-id}')"
-    current_env="$(kctl "$ctx" -n kube-system get configmap "$TELOS_IDENTITY_CM" -o jsonpath='{.data.environment}')"
-    [[ "$current" == "$id" ]] \
-      || die "$ctx 의 CLUSTER_ID('${current}')가 인벤토리($id)와 다릅니다. 클러스터를 지우고 다시 만드세요."
-    [[ "$current_env" == "$env_name" ]] \
-      || warn "$ctx 의 environment('${current_env}')가 인벤토리($env_name)와 다릅니다. 기록은 바꾸지 않습니다."
-  fi
-done
+# CLUSTER_ID 기록, 초기 비밀값, Argo CD 부트스트랩은 공통 부트스트랩(Ansible)이 한다 (make bootstrap, ADR 0006)
 
 "$ROOT_DIR/scripts/status.sh"

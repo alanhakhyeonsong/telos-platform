@@ -7,7 +7,7 @@ require_cmd k3d "brew install k3d"
 guard_kubeconfig
 
 for cluster in "${TELOS_CLUSTERS[@]}"; do
-  ctx="k3d-${cluster}"
+  ctx="$(ctx_of "$cluster")"
   if ! cluster_exists "$cluster"; then
     warn "클러스터 $cluster 없음"
     continue

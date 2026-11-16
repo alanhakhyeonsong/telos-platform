@@ -72,13 +72,31 @@ flowchart LR
 
 Management에서 Alpha API로 가는 경로(Argo CD 전제)는 4단계 첫 작업에서 확인한다.
 
+## 2단계 구성과 검증 (`make verify-stage2`)
+
+설치 흐름은 검토 문서 §3.5 A안과 ADR 0007 을 따른다.
+
+1. `make gitops-deploy-key`: Argo CD 가 비공개 `telos-gitops` 를 읽을 읽기 전용 deploy key (개인키는 `$HOME/.telos/local/`, 공개키만 GitHub)
+2. `make bootstrap` (Ansible): 접근 가드, CLUSTER_ID, 초기 비밀값(Jenkins 관리자, 저장소 자격 증명), Argo CD 최초 설치, 루트 Application `root-mgmt`
+3. Argo CD 가 `telos-gitops/clusters/mgmt/*/application.yaml` 을 동기화: AppProject, Argo CD 자기 관리, `ci` 네임스페이스와 NetworkPolicy, Jenkins
+
+| §7.1 기준 | 시험 | 통과 조건 |
+|---|---|---|
+| GitOps 관리 | Application 5개 상태, `default` 프로젝트 사용 여부 | 모두 Synced·Healthy, `default` 사용 없음 |
+| Controller 배치·권한 | Controller 노드, Jenkins SA `auth can-i` | 플랫폼 노드. `ci` Pod 생성·삭제만 허용, 다른 네임스페이스 Pod·Secret·클러스터 RBAC 거부 |
+| 정상·실패 빌드 후 Agent 회수 | `telos-verify/success`, `failure` | 결과 SUCCESS·FAILURE, 끝난 뒤 `ci` 에 Pod 없음 |
+| 두 번째 동시 요청 대기 | `telos-verify/sleep` 두 번 | Agent Pod 최대 1개, 1개 실행 중 대기열 관찰, 둘 다 성공 |
+| Agent 에서 대상 클러스터 차단 | `telos-verify/reachability` + 대조군 Pod | 대조군(ci 밖)은 Alpha API 연결. Agent 는 Alpha API·Management API·Argo CD 차단, Jenkins·GitHub 연결, SA 토큰 없음 |
+
+GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원격과 GitHub App 을 준비할 때 추가한다. 웹훅은 NAT 때문에 수동 실행·폴링으로 시작한다(§6.1).
+
 ## 메모리 예산 (추정, 실측으로 갱신)
 
 | 구성요소 | 추정 | 실측 |
 |---|---|---|
 | k3s 노드 (server 2, agent 2, serverlb·tools 포함) | 각 0.7~1 GB | 약 1.4 GiB (mgmt-server 616 MiB, alpha-server 533 MiB, agent 각 약 100 MiB, 빈 클러스터, 2026-11-16) |
-| Jenkins Controller (힙 1 GB 제한) | 1.5 GB | 미측정 |
-| Argo CD (non-HA, Dex 끔) | 0.7~1 GB | 미측정 |
+| Jenkins Controller (힙 1 GB 제한) | 1.5 GB | 0.94 GiB (Pod, 빌드 직후, 2026-11-16) |
+| Argo CD (non-HA, Dex 끔) | 0.7~1 GB | 약 0.48 GiB (Pod 합계, 2026-11-16) |
 | 빌드 Agent Pod (Gradle + BuildKit, 빌드 중) | 4~6 GB | 미측정 |
 | Harbor (Trivy 제외, 에뮬레이션 부담 포함) | 1.5~2.5 GB | 미측정 |
 | Alpha 앱 | 0.3 GB 이하 | 미측정 |
@@ -133,4 +151,9 @@ Management에서 Alpha API로 가는 경로(Argo CD 전제)는 4단계 첫 작�
 | 2026-11-16 | `make verify-stage1` | PASS 18, FAIL 0, 약 55초 (busybox 이미지 첫 pull 포함). 리뷰 반영 후 PASS 21, FAIL 0 (`/bin/bash` 3.2 로 실행) |
 | 2026-11-16 | k3s NetworkPolicy 차단 방식 | REJECT. 막힌 쪽 wget 은 시간 초과가 아니라 `Connection refused`. 오류 문구로는 서버 다운과 구분되지 않는다 |
 | 2026-11-16 | 테인트로 막힌 Pod 의 스케줄러 메시지 | `untolerated taint(s)` 만 나오고 테인트 키는 나오지 않는다 |
+| 2026-11-16 | `make bootstrap` (Argo CD 최초 설치 포함) | 약 2분 15초. 재실행 `changed=0` |
+| 2026-11-16 | `make verify-stage2` | PASS 30, FAIL 0, 약 10분 (Argo CD 대기 + 빌드 9회) |
+| 2026-11-16 | 2단계 완료 시점 k3d 컨테이너 메모리 | 합계 약 3.5 GiB: mgmt-agent-0 1.73 GiB (Jenkins, Argo CD), mgmt-server-0 1.03 GiB, alpha-server-0 0.56 GiB, mgmt-agent-1 0.16 GiB (빌드 없음) |
+| 2026-11-16 | 차트 버전 | argo-cd 10.18.0 (Argo CD v3.6.1), jenkins 5.13.3 (Jenkins 2.580.2) |
+| 2026-11-16 | k3s NetworkPolicy, Agent 차단 결과 | ci 밖 Pod 는 Alpha API 연결, ci Agent 는 Alpha API·Management API·Argo CD 차단, Jenkins·GitHub 연결 |
 | 2026-11-16 | Harbor 최신 안정판 | v2.15.5, 공식 이미지 linux/amd64 전용 |

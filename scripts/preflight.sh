@@ -45,13 +45,13 @@ check "Docker CPU" docker_cpu_ok
 kubeconfig_only_local_contexts() {
   [[ -f "$KUBECONFIG" ]] || return 0
   local foreign
-  foreign="$(kubectl --kubeconfig "$KUBECONFIG" config get-contexts -o name | grep -v '^k3d-' || true)"
+  foreign="$(kubectl --kubeconfig "$KUBECONFIG" config get-contexts -o name | grep -vxF -f <(allowed_contexts) || true)"
   if [[ -n "$foreign" ]]; then
     log "     로컬 프로필 외 컨텍스트: $(echo "$foreign" | tr '\n' ' ')"
     return 1
   fi
 }
-check "로컬 kubeconfig 에 k3d- 컨텍스트만 존재" kubeconfig_only_local_contexts
+check "로컬 kubeconfig 에 인벤토리 컨텍스트만 존재" kubeconfig_only_local_contexts
 
 # kubectl 클라이언트와 k3s 서버(정의 파일의 고정 이미지) 버전 차이를 ±1 마이너 안에 둔다.
 kubectl_skew_ok() {

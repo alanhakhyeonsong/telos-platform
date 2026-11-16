@@ -13,7 +13,8 @@ Telos 플랫폼 운영자 저장소. 설계 문서, ADR, 환경 프로필과 부
 | `profiles/local/k3d/` | k3d 클러스터 정의 |
 | `profiles/local/inventory.yaml` | 클러스터 인벤토리 (CLUSTER_ID) |
 | `mise.toml` | 도구 버전 (kubectl) |
-| `scripts/` | preflight, up, status, verify-stage1, down |
+| `scripts/` | preflight, up, status, verify-stage1·2, gitops-deploy-key, down |
+| `ansible/` | 공통 부트스트랩 플레이북과 역할 (ADR 0006) |
 
 ## 사용법
 
@@ -22,10 +23,13 @@ source profiles/local/env.sh        # 필수. KUBECONFIG=$HOME/.telos/local/kube
 make preflight
 make up
 make verify-stage1     # 1단계 완료 기준 (design.md §7.1)
+make verify-stage2     # 2단계 완료 기준
 make status
 make down CONFIRM=yes    # 로컬 프로필 리소스만 삭제
 ```
 
-로컬 kubeconfig 는 current-context 를 비워 둔다. kubectl 은 항상 `--context k3d-mgmt` 또는 `--context k3d-alpha` 를 붙인다.
+로컬 kubeconfig 는 current-context 를 비워 둔다. kubectl 은 항상 `--context telos-local-mgmt` 또는 `--context telos-local-alpha` 를 붙인다 (design.md §3.9.3).
+
+처음 한 번: `make tools` (Ansible 실행 환경), `make gitops-deploy-key` (Argo CD 용 읽기 전용 deploy key). 그 다음 `make up` 이 클러스터 생성과 공통 부트스트랩(Ansible)을 함께 한다.
 
 `make lint` 는 셸 스크립트를 `bash -n` 과 shellcheck 로 검사한다.

@@ -1,3 +1,5 @@
 # 도구 버전. kubectl 은 k3s(v1.35)와 ±1 마이너 안에 둔다 (make preflight 가 확인).
+# helm 은 Argo CD 가 내부에서 쓰는 Helm v3 와 맞춰, 부트스트랩 렌더링 결과가 Argo CD 와 같게 한다.
 [tools]
 kubectl = "1.35"
+helm = "3.19.5"

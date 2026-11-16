@@ -1,0 +1,4 @@
+# make tools 가 .venv 에 설치한다 (uv). 버전은 정확히 고정한다.
+ansible-core==2.22.0
+kubernetes==37.0.2
+ansible-lint==26.11.0

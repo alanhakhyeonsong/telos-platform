@@ -1,0 +1,41 @@
+# CLUSTER_ID 를 클러스터 안에 기록한다 (design.md §3.3.1). 다른 값이 있으면 덮어쓰지 않고 멈춘다.
+- name: 기존 식별 ConfigMap 조회
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ item.context }}"
+    kind: ConfigMap
+    namespace: kube-system
+    name: "{{ telos_identity_cm }}"
+  loop: "{{ telos_clusters }}"
+  loop_control:
+    label: "{{ item.context }}"
+  register: cluster_identity_existing
+
+- name: 기존 CLUSTER_ID 가 인벤토리와 같다
+  ansible.builtin.assert:
+    that:
+      - item.resources | length == 0 or item.resources[0].data['cluster-id'] == item.item.id
+    fail_msg: "{{ item.item.context }} 의 CLUSTER_ID 가 인벤토리와 다릅니다. 클러스터를 지우고 다시 만드세요."
+    quiet: true
+  loop: "{{ cluster_identity_existing.results }}"
+  loop_control:
+    label: "{{ item.item.context }}"
+
+- name: 식별 ConfigMap 생성 (없을 때만)
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ item.item.context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: "{{ telos_identity_cm }}"
+        namespace: kube-system
+      data:
+        cluster-id: "{{ item.item.id }}"
+        environment: "{{ item.item.environment }}"
+  loop: "{{ cluster_identity_existing.results }}"
+  loop_control:
+    label: "{{ item.item.context }}"
+  when: item.resources | length == 0

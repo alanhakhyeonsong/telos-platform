@@ -1,0 +1,49 @@
+# 클러스터 접근 가드 (design.md §3.9.3). 프로필 kubeconfig 와 인벤토리 컨텍스트만 허용한다.
+- name: 프로필 변수가 설정되어 있다 (source profiles/<프로필>/env.sh)
+  ansible.builtin.assert:
+    that:
+      - telos_profile | length > 0
+      - telos_state_dir | length > 0
+      - telos_kubeconfig == telos_state_dir ~ '/kubeconfig'
+    fail_msg: "KUBECONFIG 가 프로필 경로가 아닙니다: {{ telos_kubeconfig }}"
+    quiet: true
+
+- name: Kubeconfig 파일 권한 확인
+  ansible.builtin.stat:
+    path: "{{ telos_kubeconfig }}"
+  register: guard_kubeconfig_stat
+
+- name: Kubeconfig 가 있고 0600 이다
+  ansible.builtin.assert:
+    that:
+      - guard_kubeconfig_stat.stat.exists
+      - guard_kubeconfig_stat.stat.mode == '0600'
+    quiet: true
+
+- name: Kubeconfig 의 컨텍스트 목록
+  ansible.builtin.command:
+    argv: [kubectl, --kubeconfig, "{{ telos_kubeconfig }}", config, get-contexts, -o, name]
+  register: guard_contexts
+  changed_when: false
+
+- name: Kubeconfig 에 인벤토리 컨텍스트만 있다
+  ansible.builtin.assert:
+    that:
+      - (guard_contexts.stdout_lines | sort) == (telos_clusters | map(attribute='context') | sort)
+    fail_msg: "컨텍스트 불일치: kubeconfig={{ guard_contexts.stdout_lines }}"
+    quiet: true
+
+- name: GitOps 작업 사본 상태 (Argo CD 는 원격 main 을 읽으므로 로컬과 같아야 한다)
+  ansible.builtin.command:
+    argv: [git, -C, "{{ telos_gitops_dir }}", status, --porcelain=v1, --branch]
+  register: guard_gitops_status
+  changed_when: false
+
+- name: GitOps 작업 사본이 깨끗하고 원격과 같다
+  ansible.builtin.assert:
+    that:
+      - guard_gitops_status.stdout_lines | length == 1
+      - "'ahead' not in guard_gitops_status.stdout_lines[0]"
+      - "'behind' not in guard_gitops_status.stdout_lines[0]"
+    fail_msg: "telos-gitops 를 커밋·push 한 뒤 실행하세요: {{ guard_gitops_status.stdout_lines }}"
+    quiet: true

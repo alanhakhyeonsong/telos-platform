@@ -1,31 +1,57 @@
 SHELL := /bin/bash
 # mise 로 설치한 shellcheck 는 전역 버전이 없을 수 있어 버전을 명시해 실행한다
 SHELLCHECK ?= mise x shellcheck@0.10.0 -- shellcheck
-SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh
+SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/gitops-deploy-key.sh
+VENV := .venv
+PROFILE ?= local
+ANSIBLE_PLAYBOOK := cd ansible && ../$(VENV)/bin/ansible-playbook -i localhost,
 
-.PHONY: help preflight up status verify-stage1 down lint
+.PHONY: help tools gitops-deploy-key preflight cluster bootstrap up status verify-stage1 verify-stage2 down lint
 
 help:
-	@echo "make preflight          Docker 자원·포트·kubeconfig 가드 점검"
-	@echo "make up                 mgmt / alpha 클러스터 생성 (멱등)"
+	@echo "make tools              Ansible 실행 환경 (.venv, 컬렉션) 설치"
+	@echo "make gitops-deploy-key  Argo CD 용 읽기 전용 deploy key 생성·등록"
+	@echo "make preflight          Docker 자원·도구 버전·kubeconfig 가드 점검"
+	@echo "make cluster            클러스터 생성 (프로필별, 로컬은 k3d)"
+	@echo "make bootstrap          공통 부트스트랩 (Ansible): CLUSTER_ID, 초기 비밀값, Argo CD"
+	@echo "make up                 cluster + bootstrap"
 	@echo "make status             노드 역할·테인트, 자원 사용량"
 	@echo "make verify-stage1      1단계 완료 기준 검증 (design.md §7.1)"
+	@echo "make verify-stage2      2단계 완료 기준 검증 (design.md §7.1)"
 	@echo "make down CONFIRM=yes   로컬 프로필 리소스 삭제"
-	@echo "make lint               셸 스크립트 정적 검사"
+	@echo "make lint               셸·Ansible 정적 검사"
 	@echo ""
 	@echo "먼저: source profiles/local/env.sh"
+
+tools:
+	@uv venv -q --python 3.13 $(VENV)
+	@uv pip install -q --python $(VENV)/bin/python -r ansible/requirements.txt
+	@cd ansible && ../$(VENV)/bin/ansible-galaxy collection install -r requirements.yml -p collections
+	@echo "tools OK"
+
+gitops-deploy-key:
+	@scripts/gitops-deploy-key.sh
 
 preflight:
 	@scripts/preflight.sh
 
-up:
+cluster:
 	@scripts/up.sh
+
+bootstrap:
+	@test -x $(VENV)/bin/ansible-playbook || { echo "make tools 를 먼저 실행하세요"; exit 1; }
+	@source profiles/$(PROFILE)/env.sh && $(ANSIBLE_PLAYBOOK) playbooks/bootstrap.yml
+
+up: cluster bootstrap
 
 status:
 	@scripts/status.sh
 
 verify-stage1:
 	@scripts/verify-stage1.sh
+
+verify-stage2:
+	@scripts/verify-stage2.sh
 
 down:
 	@if [ "$(CONFIRM)" != "yes" ]; then echo "make down CONFIRM=yes 로 실행하세요."; exit 1; fi
@@ -34,4 +60,5 @@ down:
 lint:
 	@for f in $(SCRIPTS) profiles/local/env.sh; do bash -n $$f || exit 1; done
 	@$(SHELLCHECK) -x -P SCRIPTDIR $(SCRIPTS) profiles/local/env.sh
+	@cd ansible && ../$(VENV)/bin/ansible-lint -q playbooks roles
 	@echo "lint OK"

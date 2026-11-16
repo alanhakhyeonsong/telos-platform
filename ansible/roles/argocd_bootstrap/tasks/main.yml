@@ -1,0 +1,65 @@
+# Argo CD 최초 설치와 루트 Application (ADR 0004, 검토 문서 §3.5 A안).
+# 차트 버전과 values 는 telos-gitops 의 Argo CD Application 정의에서 읽는다 (원본 한 곳).
+# Argo CD 가 자기 Application 을 갖게 된 뒤에는 helm 으로 다시 설치하지 않는다.
+- name: Argo CD Application 정의 읽기
+  ansible.builtin.set_fact:
+    argocd_bootstrap_app: "{{ lookup('ansible.builtin.file', telos_gitops_dir ~ '/clusters/mgmt/argocd/application.yaml') | from_yaml }}"
+
+- name: 차트 소스 선택
+  ansible.builtin.set_fact:
+    argocd_bootstrap_chart: "{{ argocd_bootstrap_app.spec.sources | selectattr('chart', 'defined') | first }}"
+
+- name: Argo CD 가 이미 자기 자신을 관리하는지 확인
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    api_version: argoproj.io/v1alpha1
+    kind: Application
+    namespace: argocd
+    name: argocd
+  register: argocd_bootstrap_self_app
+  failed_when: false
+
+- name: Argo CD 최초 설치 (helm)
+  kubernetes.core.helm:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    name: "{{ argocd_bootstrap_chart.helm.releaseName }}"
+    chart_ref: "{{ argocd_bootstrap_chart.chart }}"
+    chart_repo_url: "{{ argocd_bootstrap_chart.repoURL }}"
+    chart_version: "{{ argocd_bootstrap_chart.targetRevision }}"
+    release_namespace: argocd
+    values_files:
+      - "{{ telos_gitops_dir }}/clusters/mgmt/argocd/values.yaml"
+    wait: true
+    wait_timeout: 10m
+  when: argocd_bootstrap_self_app.resources | default([]) | length == 0
+
+- name: AppProject platform-mgmt (이후 projects Application 이 관리)
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    state: present
+    src: "{{ telos_gitops_dir }}/projects/platform-mgmt.yaml"
+
+- name: 루트 Application root-mgmt
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    state: present
+    src: "{{ telos_gitops_dir }}/bootstrap/root-mgmt.yaml"
+
+- name: 루트 Application 동기화 대기
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    api_version: argoproj.io/v1alpha1
+    kind: Application
+    namespace: argocd
+    name: root-mgmt
+  register: argocd_bootstrap_root
+  until: >-
+    argocd_bootstrap_root.resources | length > 0
+    and argocd_bootstrap_root.resources[0].status.sync.status | default('') == 'Synced'
+  retries: 30
+  delay: 10
