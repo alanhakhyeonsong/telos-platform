@@ -128,9 +128,9 @@ GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원�
 | §7.1 기준 | 시험 | 통과 조건 |
 |---|---|---|
 | 운영 도구 노출 | 엣지를 거쳐 Argo CD, Jenkins, Harbor 접속. 대조군은 로컬 CA 없이 접속 | 200·403·200, TLS 검증 통과. 대조군은 검증 실패 |
-| 성공 SHA 와 index digest 기록 | `team-sample/sample-app` 정상 빌드, 빌드 기록 `image.json` 과 Harbor 대조 | SUCCESS. `<SHA>` 태그 digest 가 기록과 같음, OCI index(amd64·arm64), `revision` 라벨이 SHA |
+| 성공 SHA 와 index digest 기록 | `team-sample/sample-app` 정상 빌드, 빌드 기록 `image.json` 과 Harbor 대조 | SUCCESS. 빌드 태그가 `<branch>-<UTC 시각>-<sha7>` 규칙(§4.4.1)이고 그 digest 가 기록과 같음, 태그는 하나, OCI index(amd64·arm64), `revision` 라벨이 SHA |
 | 테스트 실패 시 게시 없음 | `FORCE_TEST_FAILURE=true` 빌드 | FAILURE, JUnit 실패 1건 이상, `image.json` 없음, Harbor 산출물 변화 없음 |
-| 테넌트 robot 권한 | Harbor 토큰 서비스가 내준 권한 | ci-push `pull,push`(대조군), pull `pull` 만, 다른 테넌트 프로젝트는 권한 없음, 프로젝트 비공개 |
+| 테넌트 robot 권한·태그 불변 | Harbor 토큰 서비스가 내준 권한, 태그 삭제 시도 | ci-push `pull,push`(대조군), pull `pull` 만, 다른 테넌트 프로젝트는 권한 없음, 프로젝트 비공개. 규칙 밖 태그는 추가·삭제 가능(대조군), 빌드 태그 삭제는 412 |
 | Alpha 가 테넌트 pull robot 으로 pull | Alpha 임시 네임스페이스에 digest Pod 두 개 (`imagePullPolicy: Always`) | Secret 없는 Pod 는 `ErrImagePull`(노드 자격 증명 없음), Secret 있는 Pod 는 실행되고 imageID 가 기록 digest |
 | 메모리 재측정 | `docker stats` | 기록만 (아래 실측 기록) |
 
@@ -182,3 +182,4 @@ GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원�
 | 2026-11-16 | 3단계 완료 시점 k3d 컨테이너 메모리 (빌드 직후) | 합계 약 6.0 GiB: mgmt-agent-0 2.96 GiB (Argo CD, Jenkins, Harbor, Envoy Gateway), mgmt-server-0 1.92 GiB, alpha-server-0 0.87 GiB, mgmt-agent-1 0.23 GiB (빌드 없음), 엣지 3 MiB. 빌드 중 최고치는 다음 측정 |
 | 2026-11-16 | 3단계 차트·이미지 | cert-manager v1.21.3, gateway-helm·gateway-crds-helm v1.10.0 (Gateway API v1.6.1 standard), harbor 차트 1.19.4 + 이미지 v2.16.0, Valkey 8.1 |
 | 2026-11-16 | 새 노드 첫 빌드 이미지 내려받기 | `jenkins/inbound-agent` (jdk25) 약 2분 40초. Agent 연결 대기 기본 100초를 넘김 |
+| 2026-11-16 | `make verify-stage3` (빌드 태그·태그 불변 규칙 반영 후) | PASS 24, FAIL 0, 약 14분 |

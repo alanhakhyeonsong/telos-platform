@@ -16,6 +16,9 @@
 | [0010](0010-gateway-api-with-envoy-gateway.md) | 외부 노출은 Gateway API, 구현체는 Envoy Gateway | 채택 |
 | [0011](0011-registry-placement-and-tenant-pull-secrets.md) | 레지스트리 배치는 프로필이 고르고, 대상 클러스터 pull 은 테넌트별 imagePullSecret 으로 한다 | 채택 |
 | [0012](0012-tenant-gitops-repositories-and-pipeline-standard.md) | 사용자 앱 GitOps 는 테넌트별 저장소, 파이프라인은 pull 방식 CD 표준 | 채택 |
+| [0013](0013-image-tag-policy.md) | 이미지 태그는 빌드 태그와 배포 태그(불변), 배포 기준은 digest | 채택 |
+| [0014](0014-standard-app-chart-contract.md) | 표준 앱 차트 계약: 유형 하나의 차트, 플랫폼 주입 값, 고정된 보안 기본값 | 채택 |
+| [0015](0015-build-cache-layers.md) | 빌드 캐시: 의존성은 PVC 와 프록시 둘 다, 레이어 캐시는 테넌트 캐시 전용 프로젝트 | 채택 |
 
 ## 형식
 

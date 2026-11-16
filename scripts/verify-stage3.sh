@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # 3단계 완료 기준 검증 (design.md §7.1, §4.4, ADR 0010·0011).
 #   1. 엣지 프록시와 Gateway 로 운영 도구가 로컬 CA 인증서로 노출된다
-#   2. 정상 빌드: 성공한 소스 SHA 에 대응하는 index digest 가 Harbor 에 기록된다 (태그 = SHA, 두 플랫폼, revision 라벨)
+#   2. 정상 빌드: 성공한 소스 SHA 에 대응하는 index digest 가 Harbor 에 기록된다 (빌드 태그 규칙, 두 플랫폼, revision 라벨)
 #   3. 실패 빌드: 테스트가 실패하면 이미지 게시가 없다 (Harbor 산출물 변화 없음, 기록 파일 없음)
-#   4. 테넌트 robot 권한: pull robot 은 push 불가, 다른 테넌트 프로젝트 접근 불가 (ci-push robot 이 대조군)
+#   4. 테넌트 robot 권한과 태그 불변: pull robot 은 push 불가, 다른 테넌트 접근 불가, 빌드 태그는 삭제 불가 (대조군 포함)
 #   5. Alpha 노드는 레지스트리 자격 증명이 없고, 테넌트 pull robot imagePullSecret 으로만 digest pull 한다
 #   6. 노드별 메모리 사용량 기록 (판정 없음)
 # Jenkins Job team-sample/sample-app 을 두 번 실행한다(약 10분). Alpha 에 telos-verify 네임스페이스를 잠시 만든다.
@@ -129,6 +129,7 @@ artifact_json() { hcurl "$HARBOR_API/projects/$TENANT/repositories/$APP/artifact
 
 SOURCE_SHA=""
 DIGEST=""
+IMAGE_TAG=""
 
 # ---------------------------------------------------------------- 2. 정상 빌드
 verify_success_build() {
@@ -142,17 +143,24 @@ verify_success_build() {
   record="$(jcurl "$JENKINS_URL/$JOB_PATH/$n/artifact/image.json" || true)"
   SOURCE_SHA="$(yq -p json -r '.sourceSha' <<<"${record:-{\}}" 2>/dev/null || true)"
   DIGEST="$(yq -p json -r '.digest' <<<"${record:-{\}}" 2>/dev/null || true)"
+  IMAGE_TAG="$(yq -p json -r '.tag' <<<"${record:-{\}}" 2>/dev/null || true)"
   if [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ && "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
     pass "빌드 기록 image.json: sourceSha ${SOURCE_SHA:0:12}, digest ${DIGEST:0:19}"
   else
     fail "빌드 기록 image.json 이 없거나 형식이 틀림"; return
   fi
 
-  art="$(artifact_json "$SOURCE_SHA" || true)"
-  if [[ "$(yq -p json -r '.digest' <<<"${art:-{\}}" 2>/dev/null)" == "$DIGEST" ]]; then
-    pass "Harbor $TENANT/$APP:<SHA> 태그의 digest 가 빌드 기록과 같음"
+  # 빌드 태그 <branch>-<UTC YYYYMMDDHHmmss>-<sha7> (design.md §4.4.1)
+  if [[ "$IMAGE_TAG" =~ ^[a-z0-9][a-z0-9.-]{0,29}-[0-9]{14}-[0-9a-f]{7}$ && "$IMAGE_TAG" == *"-${SOURCE_SHA:0:7}" ]]; then
+    pass "빌드 태그 규칙: $IMAGE_TAG"
   else
-    fail "Harbor 태그 $SOURCE_SHA 의 digest 가 빌드 기록과 다름"; return
+    fail "빌드 태그 '${IMAGE_TAG:-없음}' 가 규칙과 다름"; return
+  fi
+  art="$(artifact_json "$IMAGE_TAG" || true)"
+  if [[ "$(yq -p json -r '.digest' <<<"${art:-{\}}" 2>/dev/null)" == "$DIGEST" ]]; then
+    pass "Harbor $TENANT/$APP:$IMAGE_TAG 의 digest 가 빌드 기록과 같음"
+  else
+    fail "Harbor 태그 $IMAGE_TAG 의 digest 가 빌드 기록과 다름"; return
   fi
   media="$(yq -p json -r '.manifest_media_type' <<<"$art")"
   refs="$(yq -p json -r '[.references[]?.platform.architecture] | sort | join(",")' <<<"$art")"
@@ -162,7 +170,7 @@ verify_success_build() {
     fail "manifest $media, 플랫폼 '${refs:-없음}' (기대 OCI index, amd64,arm64)"
   fi
   tags="$(yq -p json -r '[.tags[]?.name] | join(",")' <<<"$art")"
-  if [[ "$tags" == "$SOURCE_SHA" ]]; then pass "태그는 소스 SHA 하나 (latest 없음)"; else fail "태그 '$tags'"; fi
+  if [[ "$tags" == "$IMAGE_TAG" ]]; then pass "태그는 빌드 태그 하나 (latest 없음)"; else fail "태그 '$tags'"; fi
   child="$(yq -p json -r '.references[0].child_digest' <<<"$art")"
   revision="$(artifact_json "$child" | yq -p json -r '.extra_attrs.config.Labels["org.opencontainers.image.revision"]' 2>/dev/null || true)"
   if [[ "$revision" == "$SOURCE_SHA" ]]; then
@@ -207,6 +215,24 @@ granted() { # curl설정 저장소 → 허락된 동작 (예: pull,push)
   while (( ${#payload} % 4 )); do payload="${payload}="; done
   base64 -d <<<"$payload" 2>/dev/null | yq -p json -r '[.access[]?.actions[]] | sort | join(",")' 2>/dev/null || echo "해석실패"
 }
+# 빌드 태그는 지울 수 없다. 대조군: 규칙 밖 태그(- 없음)는 붙이고 지울 수 있다
+verify_immutable() {
+  [[ -n "$IMAGE_TAG" && -n "$DIGEST" ]] || { fail "빌드 태그가 없어 불변 시험을 건너뜀"; return; }
+  local base="$HARBOR_API/projects/$TENANT/repositories/$APP/artifacts/$DIGEST/tags" probe code
+  probe="verifyprobe$(date +%s)"
+  code="$(hcurl -X POST -H 'Content-Type: application/json' -d "{\"name\":\"$probe\"}" -o /dev/null -w '%{http_code}' "$base" || true)"
+  if [[ "$code" == "201" ]] && [[ "$(hcurl -X DELETE -o /dev/null -w '%{http_code}' "$base/$probe" || true)" == "200" ]]; then
+    pass "규칙 밖 태그는 추가·삭제 가능 (대조군)"
+  else
+    fail "대조군 태그 추가·삭제 실패 (추가 $code)"
+  fi
+  code="$(hcurl -X DELETE -o /dev/null -w '%{http_code}' "$base/$IMAGE_TAG" || true)"
+  if [[ "$code" == "412" || "$code" == "403" ]]; then
+    pass "빌드 태그 삭제 거부 (HTTP $code, 태그 불변)"
+  else
+    fail "빌드 태그 삭제 응답 $code (불변 규칙 없음)"
+  fi
+}
 verify_robots() {
   log "== 4. 테넌트 robot 권한"
   local got
@@ -216,6 +242,7 @@ verify_robots() {
   if [[ "$got" == "pull" ]]; then pass "pull robot: $TENANT/$APP pull 만 허용 (push 거부)"; else fail "pull robot 권한 '$got' (기대 pull)"; fi
   got="$(granted pull.conf "$OTHER_TENANT/$APP")"
   if [[ -z "$got" ]]; then pass "pull robot: 다른 테넌트($OTHER_TENANT) 프로젝트 권한 없음"; else fail "pull robot 이 $OTHER_TENANT 에 '$got' 권한"; fi
+  verify_immutable
   got="$(hcurl "$HARBOR_API/projects/$TENANT" | yq -p json -r '.metadata.public' 2>/dev/null || true)"
   if [[ "$got" == "false" ]]; then pass "Harbor 프로젝트 $TENANT 비공개"; else fail "Harbor 프로젝트 $TENANT public=$got"; fi
 }

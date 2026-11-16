@@ -168,7 +168,7 @@ stringData:
 | 역할 | 범위 | 권한 |
 |---|---|---|
 | `argocd-deployer` (ClusterRole) | 클러스터 전체 | 네임스페이스·CRD 조회(`get`, `list`, `watch`)만. 상태 표시와 리소스 탐색용 |
-| `argocd-deployer` (Role, 네임스페이스마다) | `app-*` 네임스페이스 | 앱 리소스(Deployment, Service, ConfigMap, Ingress, HPA, ExternalSecret 등) 생성·수정·삭제 |
+| `argocd-deployer` (Role, 네임스페이스마다) | `app-*` 네임스페이스 | 표준 앱 차트가 만드는 리소스(§3.5.1: Deployment, CronJob, Service, ConfigMap, ServiceAccount, HTTPRoute, HPA, PDB, ExternalSecret, PodMonitor) 생성·수정·삭제 |
 | `argocd-platform` (ClusterRole, 별도 SA) | 플랫폼 애드온 | CRD·ClusterRole·Namespace 생성이 필요한 플랫폼 앱 전용. AppProject `platform-alpha`에서만 사용 |
 
 한 클러스터에 SA를 두 개 두고 Argo CD에 같은 서버를 두 번 등록하는 대신, **[미결정]** 으로 둔다.
@@ -212,33 +212,40 @@ flowchart LR
 |---|---|---|---|
 | `platform-mgmt` | Management 내부 네임스페이스 | 허용 | Argo CD 자체, Jenkins, OpenBao 등 |
 | `platform-alpha` | Alpha 플랫폼 네임스페이스 | 필요한 것만 화이트리스트 | ESO, Kyverno, DNS 등 애드온 |
-| `apps-alpha` | Alpha `app-*` | 금지 | 사용자 애플리케이션 |
+| `tenant-<tenant>` | 등록된 대상 클러스터의 `app-<tenant>-*` | 금지 | 테넌트 사용자 애플리케이션 (테넌트마다 하나, ADR 0012) |
 
 ```yaml
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
-  name: apps-alpha
+  name: tenant-<tenant>
   namespace: telos-argocd
 spec:
-  description: Alpha 사용자 애플리케이션. 클러스터 범위 리소스 금지.
-  sourceRepos:
-    - https://github.com/<org>/telos-gitops.git      # 와일드카드 금지
+  description: 테넌트 <tenant> 사용자 애플리케이션. 클러스터 범위 리소스 금지.
+  sourceRepos:                                          # 와일드카드 금지
+    - <telos-gitops-<tenant> 저장소 URL>
+    - <registry>/telos-charts                           # 표준 앱 차트 (OCI)
   destinations:
     - name: alpha                                       # 클러스터 Secret 의 name
-      namespace: app-*
+      namespace: app-<tenant>-*
   clusterResourceWhitelist: []                          # Namespace, ClusterRole, CRD 생성 불가
-  namespaceResourceBlacklist:
-    - group: ""
-      kind: ResourceQuota                               # 쿼터는 플랫폼이 관리
-    - group: rbac.authorization.k8s.io
-      kind: RoleBinding                                 # 권한 부여는 플랫폼이 관리
+  namespaceResourceWhitelist:                           # 표준 앱 차트가 만드는 kind 만 (§3.5.1)
+    - { group: apps, kind: Deployment }
+    - { group: batch, kind: CronJob }
+    - { group: "", kind: Service }
+    - { group: "", kind: ConfigMap }
+    - { group: "", kind: ServiceAccount }
+    - { group: gateway.networking.k8s.io, kind: HTTPRoute }
+    - { group: autoscaling, kind: HorizontalPodAutoscaler }
+    - { group: policy, kind: PodDisruptionBudget }
+    - { group: external-secrets.io, kind: ExternalSecret }
+    - { group: monitoring.coreos.com, kind: PodMonitor }
   orphanedResources:
     warn: true                                          # 수동 생성 리소스 탐지
   roles:
     - name: app-team-readonly
       policies:
-        - p, proj:apps-alpha:app-team-readonly, applications, get, apps-alpha/*, allow
+        - p, proj:tenant-<tenant>:app-team-readonly, applications, get, tenant-<tenant>/*, allow
       groups:
         - app-developers                                # Keycloak 그룹
 ```
@@ -266,7 +273,7 @@ telos-gitops-<tenant>/                # 테넌트 저장소 (테넌트 + CI 봇)
     ├── values.yaml                   # 환경 공통 앱 설정 (사람)
     └── envs/<CLUSTER_ID>/
         ├── values.yaml               # 환경별 앱 설정 (사람)
-        └── values-image.yaml         # digest 와 추적 정보 (CI 봇이 고치는 유일한 파일)
+        └── values-image.yaml         # 태그·digest 와 추적 정보 (게시·승격 단계만 고친다, §4.4.1)
 ```
 
 - 표준 앱 차트(`telos-app`)는 `container-registry` 의 OCI 저장소(`telos-charts/telos-app`)에 버전으로 게시하고, 앱마다 `app.yaml` 에서 버전을 고정한다. 차트를 바꿔도 앱이 버전을 올리기 전까지 영향이 없다.
@@ -286,23 +293,33 @@ telos-gitops-<tenant>/                # 테넌트 저장소 (테넌트 + CI 봇)
 | Argo CD 자신 | upstream 차트 | `clusters/mgmt/argocd/values.yaml` | 최초 1회는 부트스트랩 스크립트가 `helm install`, 이후 Argo CD가 자기 Application으로 관리한다 [제안] |
 
 
-```yaml
-# clusters/alpha/apps/<app>/values-image.yaml (CI 봇이 갱신)
-image:
-  repository: <registry>/<team>/<app>
-  digest: sha256:<index-digest>      # 표준 앱 차트는 tag 를 받지 않고 digest 만 쓴다
-# 추적 정보 (표준 앱 차트가 Pod annotation 으로 전파)
-tracking:
-  sourceSha: "<소스 커밋 SHA>"
-  buildId: "<Jenkins 빌드 번호>"
-```
+`values-image.yaml` 형식은 §4.4.1 이다. 표준 앱 차트는 `<repository>:<tag>@<digest>` 로 렌더링하고 digest 가 없으면 렌더링을 거부한다.
+
+#### 3.5.1 표준 앱 차트 `telos-app` [확정]
+
+사용자 앱은 모두 이 차트 하나로 배포한다. 차트는 `telos-gitops/charts/telos-app` 에서 개발해 OCI 로 게시하고, 상세 계약은 차트 README 와 [ADR 0014](adr/0014-standard-app-chart-contract.md) 다.
+
+| 항목 | 규칙 |
+|---|---|
+| 워크로드 유형 | `workload.type`: `service`(Deployment, Service, 선택 HTTPRoute·HPA·PDB), `worker`(Service 없는 Deployment), `cronjob`(CronJob, 동시 실행 금지 기본). 일회성 Job·DB 마이그레이션 훅은 [미결정] |
+| values 적용 순서 (뒤가 우선) | 차트 기본값 → `apps/<app>/values.yaml` → `envs/<CLUSTER_ID>/values.yaml` → `envs/<CLUSTER_ID>/values-image.yaml` → 플랫폼 주입 `global.*` |
+| 플랫폼 주입 값 | ApplicationSet `helm.parameters` 로 `global.tenant`, `global.app`, `global.clusterId`, `global.appsDomain`, `global.otlpEndpoint` 를 넣는다. 테넌트가 덮어쓸 수 없다 |
+| CI·승격이 바꾸는 값 | `values-image.yaml` 의 `image.*`, `trace.*` 만. 테넌트 저장소 검사가 봇 커밋 범위와, 사람 파일에 `image`·`trace` 키가 없음을 확인한다 |
+| 검증 | `values.schema.json`(모르는 키 거부, 유형 enum, digest 형식)과 템플릿 `fail`(필수 주입 값, `latest` 금지, 예약 라벨 금지, 포트 조합). 테넌트 저장소 PR 에서 `helm template` 을 돌린다 |
+| 보안 기본값 | restricted PSS 고정: 비루트, seccomp RuntimeDefault, capability 전부 제거, 권한 상승 금지, 루트 파일시스템 읽기 전용 + `/tmp` emptyDir, SA 토큰 미마운트. values 로 끌 수 없다 (읽기 전용 루트만 예외) |
+| 상태 확인·종료 | startup·liveness `/healthz`, readiness `/readyz`, preStop sleep 10초, grace 45초 |
+| 배치 | topology spread(노드·존, ScheduleAnyway), PDB maxUnavailable 1(레플리카 2 이상), HPA 는 본 컨테이너 CPU 기준 |
+| 설정·비밀값 | 설정은 values 인라인 → ConfigMap, 바뀌면 checksum 으로 롤아웃. 비밀값은 ExternalSecret 참조만(평문 키 없음). imagePullSecret 은 플랫폼이 넣은 고정 이름 `telos-registry-pull` |
+| 관측 | `OTEL_*` 환경 변수(서비스 이름, 테넌트, 환경, 버전), stdout JSON 로그. 메트릭 스크레이프(PodMonitor)는 예외로 켠다(§6.5) |
+| 넣지 않는 것 | Namespace, ResourceQuota, LimitRange, NetworkPolicy, RBAC, pull secret, SecretStore, Gateway, 인증서, PVC·StorageClass, 임의 사이드카·initContainer·원시 매니페스트 |
+| 버전 | semver. values 호환이 깨지면 major. 앱은 `app.yaml` 에서 정확한 버전을 고정하고 PR 로 올린다 |
 
 | 환경 | 쓰기 방식 | 봇 권한 | 상태 |
 |---|---|---|---|
 | Alpha | 봇이 테넌트 저장소 `main`에 직접 커밋 (`autoDeploy` 켠 앱만, §4.4) | 테넌트 저장소의 `apps/*/envs/alpha/values-image.yaml` 만 (GitHub App 은 테넌트 저장소에만 설치) | [확정] |
 | Beta·Prod | 봇은 PR만 연다. 사람이 승인해 병합 | 봇 계정을 보호 브랜치 push 허용 목록에서 제외 | [확정] |
 
-- 봇 자격 증명은 GitOps 저장소 하나에만 설치된 GitHub App의 설치 토큰(1시간 수명)이다. Jenkins Credential에는 App 개인키를 두지 않고, 신뢰된 게시 단계에서만 OpenBao에서 받아 토큰으로 바꾼다. [제안]
+- 봇 자격 증명은 테넌트 GitOps 저장소에만 설치된 GitHub App의 설치 토큰(1시간 수명)이다. Jenkins Credential에는 App 개인키를 두지 않고, 신뢰된 게시 단계에서만 OpenBao에서 받아 토큰으로 바꾼다. [제안]
 - 대안은 §8의 Argo CD Image Updater.
 
 ### 3.6 신뢰 경계와 자격 증명 방향
@@ -422,7 +439,8 @@ spec:
 - 표준 템플릿이 반드시 가질 것 (3단계 실측, lessons-log):
   - 상속하는 기본 템플릿과 yaml 을 합친다(`yamlMergeStrategy merge()`). 기본값 override 는 빌드 노드 toleration 을 버려 Agent 가 스케줄되지 않는다.
   - BuildKit 컨테이너는 사설 CA 를 두 곳에 준다. buildkitd 는 `buildkitd.toml` 의 `ca`, 레지스트리 토큰을 받는 `buildctl` 클라이언트는 `SSL_CERT_DIR`.
-  - 첫 빌드의 이미지 내려받기를 견디도록 Agent 연결 대기 시간을 넉넉히 둔다(로컬 600초). 빌드 이미지는 레지스트리 캐시(§3.12)로 미리 받아 둔다.
+  - 첫 빌드의 이미지 내려받기를 견디도록 Agent 연결 대기 시간을 넉넉히 둔다(로컬 600초). 빌드 이미지는 레지스트리 캐시(§6.3)로 미리 받아 둔다.
+  - 캐시 마운트와 신뢰 수준별 읽기·쓰기 선택, 레지스트리 캐시 인자(§6.3, ADR 0015).
 
 #### 3.7.2 Jenkins 플러그인 기준 [확정]
 
@@ -670,6 +688,7 @@ flowchart LR
 | 프로젝트 | 테넌트 단위(`<tenant>`), 모두 private (§3.15.2) | [확정] |
 | CI push 계정 | 테넌트 프로젝트 robot `ci-push`(Harbor 표기 `robot$<tenant>+ci-push`). 그 프로젝트 push·서명 쓰기만. 게시 단계 컨테이너에만 주입한다 (5단계 전 테넌트 빌드 네임스페이스 Secret, 이후 OpenBao) | [확정] |
 | 대상 pull 계정 | 테넌트 프로젝트 robot `pull`(`robot$<tenant>+pull`). pull만. 대상 클러스터의 그 테넌트 앱 네임스페이스(`app-<tenant>-*`)에 imagePullSecret 으로만 둔다. 노드 단위 인증은 쓰지 않는다(노드의 모든 네임스페이스가 모든 테넌트 이미지를 받게 되므로). 5단계 전 Ansible 임시 테넌트 역할, 이후 ESO | [확정] |
+| 캐시 프로젝트 | 테넌트마다 BuildKit 레이어 캐시 전용 `<tenant>-cache` (private). robot `cache-rw`(보호 브랜치 빌드), `cache-ro`(PR 빌드). 앱 이미지 프로젝트와 분리해 GC 를 따로 건다 ([ADR 0015](adr/0015-build-cache-layers.md)) | [확정] |
 | 포털 계정 | 읽기 전용 robot 계정 | [제안] |
 | 사람 로그인 | Keycloak OIDC. 운영자만 | [제안] |
 
@@ -677,7 +696,8 @@ flowchart LR
 
 | 정책 | 내용 | 상태 |
 |---|---|---|
-| 태그 불변 | 한 번 push한 태그를 덮어쓰지 못하게 한다. 배포는 어차피 digest로 하지만, 태그가 사람에게 보이는 이름이므로 바뀌지 않게 한다 | [제안] |
+| 적용 범위 | 아래 정책(태그 불변, 서명, 스캔, 보존)은 앱 이미지 프로젝트 `<tenant>` 에 건다. 캐시 프로젝트 `<tenant>-cache` 는 태그 불변·서명 강제·스캔 차단을 걸지 않고 저장 쿼터, 최근 사용 기준 보존, GC 만 둔다 | [확정] |
+| 태그 불변 | 빌드 태그·배포 태그(`*-*-*`, §4.4.1)를 덮어쓰거나 지우지 못하게 한다. `make configure` 가 테넌트 프로젝트에 규칙을 만든다 | [확정] |
 | 서명 | cosign 서명을 Harbor에 함께 저장한다. 서명 없는 이미지의 pull을 막는 프로젝트 설정을 켜서 Kyverno 검증과 이중으로 막는다 | [제안] |
 | 취약점 스캔 | push 시 스캔. 차단 기준(심각도)은 [미결정] | [제안] |
 | 보존 | 최근 N개를 남기는 보존 규칙. 현재 배포 중인 digest와 직전 정상 digest가 지워지지 않는지 6단계에서 시험한다 | [제안] |
@@ -1096,7 +1116,7 @@ sequenceDiagram
     E->>R: cosign 서명, SBOM 첨부
     E->>D: values-image.yaml 갱신 (순서 역전 검사 후)
     D-->>A: 새 리비전 감지
-    A->>K: apps-alpha 범위로 동기화
+    A->>K: tenant-<tenant> 프로젝트 범위로 동기화
     K->>R: digest pull, Kyverno 서명 검증
     K-->>A: 롤아웃, Healthy 보고
     A-->>J: 동기화 결과 (notifications)
@@ -1107,7 +1127,7 @@ sequenceDiagram
 1. **연결.** 사용자는 소스 저장소, 브랜치, 대상 환경을 고른다. 플랫폼 API 도입 후에는 표준 Job과 Webhook 등록을 자동화한다.
 2. **빌드.** Jenkins는 이벤트의 커밋 SHA로 빌드를 예약한다. 브랜치 이름으로 다시 체크아웃하지 않는다. 외부 기여자의 PR 빌드는 게시·서명·GitOps 자격 증명 없이 테스트만 한다.
 3. **게시.** 보호 브랜치의 빌드만 게시 단계에 들어간다. 이 단계에서만 레지스트리 토큰, 서명키 접근, GitHub App 토큰을 받는다.
-4. **순서 역전 방지.** GitOps 변경 직전에, 현재 `values-image.yaml`의 `tracking.sourceSha`가 이번 빌드 커밋의 조상인지 확인한다(`git merge-base --is-ancestor <현재 배포 SHA> <이번 SHA>`). 조상이 아니면 오래된 빌드이므로 반영하지 않고 종료한다. push가 충돌하면 GitOps 저장소를 다시 읽고 같은 검사를 반복한다.
+4. **순서 역전 방지.** GitOps 변경 직전에, 현재 `values-image.yaml`의 `trace.sourceSha`가 이번 빌드 커밋의 조상인지 확인한다(`git merge-base --is-ancestor <현재 배포 SHA> <이번 SHA>`). 조상이 아니면 오래된 빌드이므로 반영하지 않고 종료한다. push가 충돌하면 GitOps 저장소를 다시 읽고 같은 검사를 반복한다.
 5. **동기화.** Argo CD가 새 리비전을 감지해 Alpha에 동기화한다. 정책은 §4.3.
 6. **상태 표시.** 플랫폼은 **CI 성공**, **GitOps 반영**, **배포 정상**을 따로 표시한다. 배포 정상은 해당 리비전의 Synced, Healthy, 서비스 응답 확인까지를 뜻한다.
 7. **승격.** Beta·Prod는 Alpha에서 검증한 **같은 digest**를 PR로 올린다. 다시 빌드하지 않는다.
@@ -1115,20 +1135,34 @@ sequenceDiagram
 ### 4.3 Argo CD 동기화 정책
 
 ```yaml
+# 플랫폼 ApplicationSet 이 테넌트 저장소 apps/* × 대상 클러스터로 만드는 Application (§3.5, §3.5.1)
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
-  name: alpha-<app>
+  name: <tenant>-<app>-alpha
   namespace: telos-argocd
 spec:
-  project: apps-alpha
-  source:
-    repoURL: https://github.com/<org>/telos-gitops.git
-    targetRevision: main
-    path: clusters/alpha/apps/<app>
+  project: tenant-<tenant>
+  sources:
+    - repoURL: <registry>/telos-charts         # OCI, 표준 앱 차트
+      chart: telos-app
+      targetRevision: <app.yaml 의 chartVersion>
+      helm:
+        valueFiles:
+          - $values/apps/<app>/values.yaml
+          - $values/apps/<app>/envs/alpha/values.yaml
+          - $values/apps/<app>/envs/alpha/values-image.yaml
+        ignoreMissingValueFiles: true
+        parameters:                            # 플랫폼 주입, 테넌트가 덮어쓸 수 없다
+          - { name: global.tenant, value: <tenant> }
+          - { name: global.app, value: <app> }
+          - { name: global.clusterId, value: alpha }
+    - repoURL: <telos-gitops-<tenant> 저장소>
+      targetRevision: main
+      ref: values
   destination:
     name: alpha
-    namespace: app-<app>
+    namespace: app-<tenant>-<app>
   syncPolicy:
     automated:
       prune: true
@@ -1168,6 +1202,31 @@ spec:
 - 사용자 Jenkinsfile 은 Shared Library 한 줄로 줄인다: `telosPipeline(type: 'gradle' | 'maven' | 'go' | 'npm' | 'pnpm', app: '<app>')`. 툴체인 템플릿은 §3.7.1, 주입 계약은 §3.16.2. [제안]
 - 테스트·커버리지·정적 분석 결과는 Jenkins(운영자 진단)와 포털 요약에 같이 남긴다(§3.7.2).
 - 3단계 구현은 CI 구간(Record 까지)이다. 게시·CD·배포 확인은 4단계, 승격·포털 화면은 5단계다.
+
+#### 4.4.1 이미지 태그 정책 [확정]
+
+배포 기준은 digest 이고, 태그는 사람이 읽고 보존 정책이 구분하기 위한 값이다. 근거는 [ADR 0013](adr/0013-image-tag-policy.md).
+
+| 종류 | 형식 | 붙이는 단계 | 예 |
+|---|---|---|---|
+| 빌드 태그 | `<branch>-<YYYYMMDDHHmmss>-<sha7>` | CI Image (push 때 한 번) | `main-20261116143012-4ddd7f4` |
+| 배포 태그 | `<env>-<branch>-<YYYYMMDDHHmmss>` | 게시·승격 (같은 digest 에 태그만 추가) | `alpha-main-20261116143547` |
+
+- `<env>` 는 배포 대상 `CLUSTER_ID`, 시각은 UTC 다. 브랜치는 소문자, `[a-z0-9.-]` 밖 문자는 `-`, 30자에서 자른다.
+- 테넌트 레지스트리 프로젝트는 두 형식(`*-*-*`)의 태그 불변 규칙을 둔다(`make configure`). `latest` 와 이동 태그는 쓰지 않는다.
+- `values-image.yaml` 은 태그와 digest 를 함께 적고, 표준 앱 차트는 `<repository>:<tag>@<digest>` 로 렌더링한다.
+
+```yaml
+# envs/<CLUSTER_ID>/values-image.yaml (게시·승격 단계만 쓴다)
+image:
+  repository: harbor.telos.internal/team-sample/sample-app
+  tag: alpha-main-20261116143547
+  digest: sha256:<index digest>
+trace:
+  sourceSha: <40자 SHA>
+  buildTag: main-20261116143012-4ddd7f4
+  buildId: <CI 빌드 ID>
+```
 
 ## 5) 예외/에러 처리
 
@@ -1242,8 +1301,16 @@ spec:
 ### 6.3 빌드 작업 공간과 캐시
 
 - 체크아웃·테스트 산출물은 Pod 단위로 회수한다. 컨테이너별 CPU·메모리·임시 디스크 요청량과 상한을 둔다.
-- Gradle·Maven 의존성은 프로젝트별 PVC 또는 원격 캐시, BuildKit 레이어는 레지스트리 캐시를 후보로 둔다. [제안]
-- 캐시 쓰기 범위는 테넌트·저장소·신뢰 수준별로 나눈다. PR 빌드는 캐시를 읽기만 한다.
+- 캐시는 세 층이다. 근거와 비교는 [ADR 0015](adr/0015-build-cache-layers.md), `docs/reviews/build-and-registry-cache.md`. [확정]
+
+| 층 | 방식 | 보호 브랜치 빌드 | PR 빌드 |
+|---|---|---|---|
+| 의존성 프록시 | `package-repository`(Nexus) 미러. 프로필이 역할을 끄면 이 층 없음 | 읽기 | 읽기 |
+| 의존성 작업 캐시 | 테넌트 빌드 네임스페이스 캐시 PVC, 생태계별 하위 경로 | 읽기·쓰기 | 읽기 전용 마운트 (`GRADLE_RO_DEP_CACHE` 등) |
+| 이미지 레이어 | BuildKit 레지스트리 캐시 → `<tenant>-cache` 프로젝트 | import·export (`cache-rw`) | import 만 (`cache-ro`) |
+
+- 테넌트 사이 공유 금지. 캐시 경로에 자격 증명 파일을 두지 않는다. 캐시는 백업하지 않는다(§6.2).
+- 기반·도구 이미지는 레지스트리 캐시(프록시 캐시와 노드 미러)로 받는다. 설계는 검토 문서 §4.4, 적용은 4~5단계. [제안]
 - 캐시가 없으면 원본에서 다시 빌드한다. 효과는 콜드·웜 빌드 시간과 저장량으로 판단한다.
 
 ### 6.4 드리프트 통제
@@ -1356,7 +1423,7 @@ Prometheus 3.x, Loki 3.x, Tempo 모두 OTLP를 직접 받으므로 위 스택은
 | 1 | 두 클러스터, `CLUSTER_ID`, 노드 역할, 네트워크, 스토리지 | 두 클러스터의 API·자격 증명이 분리되고, 테스트 Pod가 의도한 노드에만 배치된다. NetworkPolicy가 실제로 집행된다 |
 | 2 | Jenkins, Kubernetes Plugin, GitHub 연동 | 정상·실패 빌드 모두 Agent가 회수된다. 두 번째 동시 요청은 한도에 따라 대기한다. Agent에서 대상 클러스터 접근이 막힌다 |
 | 3 | 테스트, 이미지 빌드, Harbor | 성공한 소스 SHA에 대응하는 index digest를 Harbor에 기록하고 Alpha 의 테넌트 앱 네임스페이스가 그 테넌트 pull robot(imagePullSecret)으로 pull한다. 테스트 실패 시 GitOps 변경이 없다. 메모리 재측정 |
-| 4 | GitOps 저장소, Argo CD, **AppProject 먼저**, 범위 제한 클러스터 등록, Alpha 앱 | 소스 변경 한 건으로 Alpha 응답이 바뀐다. Git revert로 이전 digest 복귀를 확인한다. `apps-alpha`로 클러스터 범위 리소스 생성이 거부된다 |
+| 4 | GitOps 저장소, Argo CD, **AppProject 먼저**, 범위 제한 클러스터 등록, Alpha 앱 | 소스 변경 한 건으로 Alpha 응답이 바뀐다. Git revert로 이전 digest 복귀를 확인한다. `tenant-<tenant>` 프로젝트로 클러스터 범위 리소스와 표준 차트 밖 kind 생성이 거부된다 |
 | 5 | 서명·검증, 인증·비밀 관리, Telos 포털 MVP | 서명 없는 이미지가 Alpha에서 거부된다. 사용자가 **OSS 도구 화면에 들어가지 않고 포털에서만** 저장소 연결, 빌드, 배포 추적, 롤백 요청을 끝낸다. 허용되지 않은 앱·환경 요청은 거부된다. 팀 단위 도구 설정을 프로비저너가 넘겨받고 임시 Ansible 팀 단위 역할을 삭제한다 |
 | 6 | 드리프트 알림, 캐시, 관측, 백업 복구 | 수동 변경이 알림과 기록으로 남는다. 캐시 전후 시간, 대기열, 백업 복구 시간을 기록한다. 메모리 재측정. Beta·Prod 등록 전에 승인자·권한·RTO·RPO를 정한다 |
 
@@ -1368,12 +1435,13 @@ Prometheus 3.x, Loki 3.x, Tempo 모두 OTLP를 직접 받으므로 위 스택은
 
 ```bash
 # GitOps 저장소에서 문제 커밋을 되돌린다 (values-image.yaml 변경 커밋)
-git log --oneline -- clusters/alpha/apps/<app>/values-image.yaml
+# 테넌트 저장소 telos-gitops-<tenant> 에서
+git log --oneline -- apps/<app>/envs/alpha/values-image.yaml
 git revert <문제 커밋>
 git push origin main          # Alpha 는 봇과 같은 경로. Beta/Prod 는 PR
-# 확인
-argocd app get alpha-<app> --refresh
-kubectl --context alpha -n app-<app> get pods \
+# 확인 (이전 배포 태그·digest 로 돌아간다, §4.4.1)
+argocd app get <tenant>-<app>-alpha --refresh
+kubectl --context telos-<profile>-alpha -n app-<tenant>-<app> get pods \
   -o jsonpath='{range .items[*]}{.status.containerStatuses[*].imageID}{"\n"}{end}'
 ```
 
