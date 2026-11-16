@@ -8,6 +8,7 @@
 | [0002](0002-three-local-repositories.md) | 작업 공간을 세 저장소로 나누고 설계 원본은 telos-platform 에 둔다 | 채택 |
 | [0003](0003-harbor-placement-on-arm64-lab.md) | arm64 로컬 실습에서 Harbor는 클러스터 밖 별도 서버로 둔다 | 채택 |
 | [0004](0004-helm-as-default-packaging.md) | 클러스터 배포 정의는 Helm 차트를 기본으로 한다 | 채택 |
+| [0005](0005-single-credential-central-policy-iam.md) | 사용자는 자격 증명 하나로 Telos API만 쓰고, 권한은 중앙 정책으로 제어한다 | 채택 |
 
 ## 형식
 
