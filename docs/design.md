@@ -57,8 +57,9 @@
 | **[확정]** | 롤백은 Git revert로만 한다. 클러스터에 직접 적용한 변경은 break-glass 절차 밖에서는 허용하지 않는다. |
 | **[확정]** | 사용자의 진입점은 **Telos 포털 하나**다. Jenkins, Argo CD, Harbor, Grafana의 웹 UI는 운영자 전용이며 사용자에게 노출하지 않는다(§3.11). |
 | **[확정]** | 레지스트리는 **Harbor**를 쓴다(§3.12). |
-| **[제안]** | 7 VM 실습 사양, 단일 Jenkins Controller, BuildKit rootless, cosign 키 기반 서명, Kyverno 이미지 검증, Keycloak·OpenBao·ESO, Prometheus·Grafana·Loki. |
-| **[미결정]** | 호스트와 Kubernetes 배포판, OpenBao 인증 방식(JWT·Kubernetes), 포털 구현 기술, 테넌트 격리 수준, Beta·Prod 승인 규칙과 RTO·RPO 수치. |
+| **[확정]** | 클러스터 안 도구와 사용자 앱의 배포 정의는 **Helm 차트 + Git의 values** 로 둔다. 플랫폼 도구는 upstream 차트, 사용자 앱은 Telos 표준 앱 차트를 쓴다(§3.5, [ADR 0004](adr/0004-helm-as-default-packaging.md)). |
+| **[제안]** | 7 VM 실습 사양, 단일 Jenkins Controller, BuildKit rootless, cosign 키 기반 서명, Kyverno 이미지 검증, Keycloak·OpenBao·ESO, 관측 스택 Prometheus·Grafana·Loki·Alloy (Tempo는 5단계, §6.5). |
+| **[미결정]** | 호스트와 Kubernetes 배포판, OpenBao 인증 방식(JWT·Kubernetes), 포털 구현 기술, 테넌트 격리 수준, Beta·Prod 승인 규칙과 RTO·RPO 수치, 서비스 메시(Istio) 도입 여부(§8.2). |
 
 ---
 
@@ -108,7 +109,7 @@ flowchart LR
 | Keycloak + PostgreSQL | Management 플랫폼 노드 | Jenkins·Argo CD·Grafana OIDC 로그인. 서비스별 DB 계정 분리 | [제안] |
 | OpenBao + ESO | OpenBao는 Management, ESO는 각 대상 클러스터 | 클러스터별 인증 역할로 허용 경로만 읽어 해당 네임스페이스에 Secret 동기화 | [제안] |
 | Kyverno | 각 대상 클러스터 | 서명 검증, digest 강제, 특권 컨테이너 차단 | [제안] |
-| Prometheus, Grafana, Loki | Management, 수집기는 대상 클러스터 | 빌드 대기·Agent 자원·배포 상태·드리프트 수집 | [제안] |
+| Prometheus, Grafana, Loki, Alloy | 저장소와 Grafana는 Management. 대상 클러스터에는 Alloy만 둔다 | 빌드 대기·Agent 자원·배포 상태·드리프트 수집 (§6.5) | [제안] |
 | Telos 포털 (UI + API) | Management 플랫폼 노드 | 사용자 단일 진입점. 저장소 연결, 환경 선택, 빌드 실행, 배포 추적(소스 SHA → 빌드 → digest → 리비전 → 상태), 롤백 요청 (§3.11) | 방향 [확정], 구현 [제안] |
 | 사용자 애플리케이션 | Alpha 워커 | 첫 워크로드는 상태 없는 서비스 하나 | [확정] |
 
@@ -239,29 +240,43 @@ spec:
 ```text
 telos-gitops/
 ├── projects/                  # AppProject (platform-mgmt 이 동기화)
+├── charts/
+│   └── telos-app/             # Telos 표준 앱 차트 (사용자 앱 공용)
 ├── clusters/
-│   ├── mgmt/                  # Management 플랫폼 앱
+│   ├── mgmt/
+│   │   └── <tool>/
+│   │       ├── application.yaml   # upstream 차트 + 고정 버전
+│   │       └── values.yaml
 │   └── alpha/
-│       ├── platform/          # Alpha 애드온 (platform-alpha)
+│       ├── platform/          # Alpha 애드온 (platform-alpha), 구조는 mgmt 와 같음
 │       └── apps/
 │           └── <app>/
-│               ├── kustomization.yaml
-│               └── image.yaml   # digest 와 추적 정보만 담는 파일
+│               ├── values.yaml        # 사람이 고치는 앱 설정
+│               └── values-image.yaml  # digest 와 추적 정보만 담는 파일
 └── bootstrap/                 # app-of-apps 루트
 ```
 
-`image.yaml` 은 CI가 고치는 유일한 파일이다. 사람이 고치는 매니페스트와 CI가 고치는 값을 분리해 충돌과 리뷰 부담을 줄인다.
+`values-image.yaml` 은 CI가 고치는 유일한 파일이다. 사람이 고치는 설정과 CI가 고치는 값을 분리해 충돌과 리뷰 부담을 줄인다.
+
+배포 정의는 Helm 차트를 기본으로 한다 [확정, ADR 0004]. Argo CD가 `helm template` 으로 렌더링해 적용하므로 Helm 릴리스 기록은 남지 않고, 롤백은 `helm rollback` 이 아니라 Git revert다.
+
+| 대상 | 차트 출처 | values 위치 | 규칙 |
+|---|---|---|---|
+| 플랫폼 도구 (Argo CD, Jenkins, 관측 등) | upstream 차트 저장소 | `clusters/<cluster>/<tool>/values.yaml` | Argo CD multi-source(차트 + `$values` 참조). 차트 버전은 정확한 값으로 고정하고 범위 표기를 쓰지 않는다 [제안] |
+| 사용자 앱 | `charts/telos-app` (표준 앱 차트) | `clusters/<cluster>/apps/<app>/values*.yaml` | 포털은 앱을 만들 때 values 만 생성한다. 차트 변경은 모든 앱에 영향을 주므로 `charts/` 는 CODEOWNERS로 플랫폼 운영자 승인을 받는다 [제안] |
+| Argo CD 자신 | upstream 차트 | `clusters/mgmt/argocd/values.yaml` | 최초 1회는 부트스트랩 스크립트가 `helm install`, 이후 Argo CD가 자기 Application으로 관리한다 [제안] |
+
+표준 앱 차트를 같은 저장소 경로로 참조하면 차트 수정이 모든 앱에 바로 반영된다. Beta·Prod 등록 전에 차트를 Harbor OCI에 버전으로 게시하고 앱마다 버전을 고정하는 방식으로 바꿀지 정한다. [미결정]
 
 ```yaml
-# clusters/alpha/apps/<app>/image.yaml (CI 봇이 갱신)
-images:
-  - name: app
-    newName: <registry>/<team>/<app>
-    digest: sha256:<index-digest>
-# 추적 정보 (kustomize commonAnnotations 로 Pod 에 전파)
-commonAnnotations:
-  telos.lab/source-sha: "<소스 커밋 SHA>"
-  telos.lab/build-id: "<Jenkins 빌드 번호>"
+# clusters/alpha/apps/<app>/values-image.yaml (CI 봇이 갱신)
+image:
+  repository: <registry>/<team>/<app>
+  digest: sha256:<index-digest>      # 표준 앱 차트는 tag 를 받지 않고 digest 만 쓴다
+# 추적 정보 (표준 앱 차트가 Pod annotation 으로 전파)
+tracking:
+  sourceSha: "<소스 커밋 SHA>"
+  buildId: "<Jenkins 빌드 번호>"
 ```
 
 | 환경 | 쓰기 방식 | 봇 권한 | 상태 |
@@ -561,7 +576,7 @@ sequenceDiagram
     E->>R: push (게시 단계 토큰)
     R-->>E: index digest
     E->>R: cosign 서명, SBOM 첨부
-    E->>D: image.yaml 갱신 (순서 역전 검사 후)
+    E->>D: values-image.yaml 갱신 (순서 역전 검사 후)
     D-->>A: 새 리비전 감지
     A->>K: apps-alpha 범위로 동기화
     K->>R: digest pull, Kyverno 서명 검증
@@ -574,7 +589,7 @@ sequenceDiagram
 1. **연결.** 사용자는 소스 저장소, 브랜치, 대상 환경을 고른다. 플랫폼 API 도입 후에는 표준 Job과 Webhook 등록을 자동화한다.
 2. **빌드.** Jenkins는 이벤트의 커밋 SHA로 빌드를 예약한다. 브랜치 이름으로 다시 체크아웃하지 않는다. 외부 기여자의 PR 빌드는 게시·서명·GitOps 자격 증명 없이 테스트만 한다.
 3. **게시.** 보호 브랜치의 빌드만 게시 단계에 들어간다. 이 단계에서만 레지스트리 토큰, 서명키 접근, GitHub App 토큰을 받는다.
-4. **순서 역전 방지.** GitOps 변경 직전에, 현재 `image.yaml`의 `source-sha`가 이번 빌드 커밋의 조상인지 확인한다(`git merge-base --is-ancestor <현재 배포 SHA> <이번 SHA>`). 조상이 아니면 오래된 빌드이므로 반영하지 않고 종료한다. push가 충돌하면 GitOps 저장소를 다시 읽고 같은 검사를 반복한다.
+4. **순서 역전 방지.** GitOps 변경 직전에, 현재 `values-image.yaml`의 `tracking.sourceSha`가 이번 빌드 커밋의 조상인지 확인한다(`git merge-base --is-ancestor <현재 배포 SHA> <이번 SHA>`). 조상이 아니면 오래된 빌드이므로 반영하지 않고 종료한다. push가 충돌하면 GitOps 저장소를 다시 읽고 같은 검사를 반복한다.
 5. **동기화.** Argo CD가 새 리비전을 감지해 Alpha에 동기화한다. 정책은 §4.3.
 6. **상태 표시.** 플랫폼은 **CI 성공**, **GitOps 반영**, **배포 정상**을 따로 표시한다. 배포 정상은 해당 리비전의 Synced, Healthy, 서비스 응답 확인까지를 뜻한다.
 7. **승격.** Beta·Prod는 Alpha에서 검증한 **같은 digest**를 PR로 올린다. 다시 빌드하지 않는다.
@@ -695,6 +710,33 @@ selfHeal은 클러스터에 직접 적용한 변경을 몇 분 안에 조용히 
 | Tracing | 플랫폼 API 도입 시 OpenTelemetry로 요청 → 빌드 → 배포를 traceId로 연결 |
 | 확장 판단 | 대기열이 지속되면 빌드 워커 증설. 플랫폼 API 복제 수는 HPA 적용 여부를 따로 판단 |
 
+관측 스택은 LGTM 중 필요한 것만 쓴다. [제안]
+
+| 축 | 구성 | 배치 | 비고 |
+|---|---|---|---|
+| Metrics | Prometheus (kube-prometheus-stack) | Management 에 저장. 대상 클러스터는 Alloy가 수집해 remote_write | 클러스터 두세 개 규모에서는 Mimir가 필요 없다. 장기 보관·멀티 테넌트가 필요해지면 다시 본다 |
+| Logs | Loki 단일 바이너리, 파일시스템 저장 | Management | 빌드 ID·SHA·digest 처럼 값이 많은 키는 라벨이 아니라 structured metadata로 둔다 (카디널리티) |
+| 수집기 | Grafana Alloy (OTel Collector 계열) | 각 클러스터 DaemonSet | 대상 클러스터의 유일한 수집기. 메트릭 scrape, 로그, OTLP(메트릭·로그·트레이스)를 받아 Management로 보낸다. Promtail은 지원 종료 |
+| Traces | Tempo 단일 바이너리 | Management | 5단계 포털 API 도입 때 추가 |
+| 대시보드 | Grafana | Management, 운영자 전용 (§3.11) | |
+
+#### OpenTelemetry 수용 규칙 [제안]
+
+Prometheus 3.x, Loki 3.x, Tempo 모두 OTLP를 직접 받으므로 위 스택은 OTel을 그대로 수용한다. 호환성보다 이름과 카디널리티가 문제이므로 다음을 처음에 정한다.
+
+| 규칙 | 내용 |
+|---|---|
+| 신호별 단일 경로 | 클러스터 인프라 메트릭은 Prometheus scrape(kube-prometheus-stack 규칙), 앱 메트릭은 OTLP로만 받는다. 같은 지표를 두 경로로 모으지 않는다 |
+| 클러스터 식별 | 수집기가 `k8s.cluster.name` 리소스 속성과 Prometheus `external_labels.cluster` 에 인벤토리 `CLUSTER_ID` 를 넣는다 (§3.3.1) |
+| 이름 변환 | Prometheus `otlp.translation_strategy` 를 처음에 하나로 고정하고 대시보드를 그 기준으로 만든다. delta 시계열은 수집기에서 cumulative로 바꾼다 |
+| 라벨 승격 | Prometheus는 필요한 리소스 속성만 `promote_resource_attributes` 로 올린다. Loki는 `otlp_config` 로 색인 라벨을 좁히고 `k8s.pod.name` 같은 변동 값은 structured metadata로 둔다 |
+| 마스킹 | 수집기에서 토큰·키·개인정보 속성을 지운다 (§6.8) |
+| 자동 계측 | OTel Operator는 Java agent 자동 주입이 필요할 때만 설치한다 |
+
+요청 → 빌드 → 배포 추적의 출처: 포털 API(OTel SDK, 5단계), Jenkins(OpenTelemetry 플러그인), Argo CD(OTLP 트레이스 내보내기). (라이브 미검증)
+
+로컬 실습(24 GB Mac)에서는 관측 스택을 Harbor·빌드와 동시에 올리지 않는다. 6단계 시점 실측으로 Docker 메모리 증설 여부를 정한다.
+
 ### 6.6 관리 평면 장애 원칙
 
 - Management가 멈추면 **신규 빌드와 배포만 멈추고** 대상 클러스터 워크로드는 그대로 둔다. Management 헬스를 이유로 대상 워크로드를 지우거나 옮기지 않는다.
@@ -747,8 +789,8 @@ selfHeal은 클러스터에 직접 적용한 변경을 몇 분 안에 조용히 
 자동 동기화를 켠 Application은 `argocd app rollback`이 막혀 있다. 롤백은 Git으로 한다.
 
 ```bash
-# GitOps 저장소에서 문제 커밋을 되돌린다 (image.yaml 변경 커밋)
-git log --oneline -- clusters/alpha/apps/<app>/image.yaml
+# GitOps 저장소에서 문제 커밋을 되돌린다 (values-image.yaml 변경 커밋)
+git log --oneline -- clusters/alpha/apps/<app>/values-image.yaml
 git revert <문제 커밋>
 git push origin main          # Alpha 는 봇과 같은 경로. Beta/Prod 는 PR
 # 확인
@@ -797,6 +839,10 @@ kubectl --context alpha -n app-<app> get pods \
 | 서명 방식 | cosign 키 기반 (OpenBao·KMS) | keyless (OIDC 신원) | CI가 OIDC 신원을 발급할 수 있는 환경(GitHub Actions 등)으로 옮길 때 |
 | OpenBao 인증 | JWT auth | Kubernetes auth | 토큰 폐기의 즉시 반영이 중요할 때 |
 | 빌드 격리 | 전용 노드 + 테인트 | 별도 빌드 클러스터, 조직별 Controller | 서로 신뢰하지 않는 조직의 코드를 빌드할 때 |
+| 배포 정의 형식 | Helm 차트 + Git values (ADR 0004) | Kustomize, Helm + Kustomize 후처리 | upstream 차트가 없는 도구가 대부분이거나, 차트가 노출하지 않는 필드를 자주 패치해야 할 때 |
+| 메트릭 저장 | Prometheus (대상 클러스터는 Alloy remote_write) | Mimir, Thanos, VictoriaMetrics | 장기 보관·멀티 테넌트가 필요하면 Mimir나 Thanos. 메모리가 가장 큰 제약이면 VictoriaMetrics |
+| 로그 저장 | Loki 단일 바이너리 | VictoriaLogs, OpenSearch(EFK) | 전문(full-text) 검색이 핵심이면 OpenSearch. 메모리 절감이 우선이면 VictoriaLogs |
+| 수집기 | Grafana Alloy | upstream OTel Collector(contrib) | 백엔드를 LGTM 밖으로 옮길 가능성이 클 때. 앱 계측은 OTLP 표준이라 수집기를 바꿔도 그대로 쓴다 |
 
 ### 8.2 미결정 사항과 선택 기준
 
@@ -812,3 +858,5 @@ kubectl --context alpha -n app-<app> get pods \
 | 환경별 승인 | Beta·Prod 보호 브랜치 승인자, Prod 자동 동기화·prune 허용 여부. 기준은 배포 속도, 변경 감사, 장애 영향 범위 |
 | 동시 빌드·가용성 | 대표 프로젝트의 빌드 시간과 자원 피크로 동시 실행 한도 결정. Beta·Prod는 RTO·RPO 수치부터 정하고 제어 평면·워커·저장소 중복성을 산정 |
 | SBOM 형식 | 사용할 취약점 스캐너와 어드미션 도구가 읽는 형식으로 결정 |
+| 서비스 메시 (Istio) | 지금은 도입하지 않는다. 첫 워크로드가 상태 없는 서비스 하나이고, 서비스 간 통신 제한은 NetworkPolicy로 이미 집행된다(1단계 검증). 도입 조건: Beta·Prod 등록 시 서비스 간 mTLS 의무화나 트래픽 비율 카나리가 요구사항이 될 때. 도입한다면 대상 클러스터에만 ambient 모드로 넣고, Management(CI)에는 넣지 않는다(sidecar가 Agent Pod 종료를 막을 위험). 대비로 Ingress는 Gateway API 구현체로 고르고, 카나리만 필요하면 Argo Rollouts를 먼저 검토한다 |
+| 표준 앱 차트 배포 방식 | 같은 저장소 경로 참조(전 앱 즉시 반영)와 Harbor OCI 버전 고정(앱별 채택) 중 선택. Beta·Prod 등록 전에 정한다 |
