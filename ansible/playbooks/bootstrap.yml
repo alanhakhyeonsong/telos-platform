@@ -17,6 +17,11 @@
     telos_gitops_repo_url: git@github.com:alanhakhyeonsong/telos-gitops.git
     telos_gitops_deploy_key: "{{ telos_state_dir }}/gitops-deploy-key"
     telos_identity_cm: telos-cluster-identity
+    telos_capabilities_file: "{{ playbook_dir }}/../../profiles/{{ telos_profile }}/capabilities.yaml"
+    # 역할별로 지금 구현된 구현체 (design.md §3.16). 여기에 없는 구현체를 켜면 부트스트랩이 멈춘다
+    telos_implemented_providers:
+      gitops-cd: [argocd]
+      ci-engine: [jenkins]
   pre_tasks:
     # 여러 역할이 쓰는 공통 사실값. 가드(guard 역할)가 이 값으로 kubeconfig 를 검사한다
     - name: 인벤토리 읽기
@@ -28,6 +33,27 @@
         telos_clusters: >-
           {{ telos_clusters | default([]) + [item | combine({'context': 'telos-' ~ telos_profile ~ '-' ~ item.id})] }}
       loop: "{{ telos_inventory.clusters }}"
+
+    - name: 역할 선택 읽기
+      ansible.builtin.set_fact:
+        telos_capabilities: "{{ (lookup('ansible.builtin.file', telos_capabilities_file) | from_yaml).capabilities }}"
+
+    - name: 켠 역할은 구현된 구현체여야 한다
+      ansible.builtin.assert:
+        that:
+          - item.value.provider in (telos_implemented_providers[item.key] | default([]))
+        fail_msg: "역할 {{ item.key }} 의 구현체 {{ item.value.provider }} 는 아직 구현되지 않았습니다 (design.md §3.16.3)"
+        quiet: true
+      loop: "{{ telos_capabilities | dict2items | selectattr('value.enabled') | list }}"
+      loop_control:
+        label: "{{ item.key }}={{ item.value.provider }}"
+
+    - name: 플랫폼 네임스페이스 (Application 정의의 destination 에서 읽는다)
+      ansible.builtin.set_fact:
+        telos_ns_argocd: "{{ (lookup('ansible.builtin.file', telos_mgmt_apps ~ '/argocd/application.yaml') | from_yaml).spec.destination.namespace }}"
+        telos_ns_jenkins: "{{ (lookup('ansible.builtin.file', telos_mgmt_apps ~ '/jenkins/application.yaml') | from_yaml).spec.destination.namespace }}"
+      vars:
+        telos_mgmt_apps: "{{ telos_gitops_dir }}/clusters/mgmt"
 
     - name: Management 컨텍스트 지정
       ansible.builtin.set_fact:

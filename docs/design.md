@@ -59,6 +59,8 @@
 | **[확정]** | 사용자의 진입점은 **Telos 포털 하나**다. Jenkins, Argo CD, Harbor, Grafana의 웹 UI는 운영자 전용이며 사용자에게 노출하지 않는다(§3.11). |
 | **[확정]** | 레지스트리는 **Harbor**를 쓴다(§3.12). |
 | **[확정]** | 인증은 **Keycloak(사람 ID) + OpenBao(머신 자격 증명·비밀값)** 이다. 사람과 머신 ID를 분리하고, 사용자에게 OSS 도구별 계정·토큰·kubeconfig를 발급하지 않는다. 사용자는 Keycloak 자격 증명 하나로 Telos API만 쓰고, 권한은 제품·액션·리소스 정책으로 제어한다(§3.13, [ADR 0005](adr/0005-single-credential-central-policy-iam.md)). |
+| **[확정]** | 플랫폼 네임스페이스는 `telos-<도구·역할>`, 테넌트별 플랫폼 영역은 `telos-<역할>-<tenant>`, 사용자 앱은 `app-<tenant>-<app>` 이다. 테넌트는 모든 영역에서 같은 ID로 격리한다(§3.15, ADR 0008). |
+| **[확정]** | 플랫폼은 도구가 아니라 역할(capability)에 의존한다. 도구는 역할의 구현체로 추가·교체하고, IAM 액션·빌드 설정·포털 어댑터는 역할 단위로 고정한다(§3.16, ADR 0009). |
 | **[확정]** | 플랫폼 도구는 Argo CD Application으로 설치하고, 도구 내부 설정은 Argo CD에 맡기지 않는다. 시스템 수준 기반 설정은 Ansible, 팀·앱 단위 설정은 Telos 프로비저너가 소유한다(§3.14, [ADR 0007](adr/0007-tool-lifecycle-and-config-ownership.md)). |
 | **[확정]** | 관리형 Kubernetes의 인프라 자원은 **Terraform**, 호스트 구성과 모든 프로필 공통 부트스트랩은 **Ansible**, 부트스트랩 이후 클러스터 안 상태는 **Argo CD**가 맡는다. Makefile은 얇은 진입점이다(§3.9.3, [ADR 0006](adr/0006-terraform-ansible-gitops-layers.md)). |
 | **[확정]** | 로그·트레이스·메트릭 보관 주기는 **30일**이다(§6.5). 감사 기록은 이 정책과 분리한다. |
@@ -88,7 +90,7 @@ flowchart LR
         subgraph build ["CI Build Worker x1"]
             Agent["임시 Agent Pod"]
         end
-        J -->|"Pod 생성 요청 (ci 네임스페이스 한정)"| MAPI
+        J -->|"Pod 생성 요청 (빌드 네임스페이스 한정)"| MAPI
         MAPI -->|"taint/toleration 으로 전용 배치"| Agent
     end
     Src -->|"체크아웃"| Agent
@@ -128,12 +130,12 @@ flowchart LR
 - Argo CD 클러스터 Secret의 `name`과 라벨에 같은 ID를 쓴다. 나중에 ApplicationSet cluster generator가 이 라벨로 대상을 고른다.
 
 ```yaml
-# Argo CD 클러스터 등록 Secret (Management, argocd 네임스페이스)
+# Argo CD 클러스터 등록 Secret (Management, telos-argocd 네임스페이스)
 apiVersion: v1
 kind: Secret
 metadata:
   name: cluster-alpha
-  namespace: argocd
+  namespace: telos-argocd
   labels:
     argocd.argoproj.io/secret-type: cluster
     telos.io/cluster-id: alpha
@@ -212,7 +214,7 @@ apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
   name: apps-alpha
-  namespace: argocd
+  namespace: telos-argocd
 spec:
   description: Alpha 사용자 애플리케이션. 클러스터 범위 리소스 금지.
   sourceRepos:
@@ -311,7 +313,7 @@ flowchart LR
     GH["GitHub"]
     Reg[("레지스트리")]
 
-    J -->|"1. Pod 관리 (ci 네임스페이스)"| Ag
+    J -->|"1. Pod 관리 (빌드 네임스페이스)"| Ag
     Ag -->|"2. push 토큰 (게시 단계만)"| Reg
     Ag -->|"3. GitHub App 토큰 (게시 단계만)"| GH
     Argo -->|"4. 범위 제한 SA 토큰 + CA"| AAPI
@@ -322,7 +324,7 @@ flowchart LR
 
 | # | 주체 → 대상 | 자격 증명 | 차단해야 하는 것 |
 |---|---|---|---|
-| 1 | Jenkins → Management API | ci 네임스페이스 Role | 다른 네임스페이스 Pod 생성, Secret 조회 |
+| 1 | Jenkins → Management API | 테넌트 빌드 네임스페이스(`telos-build-<tenant>`) Role | 다른 네임스페이스 Pod 생성, Secret 조회 |
 | 2·3 | Agent → 레지스트리·GitHub | 게시 단계에서만 주입하는 짧은 수명 토큰 | PR 빌드·테스트 단계에서의 접근 |
 | 4 | Argo CD → Alpha API | §3.3.2 범위 제한 SA | cluster-admin, `insecure: true` |
 | 5 | Alpha ESO → OpenBao | Alpha 전용 인증 역할 | 다른 클러스터 경로 읽기 |
@@ -368,6 +370,8 @@ spec:
         limits: { memory: 4Gi, ephemeral-storage: 10Gi }
     - name: buildkit
       image: moby/buildkit:<버전>-rootless@sha256:<digest>
+      env:
+        - { name: BUILDKITD_FLAGS, value: --oci-worker-no-process-sandbox }   # 실측 결과, 아래 표
       securityContext:
         runAsUser: 1000
         runAsGroup: 1000
@@ -376,7 +380,17 @@ spec:
         limits: { memory: 4Gi, ephemeral-storage: 20Gi }
 ```
 
-- 호스트 Docker 소켓, `privileged: true`, hostPath는 Kyverno로 ci 네임스페이스에서도 막는다. rootless BuildKit의 seccomp·AppArmor 요구는 배포판마다 다르므로 실험으로 범위를 좁힌다. (라이브 미검증)
+- 호스트 Docker 소켓, `privileged: true`, hostPath는 Kyverno로 빌드 네임스페이스에서도 막는다. rootless BuildKit 요구 사항은 아래 실측으로 정했다.
+
+| 구성 (로컬 프로필, k3s v1.35, BuildKit v0.35.0 rootless) | 결과 |
+|---|---|
+| seccomp·AppArmor Unconfined, UID 1000 (위 템플릿 그대로) | 실패. 빌드 단계 컨테이너의 `/proc` 마운트 거부 |
+| 위 + `BUILDKITD_FLAGS=--oci-worker-no-process-sandbox` | **성공** (arm64 OCI 이미지, 약 10초) |
+| 사용자 네임스페이스(`hostUsers: false`) + `procMount: Unmasked` | 실패. Pod 사용자 네임스페이스 안에 rootlesskit 하위 UID 범위가 없음 |
+
+- **채택 [확정]**: rootless 와 비특권은 유지하고 `--oci-worker-no-process-sandbox` 를 쓴다. 설계와의 차이: 빌드 단계(`RUN`)가 buildkitd 와 PID 네임스페이스를 공유해 같은 Pod 안의 격리가 한 겹 줄어든다.
+- 보완 통제: 빌드 하나가 일회용 Pod 하나를 쓴다(영향이 그 Pod 에서 끝남). 전용 노드·테인트, 빌드 네임스페이스 기본 차단 NetworkPolicy, SA 토큰 미마운트, 비루트, 특권·hostPath 금지는 그대로다.
+- 후속 실험: 사용자 네임스페이스 안에서 root 로 buildkitd 를 실행하는 구성(프로세스 샌드박스 유지 가능 여부). 대상 환경 커널·런타임에서 다시 시험한다.
 - 빌드 노드가 가득 차면 후속 빌드는 대기한다. 동시 빌드 한도는 Kubernetes Plugin의 container cap으로 정하고, 1차 구축은 1로 둔다.
 - 대안 빌드 도구는 §8에 둔다.
 
@@ -726,7 +740,9 @@ sequenceDiagram
 | `repo` | `Connect`, `Read` | GitHub App 설치 확인, Job DSL 생성, GitOps 앱 디렉토리 PR |
 | `build` | `Run`, `Read`, `Cancel` | Jenkins Job 실행·조회·중단 |
 | `deploy` | `Read`, `Rollback`, `Promote` | 배포 기록 조회, revert 커밋(Alpha) 또는 PR(Beta·Prod), 같은 digest 승격 PR |
-| `image` | `Read` | Harbor 조회 (digest, 서명, 취약점 요약) |
+| `image` | `Read` | `container-registry` 조회 (digest, 서명, 취약점 요약) |
+| `artifact` | `Read`, `Publish` | `package-repository` 의 테넌트 저장소 조회, 라이브러리 게시 계정 발급 (선택 역할, §3.16) |
+| `quality` | `Read` | `code-quality` 게이트 결과 조회 (선택 역할, §3.16) |
 | `runtime` | `Read`, `ReadLogs` | 대상 클러스터 팀 네임스페이스 읽기 |
 | `observe` | `ReadMetrics`, `ReadLogs`, `ReadTraces` | 포털 API가 팀 라벨로 범위를 좁혀 Prometheus·Loki·Tempo 조회 |
 | `iam` | `Read`, `ManageBinding` | 팀 정책 조회, 팀 구성원 바인딩 변경 PR |
@@ -885,6 +901,106 @@ sequenceDiagram
 - **5단계 전 (2~4단계)**: 프로비저너가 없으므로 팀 단위 설정(예: 3단계 샘플 앱의 Harbor 프로젝트·robot)은 Ansible 역할로 임시 처리한다. 이 역할은 디렉토리와 이름에 "팀 단위"를 표시하고, 5단계에서 프로비저너가 넘겨받은 뒤 삭제한다(§7.1).
 - 프로비저너는 포털 백엔드 모듈로 시작한다. 포털 장애 중에는 신규 팀 설정과 드리프트 대조가 멈추지만, 이미 만들어진 도구 상태와 배포 경로는 영향이 없다(§3.11.1). 대조 주기가 중요해지면 별도 컨트롤러로 분리한다. [제안]
 
+### 3.15 네임스페이스 규칙과 멀티테넌시
+
+플랫폼은 여러 팀(테넌트)이 함께 쓴다. 테넌트는 Keycloak 그룹 하나에 대응하고, **모든 영역에서 같은 테넌트 ID로 격리**한다. 근거는 [ADR 0008](adr/0008-tenant-isolation-and-namespace-convention.md). [제안]
+
+#### 3.15.1 네임스페이스 규칙 [확정]
+
+| 구분 | 이름 | 예 |
+|---|---|---|
+| 플랫폼 공용 도구 | `telos-<도구 또는 역할>` | `telos-argocd`, `telos-jenkins`, `telos-nexus`, `telos-identity`, `telos-secrets`, `telos-observability`, `telos-portal` |
+| 테넌트별 플랫폼 영역 | `telos-<역할>-<tenant>` | `telos-build-platform`, `telos-build-team-order` |
+| 사용자 앱 (대상 클러스터) | `app-<tenant>-<app>` | `app-team-order-order-api` |
+
+- 접두사 `telos-` 는 공유 클러스터(사내 NKS 등)에서 다른 팀 리소스와 구분하고, Kyverno·NetworkPolicy 규칙을 이름 패턴으로 걸 수 있게 한다.
+- 모든 플랫폼·테넌트 네임스페이스에 `telos.io/tenant`, `telos.io/purpose` 라벨을 단다. 정책은 이름보다 라벨로 고른다.
+- 테넌트 ID는 RFC 1123 라벨이고 바꾸지 않는다. 플랫폼 자신의 검증·운영 작업은 테넌트 `platform` 으로 둔다.
+
+#### 3.15.2 영역별 테넌트 격리
+
+| 영역 | 격리 단위 | 소유 (ADR 0007) |
+|---|---|---|
+| IAM | Keycloak 그룹 = 테넌트, 정책 리소스 `trn:telos:*:<tenant>:*` (§3.13.4) | 정책은 `iam/` PR |
+| 빌드 | 테넌트별 빌드 네임스페이스 `telos-build-<tenant>`, Jenkins 폴더·자격 증명 범위, Kubernetes cloud(동시 빌드 한도, ResourceQuota)를 테넌트마다 | 네임스페이스·쿼터는 GitOps, 폴더·cloud 는 Job DSL·JCasC PR |
+| 빌드 네트워크 | 테넌트 빌드 네임스페이스끼리 통신 차단. 공용 도구(Jenkins Controller, 패키지 저장소)로 가는 경로만 연다 | GitOps |
+| 컨테이너 레지스트리 | 레지스트리 프로젝트와 push·pull 계정을 테넌트마다 | 프로비저너 |
+| 패키지 저장소 | 테넌트 hosted 저장소와 배포 계정. 프록시 저장소는 공용 | 프로비저너 (공용 프록시는 Ansible) |
+| GitOps | 테넌트 AppProject, `clusters/<CLUSTER_ID>/apps/<tenant>/` 경로, CODEOWNERS | GitOps PR |
+| 대상 클러스터 | `app-<tenant>-*` 네임스페이스, 테넌트 Role, ResourceQuota·LimitRange | GitOps |
+| 비밀값 | OpenBao `kv/tenants/<tenant>/...` 와 테넌트 정책 | 프로비저너 |
+| 관측 | `telos.io/tenant` 라벨로 범위를 좁혀 포털이 조회 (Grafana 는 운영자 전용) | 포털 |
+| 캐시 | 테넌트·저장소·신뢰 수준별 쓰기 범위 (§6.3) | 빌드 설정 |
+
+- 테넌트 목록의 원본은 `telos-gitops/tenants/<tenant>.yaml` 이다. 프로비저너와 GitOps 생성 PR 은 이 파일을 읽는다. [제안]
+- 격리 수준(공유 Controller 로 충분한지, 테넌트별 Controller·빌드 노드가 필요한지)은 §8.2 "테넌트 범위" 에서 정한다. 위 표는 공유 Controller 기준의 최소 격리다.
+
+### 3.16 역할(capability)과 구현체(provider)
+
+SonarQube, Nexus 같은 도구는 계속 추가되거나 바뀔 수 있다. 플랫폼의 다른 부분이 **도구 이름이 아니라 역할에 의존**하게 해서, 도구를 바꿔도 정책·파이프라인·포털 화면이 바뀌지 않게 한다. 근거는 [ADR 0009](adr/0009-capability-provider-model.md). [제안]
+
+#### 3.16.1 역할 카탈로그
+
+| 역할 | 현재 구현체 | 상태 | 소비자 |
+|---|---|---|---|
+| `gitops-cd` | Argo CD | 사용 중 | 포털, 배포 기록 |
+| `ci-engine` | Jenkins | 사용 중 | 포털(빌드), Shared Library |
+| `container-registry` | Harbor | 3단계 | 빌드 게시, 대상 클러스터 pull, Kyverno |
+| `package-repository` | Nexus (후보) | 선택 | 빌드 의존성 해석, 라이브러리 게시 |
+| `code-quality` | SonarQube (후보) | 선택 | 빌드 품질 게이트, 포털 요약 |
+| `identity` | Keycloak | 5단계 | 전체 |
+| `secrets` | OpenBao + ESO | 5단계 | 전체 |
+| `policy` | Kyverno (클러스터), 포털 평가기 (사용자 인가) | 5단계 | 대상 클러스터, 포털 |
+| `observability` | Prometheus, Loki, Grafana, Alloy | 6단계 | 운영자, 포털 |
+
+역할과 구현체의 선택은 프로필마다 `profiles/<프로필>/capabilities.yaml` 에 둔다. 켜지 않은 선택 역할은 설치·설정·네트워크 경로가 모두 생기지 않는다.
+
+```yaml
+# profiles/local/capabilities.yaml (예시)
+capabilities:
+  gitops-cd:          { provider: argocd,    enabled: true }
+  ci-engine:          { provider: jenkins,   enabled: true }
+  container-registry: { provider: harbor,    enabled: false }   # 3단계에서 켬
+  package-repository: { provider: nexus,     enabled: false }   # 메모리 때문에 로컬 기본 끔
+  code-quality:       { provider: sonarqube, enabled: false }
+```
+
+#### 3.16.2 역할마다 고정하는 계약
+
+도구를 바꿀 때 아래 계약이 그대로면 나머지는 바뀌지 않는다.
+
+| 계약 | 내용 | 도구를 바꿀 때 고치는 곳 |
+|---|---|---|
+| IAM 액션 | 역할 이름으로 쓴다: `artifact:Read`·`artifact:Publish`, `quality:Read`, `registry:Read` 등 (§3.13.4) | 없음 |
+| 빌드 소비 방식 | 파이프라인은 도구 주소·명령을 직접 쓰지 않는다. 빌드 네임스페이스에 주입되는 설정(`telos-build-sources` ConfigMap: Maven `settings.xml`, `.npmrc`, `pip.conf`, 품질 서버 주소)과 Shared Library 단계(`telosBuild()`, `telosQualityGate()`, `telosPublish()`)만 쓴다 | 설정 ConfigMap, Shared Library 구현 |
+| 포털·프로비저너 | 역할별 어댑터 인터페이스(예: `PackageRepository.createTenantRepo()`, `CodeQuality.getGateStatus()`) 뒤에 구현체 어댑터를 둔다 | 어댑터 하나 |
+| 자격 증명 경로 | OpenBao `kv/platform/<역할>/...`, `kv/tenants/<tenant>/<역할>/...` (도구 이름을 경로에 쓰지 않는다) | 없음 |
+| 네트워크 | 빌드 네임스페이스에서 역할 서비스로 가는 경로는 `telos.io/capability=<역할>` 라벨로 연다 | 새 네임스페이스에 라벨만 |
+
+#### 3.16.3 도구 추가·교체 절차
+
+새 구현체는 아래를 모두 채워야 들어온다. 하나라도 빠지면 추가하지 않는다. [제안]
+
+1. 역할 결정: 기존 역할의 구현체인지, 새 역할인지. 새 역할이면 이 표와 IAM 액션을 먼저 정의한다.
+2. ADR: 선택 이유, 라이선스·에디션 제약, 대안.
+3. 설치: `telos-<도구>` 네임스페이스, `telos-gitops/clusters/mgmt/<도구>/` Application(Helm, 차트 출처·버전 고정), AppProject 목적지 추가, 프로필 `capabilities.yaml`.
+4. 기반 설정: Ansible 역할 `<역할>_<도구>_baseline` (ADR 0007).
+5. 테넌트 설정: 프로비저너 어댑터, 원하는 상태 형식, 드리프트 대조.
+6. 빌드 연결: `telos-build-sources` 생성 규칙, NetworkPolicy 라벨, Shared Library 단계.
+7. 운영: 메모리 예산(프로필별), 백업 대상(§6.2), 관측 지표, SSO 가능 여부(불가하면 break-glass 경로).
+8. 검증: 해당 단계 `verify-*` 에 시험 추가.
+
+교체는 같은 역할에 새 구현체를 나란히 올리고(`capabilities.yaml` 에서 테넌트 단위로 전환), 이전 구현체의 테넌트 데이터를 옮긴 뒤 제거한다.
+
+#### 3.16.4 선택 역할 메모
+
+| 역할 | 후보 | 주의 |
+|---|---|---|
+| `package-repository` | Nexus Repository Community Edition | 무료판에 사용량 상한(구성요소 수, 하루 요청 수)이 있다. 수치는 공식 사용량 문서로 확인 [미결정]. 공식 Helm 차트(`nxrm-ha`)는 외부 PostgreSQL이 필요하고 무료판을 공식 지원하지 않는다. 대안: Gitea/Forgejo 패키지, Reposilite + Verdaccio 조합. JVM 메모리 2~3 GB 추정 |
+| `code-quality` | SonarQube Community Build | PostgreSQL 필요, 메모리 2 GB 이상 추정. 브랜치·PR 분석 기능 범위는 에디션별로 확인 [미결정] |
+
+컨테이너 이미지와 서명은 `container-registry`(Harbor)가 맡고, `package-repository` 는 언어 패키지만 맡는다. 같은 아티팩트를 두 저장소가 원본으로 갖지 않는다.
+
 ---
 
 ## 4) 동작 흐름 (Flow)
@@ -901,7 +1017,7 @@ sequenceDiagram
     participant A as Argo CD
     participant K as Alpha
     G->>J: push Webhook (서명 검증, 이벤트 ID 중복 제거)
-    J->>E: ci 네임스페이스에 임시 Pod 생성
+    J->>E: 테넌트 빌드 네임스페이스에 임시 Pod 생성
     E->>G: 이벤트의 커밋 SHA 체크아웃
     E->>E: 테스트, 이미지 빌드
     Note over E: 실패 시 여기서 종료. GitOps 변경 없음
@@ -933,7 +1049,7 @@ apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
   name: alpha-<app>
-  namespace: argocd
+  namespace: telos-argocd
 spec:
   project: apps-alpha
   source:
@@ -992,7 +1108,7 @@ spec:
 | 외부 → Webhook | TLS 수신점에서 GitHub 서명 검증. Jenkins가 NAT 안(로컬 프로필 등)이면 인증된 중계 경로를 쓰거나 1차 구축은 수동 실행 |
 | 사용자 → 플랫폼 | 사용자에게는 **포털만** 연다. Jenkins, Argo CD, Harbor, Grafana 웹 UI는 운영자 사설 경로에만 둔다 |
 | 포털 → 도구 API | 포털 API에서 Jenkins, Argo CD, Harbor, GitHub, 대상 클러스터 API(읽기)로 가는 경로만 허용 |
-| Management 내부 | Controller → Management API, Agent → Controller만 허용. ci 네임스페이스는 기본 차단 후 DNS, GitHub, 의존성 저장소, 레지스트리, OpenBao(게시 단계 키 접근)만 연다. CNI가 NetworkPolicy를 실제로 집행하는지 먼저 확인 |
+| Management 내부 | Controller → Management API, Agent → Controller만 허용. 빌드 네임스페이스(`telos-build-<tenant>`)는 기본 차단 후 DNS, GitHub, 의존성 저장소, 레지스트리, OpenBao(게시 단계 키 접근)만 연다. CNI가 NetworkPolicy를 실제로 집행하는지 먼저 확인 |
 | Agent → 대상 클러스터 | **차단.** Agent에서 Alpha API, Argo CD API, 플랫폼 관리 서비스에 닿지 않는지 시험한다 |
 | Management → Alpha | Argo CD → Alpha API (사설 경로, CA 검증). OpenBao Kubernetes auth를 고르면 OpenBao → Alpha API도 연다 |
 | Alpha → Management | Alpha ESO → OpenBao, Alpha 노드 → 레지스트리 |
@@ -1098,7 +1214,8 @@ Prometheus 3.x, Loki 3.x, Tempo 모두 OTLP를 직접 받으므로 위 스택은
 
 ### 6.8 보안 체크리스트
 
-- [ ] Jenkins Controller의 Pod 관리 권한이 ci 네임스페이스로 제한된다.
+- [ ] Jenkins Controller의 Pod 관리 권한이 빌드 네임스페이스(`telos-build-*`)로 제한된다.
+- [ ] 테넌트 빌드 네임스페이스끼리 네트워크가 차단된다.
 - [ ] Agent에서 Alpha API, Argo CD API, 플랫폼 관리 서비스로의 접근이 차단된다.
 - [ ] PR·외부 기여 빌드에는 게시·서명·GitOps 자격 증명이 주입되지 않는다.
 - [ ] 게시 단계 토큰은 짧은 수명이고 저장소·레지스트리 프로젝트 단위 권한이다.
@@ -1209,7 +1326,8 @@ kubectl --context alpha -n app-<app> get pods \
 | Harbor 취약점 차단 기준 | 차단 심각도와 예외 절차. 너무 엄격하면 기반 이미지 때문에 배포가 계속 막힌다 |
 | 플랫폼 애드온 설치 주체 | §3.3.2 1안(부트스트랩 스크립트)과 2안(Argo CD 플랫폼 SA) 중 선택. 드리프트 가시성과 권한 크기를 비교 |
 | 토큰 회전 주기 | 수동 회전 부담과 유출 시 노출 기간을 비교. 자동화 전까지는 짧게 잡지 않는다 |
-| 테넌트 범위 | 단일 조직인지 여러 조직인지 정한 뒤 GitHub App 설치 범위, Controller 공유, 캐시·자격 증명 격리 결정 |
+| 테넌트 범위 | 단일 조직인지 여러 조직인지 정한 뒤 GitHub App 설치 범위, Controller 공유(§3.15.2 기준) 또는 테넌트별 Controller·빌드 노드, 캐시·자격 증명 격리 결정 |
+| 선택 역할의 구현체 | `package-repository`(Nexus 에디션 상한), `code-quality`(SonarQube 에디션) 채택 여부와 시점 (§3.16.4) |
 | 환경별 승인 | Beta·Prod 보호 브랜치 승인자, Prod 자동 동기화·prune 허용 여부. 기준은 배포 속도, 변경 감사, 장애 영향 범위 |
 | 동시 빌드·가용성 | 대표 프로젝트의 빌드 시간과 자원 피크로 동시 실행 한도 결정. Beta·Prod는 RTO·RPO 수치부터 정하고 제어 평면·워커·저장소 중복성을 산정 |
 | SBOM 형식 | 사용할 취약점 스캐너와 어드미션 도구가 읽는 형식으로 결정 |

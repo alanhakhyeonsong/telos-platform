@@ -2,7 +2,7 @@
 # 2단계 완료 기준 검증 (design.md §7.1, docs/profiles/local-k3d.md "2단계 검증").
 #   - Argo CD 가 플랫폼 도구를 GitOps 로 관리한다 (default 프로젝트 미사용)
 #   - Jenkins Controller 는 플랫폼 노드, 내장 executor 0
-#   - Jenkins 계정은 ci 네임스페이스 Pod 관리만 할 수 있다
+#   - Jenkins 계정은 테넌트 빌드 네임스페이스 Pod 관리만 할 수 있다
 #   - 정상·실패 빌드 모두 Agent Pod 가 회수된다
 #   - 두 번째 동시 요청은 한도(1)에 따라 대기한다
 #   - Agent 에서 대상 클러스터 API, Management API, Argo CD 로 가는 경로가 막힌다 (Jenkins·인터넷은 열림)
@@ -15,7 +15,10 @@ require_cmd yq "brew install yq"
 guard_kubeconfig
 
 readonly CTX="$TELOS_CTX_MGMT"
-readonly APPS=(root-mgmt projects argocd ci-namespace jenkins)
+readonly APPS=(root-mgmt projects argocd build-platform jenkins)
+readonly NS_ARGOCD="telos-argocd"
+readonly NS_JENKINS="telos-jenkins"
+readonly NS_BUILD="telos-build-platform"   # 테넌트 platform 빌드 네임스페이스 (ADR 0008)
 readonly APP_WAIT_SEC=900          # 첫 설치는 Jenkins 플러그인 내려받기 시간이 들어간다
 readonly BUILD_WAIT_SEC=300
 readonly NS_VERIFY="telos-verify"
@@ -35,7 +38,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-app_field() { kctl "$CTX" -n argocd get application "$1" -o jsonpath="$2" 2>/dev/null || true; }
+app_field() { kctl "$CTX" -n "$NS_ARGOCD" get application "$1" -o jsonpath="$2" 2>/dev/null || true; }
 
 # ---------------------------------------------------------------- 1. Argo CD
 verify_argocd() {
@@ -57,7 +60,7 @@ verify_argocd() {
     fi
   done
   local default_apps
-  default_apps="$(kctl "$CTX" -n argocd get applications -o jsonpath='{range .items[?(@.spec.project=="default")]}{.metadata.name} {end}')"
+  default_apps="$(kctl "$CTX" -n "$NS_ARGOCD" get applications -o jsonpath='{range .items[?(@.spec.project=="default")]}{.metadata.name} {end}')"
   if [[ -z "$default_apps" ]]; then
     pass "default AppProject 를 쓰는 Application 없음"
   else
@@ -69,7 +72,7 @@ verify_argocd() {
 verify_controller() {
   log "== 2. Jenkins Controller 배치와 권한"
   local node workload sa
-  node="$(kctl "$CTX" -n jenkins get pod -l app.kubernetes.io/component=jenkins-controller -o jsonpath='{.items[0].spec.nodeName}' 2>/dev/null || true)"
+  node="$(kctl "$CTX" -n "$NS_JENKINS" get pod -l app.kubernetes.io/component=jenkins-controller -o jsonpath='{.items[0].spec.nodeName}' 2>/dev/null || true)"
   workload="$(kctl "$CTX" get node "${node:-none}" -o jsonpath='{.metadata.labels.workload}' 2>/dev/null || true)"
   if [[ "$workload" == "platform" ]]; then
     pass "Controller 는 플랫폼 노드($node)"
@@ -77,10 +80,10 @@ verify_controller() {
     fail "Controller 노드 ${node:-없음}, workload=${workload:-없음}"
   fi
 
-  sa="system:serviceaccount:jenkins:jenkins"
+  sa="system:serviceaccount:${NS_JENKINS}:jenkins"
   can() { kctl "$CTX" auth can-i "$@" --as "$sa" 2>/dev/null || true; }
-  local expect_yes=("create pods -n ci" "delete pods -n ci")
-  local expect_no=("create pods -n default" "create pods -n kube-system" "create pods -n argocd" "get secrets -n ci" "get secrets -n argocd" "get secrets -n kube-system" "create clusterrolebindings")
+  local expect_yes=("create pods -n $NS_BUILD" "delete pods -n $NS_BUILD")
+  local expect_no=("create pods -n default" "create pods -n kube-system" "create pods -n $NS_ARGOCD" "get secrets -n $NS_BUILD" "get secrets -n $NS_ARGOCD" "get secrets -n kube-system" "create clusterrolebindings")
   local q
   for q in "${expect_yes[@]}"; do
     # shellcheck disable=SC2086
@@ -96,7 +99,7 @@ verify_controller() {
 # 로컬 포트는 kubectl 이 빈 포트를 고르게 한다. 사람이 연 port-forward 와 부딪히지 않는다
 JENKINS_URL=""
 start_port_forward() {
-  kctl "$CTX" -n jenkins port-forward svc/jenkins :8080 > "$workdir/pf.log" 2>&1 &
+  kctl "$CTX" -n "$NS_JENKINS" port-forward svc/jenkins :8080 > "$workdir/pf.log" 2>&1 &
   pf_pid=$!
   local _ port
   for _ in $(seq 1 30); do
@@ -152,7 +155,7 @@ build_result() { # job number → SUCCESS/FAILURE/... 끝날 때까지 대기
   done
   echo "TIMEOUT"
 }
-ci_pod_count() { kctl "$CTX" -n ci get pods --no-headers 2>/dev/null | grep -c . || true; }
+ci_pod_count() { kctl "$CTX" -n "$NS_BUILD" get pods --no-headers 2>/dev/null | grep -c . || true; }
 wait_ci_empty() {
   local _
   for _ in $(seq 1 30); do
@@ -178,7 +181,7 @@ verify_agent_lifecycle() {
       fail "telos-verify/$job #$n 결과 $result (기대 $expect)"
     fi
     if wait_ci_empty; then
-      pass "telos-verify/$job 이후 ci 네임스페이스에 Agent Pod 없음"
+      pass "telos-verify/$job 이후 빌드 네임스페이스에 Agent Pod 없음"
     else
       fail "telos-verify/$job 이후 Agent Pod 가 남음: $(ci_pod_count)개"
     fi
@@ -215,16 +218,16 @@ verify_reachability() {
   alpha_ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$TELOS_NETWORK\").IPAddress}}" k3d-alpha-server-0)"
   alpha_api="${alpha_ip}:6443"
 
-  # 대조군: ci 밖(telos-verify 네임스페이스)의 Pod 는 Alpha API 에 닿는다 (4단계 Argo CD 전제)
+  # 대조군: 빌드 네임스페이스 밖(telos-verify)의 Pod 는 Alpha API 에 닿는다 (4단계 Argo CD 전제)
   kctl "$CTX" create namespace "$NS_VERIFY" >/dev/null 2>&1 || true
   kctl "$CTX" -n "$NS_VERIFY" run alpha-reach --image="$PROBE_IMAGE" --restart=Never \
     --overrides='{"spec":{"automountServiceAccountToken":false}}' \
     -- nc -z -w 5 "$alpha_ip" 6443 >/dev/null
   if kctl "$CTX" -n "$NS_VERIFY" wait pod/alpha-reach --timeout=120s \
        --for=jsonpath='{.status.phase}'=Succeeded >/dev/null 2>&1; then
-    pass "대조군: ci 밖 Pod 에서 Alpha API($alpha_api) 연결됨"
+    pass "대조군: 빌드 네임스페이스 밖 Pod 에서 Alpha API($alpha_api) 연결됨"
   else
-    fail "대조군: ci 밖 Pod 에서도 Alpha API($alpha_api) 연결 안 됨 (아래 차단 결과를 신뢰할 수 없음)"
+    fail "대조군: 빌드 네임스페이스 밖 Pod 에서도 Alpha API($alpha_api) 연결 안 됨 (아래 차단 결과를 신뢰할 수 없음)"
   fi
 
   n="$(next_build reachability)"
@@ -238,8 +241,8 @@ verify_reachability() {
     return
   fi
   local line
-  for line in "BLOCKED ${alpha_ip}:6443" "BLOCKED kubernetes.default.svc:443" "BLOCKED argocd-server.argocd.svc:80" \
-              "OPEN jenkins.jenkins.svc:8080" "OPEN github.com:443" "SA_TOKEN absent"; do
+  for line in "BLOCKED ${alpha_ip}:6443" "BLOCKED kubernetes.default.svc:443" "BLOCKED argocd-server.${NS_ARGOCD}.svc:80" \
+              "OPEN jenkins.${NS_JENKINS}.svc:8080" "OPEN github.com:443" "SA_TOKEN absent"; do
     # 줄 전체가 정확히 같아야 한다 (셸 명령 echo 와 구분)
     if grep -qxF "$line" <<<"$console"; then pass "Agent: $line"; else fail "Agent: '$line' 이 아님"; fi
   done

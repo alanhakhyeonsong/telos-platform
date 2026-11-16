@@ -15,10 +15,32 @@
     context: "{{ telos_mgmt_context }}"
     api_version: argoproj.io/v1alpha1
     kind: Application
-    namespace: argocd
+    namespace: "{{ telos_ns_argocd }}"
     name: argocd
   register: argocd_bootstrap_self_app
   failed_when: false
+
+- name: 이전 최초 설치가 실패해 남은 릴리스 확인
+  kubernetes.core.helm_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    name: "{{ argocd_bootstrap_chart.helm.releaseName }}"
+    release_namespace: "{{ telos_ns_argocd }}"
+  register: argocd_bootstrap_release
+  when: argocd_bootstrap_self_app.resources | default([]) | length == 0
+
+# Argo CD 가 자기 자신을 관리하기 전, 첫 설치가 실패(예: 이미지 내려받기 시간 초과)한 릴리스만 지운다
+- name: 실패한 최초 설치 릴리스 제거
+  kubernetes.core.helm:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    name: "{{ argocd_bootstrap_chart.helm.releaseName }}"
+    release_namespace: "{{ telos_ns_argocd }}"
+    state: absent
+    wait: true
+  when:
+    - argocd_bootstrap_self_app.resources | default([]) | length == 0
+    - (argocd_bootstrap_release.status.status | default('')) in ['failed', 'pending-install']
 
 - name: Argo CD 최초 설치 (helm)
   kubernetes.core.helm:
@@ -28,11 +50,11 @@
     chart_ref: "{{ argocd_bootstrap_chart.chart }}"
     chart_repo_url: "{{ argocd_bootstrap_chart.repoURL }}"
     chart_version: "{{ argocd_bootstrap_chart.targetRevision }}"
-    release_namespace: argocd
+    release_namespace: "{{ telos_ns_argocd }}"
     values_files:
       - "{{ telos_gitops_dir }}/clusters/mgmt/argocd/values.yaml"
     wait: true
-    wait_timeout: 10m
+    wait_timeout: 20m       # 클러스터를 새로 만들면 이미지 캐시가 없어 quay.io 내려받기가 오래 걸릴 수 있다
   when: argocd_bootstrap_self_app.resources | default([]) | length == 0
 
 - name: AppProject platform-mgmt (이후 projects Application 이 관리)
@@ -55,7 +77,7 @@
     context: "{{ telos_mgmt_context }}"
     api_version: argoproj.io/v1alpha1
     kind: Application
-    namespace: argocd
+    namespace: "{{ telos_ns_argocd }}"
     name: root-mgmt
   register: argocd_bootstrap_root
   until: >-

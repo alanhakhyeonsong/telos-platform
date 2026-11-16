@@ -30,7 +30,7 @@
     fail_msg: "{{ telos_gitops_deploy_key }} 가 없습니다. make gitops-deploy-key 로 만들고 GitHub 에 읽기 전용으로 등록하세요."
     quiet: true
 
-- name: 플랫폼 네임스페이스 (argocd, jenkins)
+- name: 플랫폼 네임스페이스 (design.md §3.15.1)
   kubernetes.core.k8s:
     kubeconfig: "{{ telos_kubeconfig }}"
     context: "{{ telos_mgmt_context }}"
@@ -39,8 +39,16 @@
       apiVersion: v1
       kind: Namespace
       metadata:
-        name: "{{ item }}"
-  loop: [argocd, jenkins]
+        name: "{{ item.name }}"
+        labels:
+          telos.io/tenant: platform
+          telos.io/purpose: "{{ item.purpose }}"
+          telos.io/capability: "{{ item.capability }}"
+  loop:
+    - { name: "{{ telos_ns_argocd }}", purpose: platform-tool, capability: gitops-cd }
+    - { name: "{{ telos_ns_jenkins }}", purpose: platform-tool, capability: ci-engine }
+  loop_control:
+    label: "{{ item.name }}"
 
 - name: Jenkins 관리자 Secret
   kubernetes.core.k8s:
@@ -52,7 +60,7 @@
       kind: Secret
       metadata:
         name: jenkins-admin
-        namespace: jenkins
+        namespace: "{{ telos_ns_jenkins }}"
       type: Opaque
       stringData:
         jenkins-admin-user: admin
@@ -69,7 +77,7 @@
       kind: Secret
       metadata:
         name: repo-telos-gitops
-        namespace: argocd
+        namespace: "{{ telos_ns_argocd }}"
         labels:
           argocd.argoproj.io/secret-type: repository
       type: Opaque

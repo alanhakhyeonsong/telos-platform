@@ -11,6 +11,8 @@
 | [0005](0005-single-credential-central-policy-iam.md) | 사용자는 자격 증명 하나로 Telos API만 쓰고, 권한은 중앙 정책으로 제어한다 | 채택 |
 | [0006](0006-terraform-ansible-gitops-layers.md) | 인프라는 Terraform, 호스트 구성과 공통 부트스트랩은 Ansible, 클러스터 안은 Argo CD | 채택 |
 | [0007](0007-tool-lifecycle-and-config-ownership.md) | 도구 설치는 Argo CD, 도구 내부 설정은 Ansible(기반)과 Telos 프로비저너(팀 단위)가 소유한다 | 채택 |
+| [0008](0008-tenant-isolation-and-namespace-convention.md) | 테넌트 단위 격리와 네임스페이스 규칙 | 채택 |
+| [0009](0009-capability-provider-model.md) | 플랫폼은 도구가 아니라 역할(capability)에 의존한다 | 채택 |
 
 ## 형식
 
