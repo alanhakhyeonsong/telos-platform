@@ -3,12 +3,16 @@
 #
 # Management 의 Argo CD 는 같은 Docker 네트워크에서 https://k3d-alpha-server-0:6443 으로 접근한다.
 # 그 이름이 API 서버 인증서에 들어가도록 tls-san 을 추가한다.
+#
+# 주소 대역은 mgmt(10.42/10.43)와 겹치지 않게 Pod 10.52.0.0/16, Service 10.53.0.0/16 을 쓴다 (design.md §6.1).
+# cluster-dns 는 k3s 가 service-cidr 의 10번째 주소(10.53.0.10)로 맞춘다.
 apiVersion: k3d.io/v1alpha5
 kind: Simple
 metadata:
   name: alpha
 servers: 1
 agents: 0
+image: rancher/k3s:v1.35.5-k3s1
 network: telos-lab
 options:
   k3d:
@@ -22,6 +26,12 @@ options:
       - arg: --tls-san=k3d-alpha-server-0
         nodeFilters:
           - server:0
+      - arg: --cluster-cidr=10.52.0.0/16
+        nodeFilters:
+          - server:*
+      - arg: --service-cidr=10.53.0.0/16
+        nodeFilters:
+          - server:*
   kubeconfig:
     updateDefaultKubeconfig: false
     switchCurrentContext: false

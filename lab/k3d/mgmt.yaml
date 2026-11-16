@@ -3,13 +3,15 @@
 #   agent-0  : 플랫폼 워커  workload=platform
 #   agent-1  : CI 빌드 워커 workload=ci-build + taint dedicated=ci-build:NoSchedule
 #
-# k3s 이미지는 k3d 버전의 기본값을 쓴다. 1단계 실행 후 실제 버전을 docs/lab/local-k3d.md 에 기록한다.
+# k3s 이미지는 고정한다. 3단계 재생성 때 버전이 바뀌지 않게 한다 (docs/lab/local-k3d.md 고정값).
+# 주소 대역: Pod 10.42.0.0/16, Service 10.43.0.0/16 (k3s 기본). alpha 와 겹치지 않는다.
 apiVersion: k3d.io/v1alpha5
 kind: Simple
 metadata:
   name: mgmt
 servers: 1
 agents: 2
+image: rancher/k3s:v1.35.5-k3s1
 network: telos-lab
 options:
   k3d:

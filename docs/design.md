@@ -432,6 +432,10 @@ spec:
 | Management 제어 평면 + 플랫폼 워커 3대 | `k3d-mgmt-server-0` + `k3d-mgmt-agent-0` (`workload=platform`) |
 | CI 빌드 워커 | `k3d-mgmt-agent-1` (`workload=ci-build`, 테인트) |
 | Alpha 제어 평면 + 워커 | `k3d-alpha-server-0` 한 대 |
+| 클러스터 인벤토리 (§3.3.1) | `lab/inventory.yaml`, 클러스터 안 `kube-system/telos-cluster-identity` |
+| 주소 대역 분리 (§6.1) | mgmt Pod `10.42/16`·Service `10.43/16`, alpha Pod `10.52/16`·Service `10.53/16` |
+
+1단계 완료 기준(§7.1)은 `make verify-stage1` 로 확인한다. 시험 목록은 로컬 실습 프로필에 둔다.
 
 ### 3.11 Telos 포털
 

@@ -17,6 +17,7 @@ check() {
 require_cmd docker  "Docker Desktop 을 설치하고 실행하세요."
 require_cmd k3d     "brew install k3d"
 require_cmd kubectl ""
+require_cmd yq      "brew install yq (mikefarah/yq v4)"
 
 docker_running() { docker info >/dev/null 2>&1; }
 check "Docker 데몬 응답" docker_running
@@ -51,6 +52,40 @@ kubeconfig_only_lab_contexts() {
   fi
 }
 check "실습 kubeconfig 에 k3d- 컨텍스트만 존재" kubeconfig_only_lab_contexts
+
+# kubectl 클라이언트와 k3s 서버(정의 파일의 고정 이미지) 버전 차이를 ±1 마이너 안에 둔다.
+kubectl_skew_ok() {
+  local pinned server_minor client_minor
+  pinned="$(pinned_k3s_version mgmt)" || { log "     lab/k3d/mgmt.yaml 에 k3s 이미지 고정값이 없음"; return 1; }
+  server_minor="$(cut -d. -f2 <<<"$pinned")"
+  client_minor="$(kubectl version --client -o json | yq -p json -r '.clientVersion.minor' | tr -dc '0-9')"
+  if [[ ! "$server_minor" =~ ^[0-9]+$ || ! "$client_minor" =~ ^[0-9]+$ ]]; then
+    log "     버전 파싱 실패: kubectl='${client_minor}' k3s='${pinned}'"
+    return 1
+  fi
+  log "     kubectl 1.${client_minor}, k3s ${pinned}"
+  (( client_minor - server_minor <= 1 && server_minor - client_minor <= 1 ))
+}
+check "kubectl 버전 차이 ±1 마이너" kubectl_skew_ok
+
+# 두 정의 파일의 k3s 이미지가 같은지 본다.
+k3s_image_same() {
+  [[ "$(yq -r '.image' "$ROOT_DIR/lab/k3d/mgmt.yaml")" == "$(yq -r '.image' "$ROOT_DIR/lab/k3d/alpha.yaml")" ]]
+}
+check "mgmt / alpha k3s 이미지 동일" k3s_image_same
+
+inventory_ok() {
+  local cluster id env_name dup
+  for cluster in "${TELOS_CLUSTERS[@]}"; do
+    id="$(inventory_field "$cluster" id)"
+    env_name="$(inventory_field "$cluster" environment)"
+    [[ "$id" =~ ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$ ]] || { log "     인벤토리 id 없음 또는 형식 오류: $cluster → '${id}'"; return 1; }
+    [[ -n "$env_name" ]] || { log "     인벤토리 environment 없음: $cluster"; return 1; }
+  done
+  dup="$(yq -r '.clusters[].id' "$TELOS_INVENTORY" | sort | uniq -d)"
+  [[ -z "$dup" ]] || { log "     인벤토리 id 중복: $dup"; return 1; }
+}
+check "인벤토리 CLUSTER_ID (RFC 1123, 중복 없음)" inventory_ok
 
 lab_dir_private() {
   [[ "$(stat -f '%Lp' "$TELOS_LAB_DIR")" == "700" ]]

@@ -40,11 +40,43 @@ flowchart LR
 
 정의 파일: [`lab/k3d/mgmt.yaml`](../../lab/k3d/mgmt.yaml), [`lab/k3d/alpha.yaml`](../../lab/k3d/alpha.yaml). Harbor 설치 정의는 3단계에서 추가한다.
 
+### 고정값
+
+| 항목 | 값 | 이유 |
+|---|---|---|
+| k3s 이미지 | `rancher/k3s:v1.35.5-k3s1` (두 클러스터 공통) | 3단계에서 클러스터를 다시 만들 때 버전이 바뀌지 않게 한다. 1단계 검증 결과를 회귀 기준으로 쓴다 |
+| kubectl | 1.35.x (`mise.toml`) | 클라이언트·서버 버전 차이를 ±1 마이너 안에 둔다. `make preflight` 가 확인한다 |
+| mgmt 주소 대역 | Pod `10.42.0.0/16`, Service `10.43.0.0/16` (k3s 기본) | |
+| alpha 주소 대역 | Pod `10.52.0.0/16`, Service `10.53.0.0/16` | 설계서 §6.1: 두 클러스터의 Pod·Service 대역이 겹치지 않게 한다 |
+
+## 클러스터 식별 (CLUSTER_ID)
+
+설계서 §3.3.1을 로컬에서 이렇게 따른다.
+
+- 원본은 [`lab/inventory.yaml`](../../lab/inventory.yaml) 이다. k3d 이름이나 컨텍스트 이름에서 ID를 유추하지 않는다.
+- `make up` 이 각 클러스터에 `kube-system/telos-cluster-identity` ConfigMap 을 만든다. 이미 다른 ID가 들어 있으면 덮어쓰지 않고 멈춘다.
+- 3단계에서 Harbor CA를 넣으려고 클러스터를 다시 만들 때는 `make down` 으로 이전 클러스터를 먼저 지운 뒤 같은 ID로 만든다. §3.3.1의 "이전 클러스터 폐기를 먼저 끝낸다" 조건에 해당한다.
+
+## 1단계 검증 (`make verify-stage1`)
+
+설계서 §7.1 1단계 완료 기준을 자동으로 확인한다. 각 클러스터에 `telos-verify` 네임스페이스를 만들고 끝나면 지운다.
+
+| §7.1 기준 | 시험 | 통과 조건 |
+|---|---|---|
+| API·자격 증명 분리 | 한 클러스터의 관리자 클라이언트 인증서로 다른 클러스터 API 호출 | 자기 클러스터는 200, 상대 클러스터는 401 |
+| CLUSTER_ID | 인벤토리와 클러스터 안 ConfigMap 대조. id 중복은 `make preflight` 가 막는다 | 두 값이 같다 |
+| 정의 파일 반영 | 노드 kubelet 버전, 두 클러스터의 Pod·Service 대역 | 고정 k3s 버전과 같고, 대역이 겹치지 않는다 |
+| 노드 역할 | mgmt에 `workload=platform`, `workload=ci-build`(톨러레이션 포함), `workload=ci-build`(톨러레이션 없음) Pod 배치 | 각각 agent-0, agent-1, `untolerated taint` 사유로 스케줄 불가 |
+| NetworkPolicy 집행 | 서버 Pod에 "허용 라벨만 들어오기" 정책 적용 전후로 접속 | 적용 전 접속됨, 적용 후 허용 라벨 없는 Pod 는 연속 3회 실패, 그 뒤 허용 라벨 Pod 는 접속됨 (두 클러스터) |
+| 스토리지 | 기본 StorageClass로 PVC를 만들고 쓰기·읽기 | PVC `Bound`, Pod 성공 (두 클러스터) |
+
+Management에서 Alpha API로 가는 경로(Argo CD 전제)는 4단계 첫 작업에서 확인한다.
+
 ## 메모리 예산 (추정, 실측으로 갱신)
 
 | 구성요소 | 추정 | 실측 |
 |---|---|---|
-| k3s server 2개 | 각 0.7~1 GB | 미측정 |
+| k3s 노드 (server 2, agent 2, serverlb·tools 포함) | 각 0.7~1 GB | 약 1.4 GiB (mgmt-server 616 MiB, alpha-server 533 MiB, agent 각 약 100 MiB, 빈 클러스터, 2026-11-16) |
 | Jenkins Controller (힙 1 GB 제한) | 1.5 GB | 미측정 |
 | Argo CD (non-HA, Dex 끔) | 0.7~1 GB | 미측정 |
 | 빌드 Agent Pod (Gradle + BuildKit, 빌드 중) | 4~6 GB | 미측정 |
@@ -95,5 +127,10 @@ flowchart LR
 | 날짜 | 항목 | 값 |
 |---|---|---|
 | 2026-11-16 | k3d 버전 | v5.9.0 |
-| 2026-11-16 | k3s 버전 | v1.35.5-k3s1 (k3d v5.9.0 기본값, 클러스터 생성 후 노드에서 재확인) |
+| 2026-11-16 | k3s 버전 | v1.35.5-k3s1 (정의 파일에 고정, 노드 kubelet 버전으로 재확인) |
+| 2026-11-16 | 주소 대역 | mgmt Pod 10.42.x/24 ×3, kube-dns 10.43.0.10 / alpha Pod 10.52.0.0/24, kube-dns 10.53.0.10 |
+| 2026-11-16 | `make up` (두 클러스터 새로 생성) | 약 1분 |
+| 2026-11-16 | `make verify-stage1` | PASS 18, FAIL 0, 약 55초 (busybox 이미지 첫 pull 포함). 리뷰 반영 후 PASS 21, FAIL 0 (`/bin/bash` 3.2 로 실행) |
+| 2026-11-16 | k3s NetworkPolicy 차단 방식 | REJECT. 막힌 쪽 wget 은 시간 초과가 아니라 `Connection refused`. 오류 문구로는 서버 다운과 구분되지 않는다 |
+| 2026-11-16 | 테인트로 막힌 Pod 의 스케줄러 메시지 | `untolerated taint(s)` 만 나오고 테인트 키는 나오지 않는다 |
 | 2026-11-16 | Harbor 최신 안정판 | v2.15.5, 공식 이미지 linux/amd64 전용 |

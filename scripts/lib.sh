@@ -40,3 +40,24 @@ kctl() {
 
 cluster_exists() { k3d cluster get "$1" >/dev/null 2>&1; }
 network_exists() { docker network inspect "$TELOS_NETWORK" >/dev/null 2>&1; }
+
+# 클러스터 인벤토리 (design.md §3.3.1). CLUSTER_ID 는 이 파일에서만 읽는다.
+# shellcheck disable=SC2034
+readonly TELOS_INVENTORY="$ROOT_DIR/lab/inventory.yaml"
+# shellcheck disable=SC2034
+readonly TELOS_IDENTITY_CM="telos-cluster-identity"   # kube-system 네임스페이스
+
+# k3d 정의 파일에 고정한 k3s 이미지 → kubelet 버전 표기 (rancher/k3s:v1.35.5-k3s1 → v1.35.5+k3s1)
+pinned_k3s_version() {
+  local image
+  image="$(yq -r '.image // ""' "$ROOT_DIR/lab/k3d/$1.yaml")"
+  [[ "$image" == *:v* ]] || return 1
+  image="${image##*:}"
+  echo "${image/-k3s/+k3s}"
+}
+
+# k3d 클러스터 이름 → 인벤토리 필드 값. 없으면 빈 문자열.
+inventory_field() {
+  local k3d_name="$1" field="$2"
+  K3D="$k3d_name" yq -r ".clusters[] | select(.k3d == strenv(K3D)) | .${field} // \"\"" "$TELOS_INVENTORY"
+}
