@@ -4,8 +4,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export ROOT_DIR
-# shellcheck source=../lab/env.sh
-source "$ROOT_DIR/lab/env.sh"
+# shellcheck source=../profiles/local/env.sh
+source "$ROOT_DIR/profiles/local/env.sh"
 
 # 아래 상수는 이 파일을 source 하는 스크립트에서 쓴다.
 # shellcheck disable=SC2034
@@ -23,17 +23,17 @@ require_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "'$1' 명령이 없습니다. ${2:-}"
 }
 
-# KUBECONFIG 가 실습 전용 경로인지 확인한다. 기본 ~/.kube/config 에는 사내 클러스터가 있다.
+# KUBECONFIG 가 로컬 프로필 전용 경로인지 확인한다. 기본 ~/.kube/config 에는 사내 클러스터가 있다.
 guard_kubeconfig() {
-  local expected="$TELOS_LAB_DIR/kubeconfig"
+  local expected="$TELOS_STATE_DIR/kubeconfig"
   [[ "${KUBECONFIG:-}" == "$expected" ]] \
-    || die "KUBECONFIG 가 실습 경로가 아닙니다 (현재: ${KUBECONFIG:-<unset>}, 기대: $expected)"
+    || die "KUBECONFIG 가 로컬 프로필 경로가 아닙니다 (현재: ${KUBECONFIG:-<unset>}, 기대: $expected)"
 }
 
 # k3d- 컨텍스트에만 kubectl 을 보낸다.
 kctl() {
   local ctx="$1"; shift
-  [[ "$ctx" == k3d-* ]] || die "실습 컨텍스트가 아닙니다: $ctx"
+  [[ "$ctx" == k3d-* ]] || die "로컬 프로필 컨텍스트(k3d-*)가 아닙니다: $ctx"
   guard_kubeconfig
   kubectl --kubeconfig "$KUBECONFIG" --context "$ctx" "$@"
 }
@@ -43,14 +43,14 @@ network_exists() { docker network inspect "$TELOS_NETWORK" >/dev/null 2>&1; }
 
 # 클러스터 인벤토리 (design.md §3.3.1). CLUSTER_ID 는 이 파일에서만 읽는다.
 # shellcheck disable=SC2034
-readonly TELOS_INVENTORY="$ROOT_DIR/lab/inventory.yaml"
+readonly TELOS_INVENTORY="$ROOT_DIR/profiles/local/inventory.yaml"
 # shellcheck disable=SC2034
 readonly TELOS_IDENTITY_CM="telos-cluster-identity"   # kube-system 네임스페이스
 
 # k3d 정의 파일에 고정한 k3s 이미지 → kubelet 버전 표기 (rancher/k3s:v1.35.5-k3s1 → v1.35.5+k3s1)
 pinned_k3s_version() {
   local image
-  image="$(yq -r '.image // ""' "$ROOT_DIR/lab/k3d/$1.yaml")"
+  image="$(yq -r '.image // ""' "$ROOT_DIR/profiles/local/k3d/$1.yaml")"
   [[ "$image" == *:v* ]] || return 1
   image="${image##*:}"
   echo "${image/-k3s/+k3s}"

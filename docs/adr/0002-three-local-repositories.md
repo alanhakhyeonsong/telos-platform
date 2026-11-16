@@ -5,14 +5,14 @@
 
 ## 배경
 
-설계는 소스 저장소와 GitOps 저장소를 분리하고, CI 봇의 쓰기 권한을 GitOps 저장소의 특정 경로로 제한한다(design.md §3.5). 실습에서도 이 경계를 검증하려면 저장소가 실제로 나뉘어 있어야 한다. 설계 문서는 개인 메모 저장소에 처음 작성했지만, 구현과 함께 바뀌므로 구현 옆에 두는 편이 어긋나지 않는다.
+설계는 소스 저장소와 GitOps 저장소를 분리하고, CI 봇의 쓰기 권한을 GitOps 저장소의 특정 경로로 제한한다(design.md §3.5). 로컬 검증에서도 이 경계를 검증하려면 저장소가 실제로 나뉘어 있어야 한다. 설계 문서는 개인 메모 저장소에 처음 작성했지만, 구현과 함께 바뀌므로 구현 옆에 두는 편이 어긋나지 않는다.
 
 ## 결정
 
 - `telos-platform/`, `telos-gitops/`, `telos-sample-app/` 를 각각 독립 git 저장소로 만든다.
 - 지금은 세 저장소 모두 로컬 전용이다. Argo CD가 원격 Git을 읽어야 하는 4단계 직전에 GitHub 원격(private)을 연결한다.
 - 저장소 이름은 `telos-` 접두어로 통일하고, 로컬 디렉토리와 GitHub 저장소 이름을 같게 둔다: `telos-platform`, `telos-gitops`, `telos-sample-app`. 일반 명사(`platform`, `gitops`)만으로는 계정 안에서 소속을 구분할 수 없고, 로컬과 원격 이름이 다르면 clone 경로와 Argo CD `repoURL` 을 매번 바꿔 읽어야 한다.
-- 설계 단일 원본은 `telos-platform/docs/design.md` 다. 개인 메모 저장소에는 경로와 요약만 남긴다.
+- 설계 단일 원본은 `telos-platform/docs/design.md` 다. 개인 지식베이스에는 경로와 요약만 남긴다.
 
 ## 검토한 대안
 

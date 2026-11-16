@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 실습 클러스터, 네트워크, 실습 kubeconfig 를 지운다.
-# 실습 리소스(k3d-mgmt, k3d-alpha, telos-lab)만 대상으로 한다.
-# Harbor 가 telos-lab 네트워크에 붙어 있으면 네트워크는 남긴다.
+# 로컬 프로필의 클러스터, 네트워크, kubeconfig 를 지운다.
+# 로컬 프로필 리소스(k3d-mgmt, k3d-alpha, telos-local)만 대상으로 한다.
+# Harbor 가 telos-local 네트워크에 붙어 있으면 네트워크는 남긴다.
 #
 # 사용: scripts/down.sh --yes
 # shellcheck source=lib.sh
@@ -35,7 +35,7 @@ if network_exists; then
 fi
 
 if [[ -f "$KUBECONFIG" ]]; then
-  log "실습 kubeconfig 삭제: $KUBECONFIG"
+  log "로컬 kubeconfig 삭제: $KUBECONFIG"
   rm -f "$KUBECONFIG"
 fi
 log "정리 완료"

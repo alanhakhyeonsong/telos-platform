@@ -10,10 +10,10 @@ help:
 	@echo "make up                 mgmt / alpha 클러스터 생성 (멱등)"
 	@echo "make status             노드 역할·테인트, 자원 사용량"
 	@echo "make verify-stage1      1단계 완료 기준 검증 (design.md §7.1)"
-	@echo "make down CONFIRM=yes   실습 리소스 삭제"
+	@echo "make down CONFIRM=yes   로컬 프로필 리소스 삭제"
 	@echo "make lint               셸 스크립트 정적 검사"
 	@echo ""
-	@echo "먼저: source lab/env.sh"
+	@echo "먼저: source profiles/local/env.sh"
 
 preflight:
 	@scripts/preflight.sh
@@ -32,6 +32,6 @@ down:
 	@scripts/down.sh --yes
 
 lint:
-	@for f in $(SCRIPTS) lab/env.sh; do bash -n $$f || exit 1; done
-	@$(SHELLCHECK) -x -P SCRIPTDIR $(SCRIPTS) lab/env.sh
+	@for f in $(SCRIPTS) profiles/local/env.sh; do bash -n $$f || exit 1; done
+	@$(SHELLCHECK) -x -P SCRIPTDIR $(SCRIPTS) profiles/local/env.sh
 	@echo "lint OK"

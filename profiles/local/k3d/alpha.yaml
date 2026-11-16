@@ -13,7 +13,7 @@ metadata:
 servers: 1
 agents: 0
 image: rancher/k3s:v1.35.5-k3s1
-network: telos-lab
+network: telos-local
 options:
   k3d:
     wait: true

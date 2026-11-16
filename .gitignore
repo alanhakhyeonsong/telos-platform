@@ -1,4 +1,4 @@
-# 자격 증명은 저장소 밖($HOME/lab/telos)에 둔다. 혹시 들어와도 커밋되지 않게 막는다.
+# 자격 증명은 저장소 밖($HOME/.telos/local)에 둔다. 혹시 들어와도 커밋되지 않게 막는다.
 kubeconfig*
 *.kubeconfig
 *.key

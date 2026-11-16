@@ -1,8 +1,8 @@
-# 로컬 실습 프로필: 24 GB Mac + k3d
+# 로컬 환경 프로필: 24 GB Mac + k3d
 
 ## 목적
 
-설계서 [§3.9](../design.md)의 7 VM 구성(RAM 29 GB 할당, 호스트 48~64 GB)이 들어가지 않는 개인 Mac에서, 토폴로지를 줄여 설계 1~4단계를 검증한다. 선택 근거는 [ADR 0001](../adr/0001-local-lab-on-k3d.md), Harbor 배치는 [ADR 0003](../adr/0003-harbor-placement-on-arm64-lab.md).
+설계서 [§3.9](../design.md)의 7 VM 구성(RAM 29 GB 할당, 호스트 48~64 GB)이 들어가지 않는 24 GB Mac에서, 토폴로지를 줄여 설계 1~4단계를 검증한다. 선택 근거는 [ADR 0001](../adr/0001-local-lab-on-k3d.md), Harbor 배치는 [ADR 0003](../adr/0003-harbor-placement-on-arm64-lab.md).
 
 ## 호스트 실측 (2026-11-16)
 
@@ -16,13 +16,13 @@
 | user namespace | 사용 가능 (`max_user_namespaces=31877`) |
 | 내장 Kubernetes | 꺼짐 |
 | 호스트 5000 포트 | macOS AirPlay 수신기 사용 중 |
-| 기본 kubeconfig | 사내 클러스터 컨텍스트 포함. 실습은 `$HOME/lab/telos/kubeconfig` 로 격리 |
+| 기본 kubeconfig | 사내 클러스터 컨텍스트 포함. Telos 는 `$HOME/.telos/local/kubeconfig` 로 격리 |
 
 ## 토폴로지
 
 ```mermaid
 flowchart LR
-    subgraph net ["Docker 네트워크 telos-lab"]
+    subgraph net ["Docker 네트워크 telos-local"]
         subgraph mgmt ["k3d-mgmt"]
             MS["server-0<br/>제어 평면"]
             MA0["agent-0<br/>workload=platform<br/>Jenkins, Argo CD, 포털"]
@@ -38,7 +38,7 @@ flowchart LR
     AS -->|"pull (pull-alpha robot)"| Harbor
 ```
 
-정의 파일: [`lab/k3d/mgmt.yaml`](../../lab/k3d/mgmt.yaml), [`lab/k3d/alpha.yaml`](../../lab/k3d/alpha.yaml). Harbor 설치 정의는 3단계에서 추가한다.
+정의 파일: [`profiles/local/k3d/mgmt.yaml`](../../profiles/local/k3d/mgmt.yaml), [`profiles/local/k3d/alpha.yaml`](../../profiles/local/k3d/alpha.yaml). Harbor 설치 정의는 3단계에서 추가한다.
 
 ### 고정값
 
@@ -53,7 +53,7 @@ flowchart LR
 
 설계서 §3.3.1을 로컬에서 이렇게 따른다.
 
-- 원본은 [`lab/inventory.yaml`](../../lab/inventory.yaml) 이다. k3d 이름이나 컨텍스트 이름에서 ID를 유추하지 않는다.
+- 원본은 [`profiles/local/inventory.yaml`](../../profiles/local/inventory.yaml) 이다. k3d 이름이나 컨텍스트 이름에서 ID를 유추하지 않는다.
 - `make up` 이 각 클러스터에 `kube-system/telos-cluster-identity` ConfigMap 을 만든다. 이미 다른 ID가 들어 있으면 덮어쓰지 않고 멈춘다.
 - 3단계에서 Harbor CA를 넣으려고 클러스터를 다시 만들 때는 `make down` 으로 이전 클러스터를 먼저 지운 뒤 같은 ID로 만든다. §3.3.1의 "이전 클러스터 폐기를 먼저 끝낸다" 조건에 해당한다.
 
@@ -95,10 +95,10 @@ Management에서 Alpha API로 가는 경로(Argo CD 전제)는 4단계 첫 작�
 
 ## Harbor 연동 순서 (3단계)
 
-1. 실습용 사설 CA와 `harbor.telos.internal` 인증서를 `$HOME/lab/telos/pki/` 에 만든다 (개인키 0600).
-2. 공식 설치기(docker compose)로 Harbor를 띄우고 `telos-lab` 네트워크에 연결한다.
+1. 로컬 프로필용 사설 CA와 `harbor.telos.internal` 인증서를 `$HOME/.telos/local/pki/` 에 만든다 (개인키 0600).
+2. 공식 설치기(docker compose)로 Harbor를 띄우고 `telos-local` 네트워크에 연결한다.
 3. k3d 클러스터가 Harbor CA를 신뢰하도록 `registries.yaml` 설정을 k3d 정의에 넣는다. 이 설정은 클러스터 생성 시에 들어가므로 **두 클러스터를 다시 만든다.** 1~2단계 상태는 Git과 스크립트로 재현 가능해야 한다.
-4. robot 계정(`ci-push-*`, `pull-alpha`)을 만들고 자격 증명을 `$HOME/lab/telos/` 에 보관한다 (5단계에서 OpenBao로 이전).
+4. robot 계정(`ci-push-*`, `pull-alpha`)을 만들고 자격 증명을 `$HOME/.telos/local/` 에 보관한다 (5단계에서 OpenBao로 이전).
 
 ## 검증 가능 범위
 
@@ -107,7 +107,7 @@ Management에서 Alpha API로 가는 경로(Argo CD 전제)는 4단계 첫 작�
 | 1. 클러스터, 노드 역할, NetworkPolicy | 가능 | k3s 내장 네트워크 정책 컨트롤러 집행 여부를 시험으로 확인 |
 | 2. Jenkins, Agent 수명, 대상 클러스터 차단 | 가능 | |
 | 3. 빌드, digest, Harbor push·pull | 조건부 | rootless BuildKit 중첩 실행은 미검증. Harbor는 클러스터 밖 |
-| 4. AppProject, 범위 제한 등록, 동기화, Git revert | 가능 | 이번 실습의 핵심 |
+| 4. AppProject, 범위 제한 등록, 동기화, Git revert | 가능 | 로컬 검증의 핵심 |
 | 5. 서명 검증, 포털 MVP, Keycloak, OpenBao | 부분 | 메모리 때문에 하나씩 |
 | 6. 백업 복구, 노드 장애, 확장 | 불가 | 별도 호스트 필요 |
 
@@ -115,9 +115,9 @@ Management에서 Alpha API로 가는 경로(Argo CD 전제)는 4단계 첫 작�
 
 | 위험 | 대응 |
 |---|---|
-| 실습 명령이 사내 클러스터로 감 | `source lab/env.sh`, 스크립트의 `guard_kubeconfig` 와 `kctl` 컨텍스트 검사 |
+| Telos 명령이 사내 클러스터로 감 | `source profiles/local/env.sh`, 스크립트의 `guard_kubeconfig` 와 `kctl` 컨텍스트 검사 |
 | Harbor 공식 이미지가 amd64 전용 | 클러스터 밖에서 에뮬레이션 실행 (ADR 0003). 느리면 실측해서 기록 |
-| rootless BuildKit 중첩 실패 | 3단계 첫 작업으로 시험. 실패하면 실습에서만 특권 buildkitd를 쓰고 설계와의 차이로 기록 |
+| rootless BuildKit 중첩 실패 | 3단계 첫 작업으로 시험. 실패하면 로컬 프로필에서만 특권 buildkitd를 쓰고 설계와의 차이로 기록 |
 | 빌드 이미지 아키텍처 | 노드가 arm64라 기본 빌드 결과도 arm64. index digest 규칙은 그대로 지킨다 |
 | Mac 잠자기 후 시계 어긋남 | 토큰·TLS 오류가 나면 노드 시간부터 확인, `k3d cluster stop/start` |
 | 디스크 누적 | `docker system df` 주기 확인. 업무 컨테이너 볼륨이 있으므로 `--volumes` 일괄 정리 금지 |

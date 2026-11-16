@@ -18,15 +18,15 @@ for cluster in "${TELOS_CLUSTERS[@]}"; do
     log "클러스터 $cluster 있음 (정의 파일 변경은 반영되지 않는다. 바꾸려면 make down 후 다시 만든다)"
   else
     log "클러스터 $cluster 생성"
-    k3d cluster create --config "$ROOT_DIR/lab/k3d/${cluster}.yaml"
+    k3d cluster create --config "$ROOT_DIR/profiles/local/k3d/${cluster}.yaml"
   fi
 done
 
-log "실습 kubeconfig 갱신: $KUBECONFIG"
+log "로컬 kubeconfig 갱신: $KUBECONFIG"
 umask 077
 # k3d kubeconfig get 에 클러스터를 여럿 주면 YAML 문서가 이어 붙어 나오고 kubectl 은 첫 문서만 읽는다.
 # 클러스터별로 받아 kubectl 로 합친다. current-context 는 비워 --context 없는 명령이 실패하게 한다.
-tmpdir="$(mktemp -d "$TELOS_LAB_DIR/kubeconfig.XXXXXX")"
+tmpdir="$(mktemp -d "$TELOS_STATE_DIR/kubeconfig.XXXXXX")"
 trap 'rm -rf "$tmpdir"' EXIT      # 실패해도 클라이언트 키 사본을 남기지 않는다
 parts=()
 for cluster in "${TELOS_CLUSTERS[@]}"; do

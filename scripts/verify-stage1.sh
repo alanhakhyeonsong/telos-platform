@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 1단계 완료 기준 검증 (design.md §7.1, docs/lab/local-k3d.md "1단계 검증").
+# 1단계 완료 기준 검증 (design.md §7.1, docs/profiles/local-k3d.md "1단계 검증").
 #   - 두 클러스터의 API·자격 증명 분리
 #   - CLUSTER_ID 가 인벤토리와 같다
 #   - 실행 중인 클러스터가 정의 파일과 같다 (k3s 고정 버전, 두 클러스터 주소 대역 분리)
@@ -31,7 +31,7 @@ for cluster in "${TELOS_CLUSTERS[@]}"; do
   cluster_exists "$cluster" || die "클러스터 $cluster 가 없습니다. make up 을 먼저 실행하세요."
 done
 
-workdir="$(mktemp -d "$TELOS_LAB_DIR/verify.XXXXXX")"   # 클라이언트 키를 잠시 둔다 (0700)
+workdir="$(mktemp -d "$TELOS_STATE_DIR/verify.XXXXXX")"   # 클라이언트 키를 잠시 둔다 (0700)
 cleanup() {
   rm -rf "$workdir"
   for cluster in "${TELOS_CLUSTERS[@]}"; do
@@ -51,7 +51,7 @@ kind: Pod
 metadata:
   name: ${name}
   labels:
-    telos.lab/verify: "${label}"
+    telos.io/verify: "${label}"
 spec:
   restartPolicy: Never
   terminationGracePeriodSeconds: 0
@@ -273,13 +273,13 @@ metadata:
 spec:
   podSelector:
     matchLabels:
-      telos.lab/verify: np-server
+      telos.io/verify: np-server
   policyTypes: ["Ingress"]
   ingress:
     - from:
         - podSelector:
             matchLabels:
-              telos.lab/verify: np-allowed
+              telos.io/verify: np-allowed
       ports:
         - protocol: TCP
           port: ${HTTP_PORT}
@@ -337,7 +337,7 @@ kind: Pod
 metadata:
   name: storage-rw
   labels:
-    telos.lab/verify: storage
+    telos.io/verify: storage
 spec:
   restartPolicy: Never
   terminationGracePeriodSeconds: 0

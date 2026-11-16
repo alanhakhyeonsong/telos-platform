@@ -1,6 +1,6 @@
 # Telos: 멀티 클러스터 GitOps 배포 플랫폼 설계
 
-> 개인 설계 메모. GitHub 소스 변경을 Jenkins가 빌드하고, Management Cluster의 Argo CD가 독립된 Alpha Cluster에 배포하는 플랫폼을 처음부터 설계한다. 첫 실습의 완료 기준은 **소스 커밋 하나에서 출발해 Alpha에서 실행 중인 이미지까지 추적하고, 이전 버전으로 복구하는 것**이다.
+> Telos 설계 원본. GitHub 소스 변경을 Jenkins가 빌드하고, Management Cluster의 Argo CD가 독립된 Alpha Cluster에 배포하는 플랫폼을 처음부터 설계한다. 1차 구축의 완료 기준은 **소스 커밋 하나에서 출발해 Alpha에서 실행 중인 이미지까지 추적하고, 이전 버전으로 복구하는 것**이다.
 >
 > **이름.** Telos(텔로스)는 그리스 철학에서 어떤 활동이 지향하는 목적, 완성을 뜻한다. 이 플랫폼에서 배포의 완료는 개발자가 고른 환경에서 의도한 버전이 정상 동작하는 상태이고, 커밋·빌드·동기화는 그 목적에 이르는 단계다. 그래서 상태 표시도 "CI 성공"이 아니라 "배포 정상"을 끝으로 둔다(§4.2-6).
 
@@ -10,7 +10,8 @@
 
 - 사용자는 저장소와 배포 환경만 고르고, 빌드 도구·실행 위치·자격 증명·배포 경로는 플랫폼이 관리하는 **셀프서비스 CI/CD 경로**를 만든다.
 - 빌드(CI)와 배포(CD)의 권한을 분리해, **어느 한 구성요소가 뚫려도 피해가 그 구성요소의 책임 범위에서 멈추도록** 신뢰 경계를 설계한다.
-- 개인 환경(로컬 VM)에서 같은 흐름을 재현하고, 이후 Beta·Prod 클러스터를 같은 규약으로 추가할 수 있게 한다.
+- 로컬 환경 프로필(k3d)에서 같은 흐름을 단계별로 검증한 뒤, 같은 배포 정의로 대상 환경(VM, 클라우드)에 배포한다. 환경마다 달라지는 값은 환경 프로필로 분리한다(§3.9).
+- 이후 Beta·Prod 클러스터를 같은 규약으로 추가할 수 있게 한다.
 
 ---
 
@@ -29,7 +30,7 @@
 | 표기 | 의미 |
 |---|---|
 | **[확정]** | 이 설계의 전제. 바꾸려면 문서를 고쳐야 한다 |
-| **[제안]** | 초기 구현안. 실습 결과로 바뀔 수 있다 |
+| **[제안]** | 초기 구현안. 구축·검증 결과로 바뀔 수 있다 |
 | **[미결정]** | 구축 전 또는 해당 단계 전에 선택한다. 선택 기준은 §8에 둔다 |
 | **(라이브 미검증)** | 설계만 되어 있고 실제 환경에서 확인하지 않은 항목 |
 
@@ -60,7 +61,7 @@
 | **[확정]** | 인증은 **Keycloak(사람 ID) + OpenBao(머신 자격 증명·비밀값)** 이다. 사람과 머신 ID를 분리하고, 사용자에게 OSS 도구별 계정·토큰·kubeconfig를 발급하지 않는다. 사용자는 Keycloak 자격 증명 하나로 Telos API만 쓰고, 권한은 제품·액션·리소스 정책으로 제어한다(§3.13, [ADR 0005](adr/0005-single-credential-central-policy-iam.md)). |
 | **[확정]** | 로그·트레이스·메트릭 보관 주기는 **30일**이다(§6.5). 감사 기록은 이 정책과 분리한다. |
 | **[확정]** | 클러스터 안 도구와 사용자 앱의 배포 정의는 **Helm 차트 + Git의 values** 로 둔다. 플랫폼 도구는 upstream 차트, 사용자 앱은 Telos 표준 앱 차트를 쓴다(§3.5, [ADR 0004](adr/0004-helm-as-default-packaging.md)). |
-| **[제안]** | 7 VM 실습 사양, 단일 Jenkins Controller, BuildKit rootless, cosign 키 기반 서명, Kyverno 이미지 검증, ESO, 정책 기반 인가 모델(§3.13.4), 관측 스택 Prometheus·Grafana·Loki·Alloy (Tempo는 5단계, §6.5). |
+| **[제안]** | 참조 VM 구성(§3.9), 단일 Jenkins Controller, BuildKit rootless, cosign 키 기반 서명, Kyverno 이미지 검증, ESO, 정책 기반 인가 모델(§3.13.4), 관측 스택 Prometheus·Grafana·Loki·Alloy (Tempo는 5단계, §6.5). |
 | **[미결정]** | 호스트와 Kubernetes 배포판, OpenBao 인증 방식(JWT·Kubernetes), 포털 구현 기술, 감사 기록 보관 기간, 테넌트 격리 수준, Beta·Prod 승인 규칙과 RTO·RPO 수치, 서비스 메시(Istio) 도입 여부(§8.2). |
 
 ---
@@ -107,7 +108,7 @@ flowchart LR
 | Jenkins Agent (Gradle/Maven, BuildKit) | Management 빌드 노드 | 빌드별 작업 공간에서 테스트, 이미지 생성, 서명, GitOps 변경 | [제안] |
 | Shared Library, JCasC, Job DSL | GitHub에 정의 | 공통 빌드 절차, Controller 설정, Job 생성을 버전 관리. 플러그인 버전도 고정해 복구 대상에 포함 | [제안] |
 | Argo CD | Management 플랫폼 노드 | 환경별 Application과 AppProject로 Git 경로와 대상 클러스터·네임스페이스를 연결 | [확정] |
-| Harbor | Management 플랫폼 노드 (amd64 환경). arm64 로컬 실습은 클러스터 밖 별도 서버(§3.12) | 프로젝트별 robot 계정으로 CI push, 대상 클러스터 pull. cosign 서명 보관, 취약점 스캔, 태그 불변·보존 정책 | [확정] |
+| Harbor | Management 플랫폼 노드 (amd64 환경). arm64 로컬 프로필은 클러스터 밖 별도 서버(§3.12) | 프로젝트별 robot 계정으로 CI push, 대상 클러스터 pull. cosign 서명 보관, 취약점 스캔, 태그 불변·보존 정책 | [확정] |
 | Keycloak + PostgreSQL | Management 플랫폼 노드 | 사람 ID의 단일 원본. 포털 로그인, 운영자의 OSS 도구 SSO·kubectl OIDC. 서비스별 DB 계정 분리 (§3.13) | [확정] |
 | OpenBao + ESO | OpenBao는 Management, ESO는 각 대상 클러스터 | 머신 자격 증명과 비밀값. 클러스터별 인증 역할로 허용 경로만 읽어 해당 네임스페이스에 Secret 동기화 (§3.13.7) | OpenBao [확정], ESO [제안] |
 | Kyverno | 각 대상 클러스터 | 클러스터 안 정책 전용: 서명 검증, digest 강제, 특권 컨테이너 차단, 팀 네임스페이스 RoleBinding 생성(§3.13.6). 포털 인가에는 쓰지 않는다(§3.13.4) | [제안] |
@@ -133,8 +134,8 @@ metadata:
   namespace: argocd
   labels:
     argocd.argoproj.io/secret-type: cluster
-    telos.lab/cluster-id: alpha
-    telos.lab/environment: development
+    telos.io/cluster-id: alpha
+    telos.io/environment: development
 type: Opaque
 stringData:
   name: alpha
@@ -167,7 +168,7 @@ stringData:
 
 #### 3.3.3 토큰 수명과 회전
 
-| 항목 | 1차 실습 [제안] | 이후 [제안] |
+| 항목 | 1차 구축 [제안] | 이후 [제안] |
 |---|---|---|
 | 토큰 종류 | `kubectl create token --duration` 으로 만든 기한 있는 토큰 (API 서버의 최대 만료 설정을 먼저 확인) | 회전을 자동화한 짧은 수명 토큰, 또는 exec 기반 인증 |
 | 회전 주기 | [미결정]. 만료 전에 수동 회전 (§7 Runbook R3) | 자동 회전과 만료 알림 |
@@ -192,7 +193,7 @@ flowchart LR
 
 - `active` 이고 헬스 확인을 통과한 클러스터만 신규 배포 대상이다.
 - `revoked` 는 자격 폐기를 확인한 뒤에만 표시한다. 등록 기록은 지우지 않는다.
-- 1차 실습에서는 이 상태를 별도 시스템 없이 Argo CD 클러스터 Secret 라벨(`telos.lab/state`)과 운영 기록으로 관리한다. [제안]
+- 1차 구축에서는 이 상태를 별도 시스템 없이 Argo CD 클러스터 Secret 라벨(`telos.io/state`)과 운영 기록으로 관리한다. [제안]
 
 ### 3.4 배포 경계: AppProject
 
@@ -374,7 +375,7 @@ spec:
 ```
 
 - 호스트 Docker 소켓, `privileged: true`, hostPath는 Kyverno로 ci 네임스페이스에서도 막는다. rootless BuildKit의 seccomp·AppArmor 요구는 배포판마다 다르므로 실험으로 범위를 좁힌다. (라이브 미검증)
-- 빌드 노드가 가득 차면 후속 빌드는 대기한다. 동시 빌드 한도는 Kubernetes Plugin의 container cap으로 정하고, 1차 실습은 1로 둔다.
+- 빌드 노드가 가득 차면 후속 빌드는 대기한다. 동시 빌드 한도는 Kubernetes Plugin의 container cap으로 정하고, 1차 구축은 1로 둔다.
 - 대안 빌드 도구는 §8에 둔다.
 
 ### 3.8 이미지 공급망: digest, 서명, 검증
@@ -418,16 +419,42 @@ spec:
                       -----END PUBLIC KEY-----
 ```
 
-### 3.9 테스트베드와 사양
+### 3.9 환경 프로필과 사양
+
+Telos는 같은 배포 정의(GitOps 저장소)를 여러 환경에 배포한다. 환경마다 달라지는 값은 **환경 프로필**로 분리하고, 프로필 정의는 `telos-platform/profiles/<프로필>/` 에 둔다. [제안]
+
+| 프로필 | 용도 | 정의 위치 | 상태 |
+|---|---|---|---|
+| `local` | 24 GB Mac + k3d. 1~4단계 검증, 5단계 일부 (§3.10) | `profiles/local/`, [로컬 환경 프로필](profiles/local-k3d.md) | 사용 중 |
+| `reference-vm` | 아래 7 VM 참조 구성. 노드 장애·백업 복구 등 로컬에서 못 하는 6단계 검증 | 미작성 | [제안] |
+| `target` | 실제 배포 대상 환경 (사내 VM 또는 클라우드) | 미작성 | [미결정] |
+
+| 프로필마다 달라지는 값 | local | 정할 곳 |
+|---|---|---|
+| 클러스터 배포판·노드 구성 | k3d (k3s), mgmt 3노드, alpha 1노드 | 프로필 |
+| 외부 노출 (LoadBalancer, Ingress/Gateway) | 미정 | §8.2 [미결정] |
+| StorageClass | k3s `local-path` | 프로필 |
+| 레지스트리 배치 | 클러스터 밖 Harbor (ADR 0003) | §3.12.3 |
+| DNS·TLS 발급자 | `*.telos.internal`, 프로필 자체 CA | 프로필 |
+| 자격 증명 보관 | `$HOME/.telos/local/` (5단계 전), 이후 OpenBao | §3.13.7 |
+| 클러스터 인벤토리 (`CLUSTER_ID`) | `profiles/local/inventory.yaml` | 프로필 (§3.3.1) |
+
+- 차트의 공통 값은 GitOps 저장소의 values 기본값에, 환경별 값은 `clusters/<CLUSTER_ID>/` 의 values에 둔다. 차트와 정책은 프로필 사이에서 바꾸지 않는다. [제안]
+- 클러스터를 만들고 등록하는 부트스트랩은 프로필별 스크립트가 맡고, 등록 이후는 프로필과 무관하게 GitOps로 같다.
+
+#### 3.9.1 배포판 선택 기준
+
 
 | 환경 | 선택할 때 | 따로 검증할 것 |
 |---|---|---|
-| 개인 PC의 kind | 32 GB급 Mac에서 저장소 연결, Agent 수명, 노드 배치, 원격 동기화를 빠르게 반복 | 노드가 호스트 자원을 공유한다. Apple Silicon에서는 Agent·배포 이미지 아키텍처와 index digest를 확인 |
+| 로컬 PC의 kind | 32 GB급 Mac에서 저장소 연결, Agent 수명, 노드 배치, 원격 동기화를 빠르게 반복 | 노드가 호스트 자원을 공유한다. Apple Silicon에서는 Agent·배포 이미지 아키텍처와 index digest를 확인 |
 | Linux VM + k3s | 설치 부담을 줄이고 CI/CD 경로부터 검증 | 기본 Ingress·스토리지 구성, 노드 이동 시 볼륨 복구 |
 | Linux VM + kubeadm | CNI, 노드 가입, 인증서, 업그레이드, 장애 대응까지 직접 검증 | 제어 평면 백업과 복구를 운영자가 관리 |
 | AWS EKS | IAM, Pod Identity, ECR, ALB, 빌드 노드 자동 확장이 목표일 때 | 계정·네트워크·비용을 따로 산정 |
 
-**VM 기반 기능 검증 시작값** [제안]. 두 제어 평면 모두 단일 노드이고 Alpha 워커도 1대라, 이 구성의 복구 실험은 서비스 중단을 동반할 수 있다.
+#### 3.9.2 참조 VM 구성 (`reference-vm`)
+
+시작값 [제안]. 두 제어 평면 모두 단일 노드이고 Alpha 워커도 1대라, 이 구성의 복구 실험은 서비스 중단을 동반할 수 있다.
 
 | VM | 수량 | vCPU | RAM | 디스크 |
 |---|---:|---:|---:|---:|
@@ -441,19 +468,19 @@ spec:
 - 단일 물리 호스트 권장 시작점은 **RAM 48~64 GB, SSD 500 GB 이상**과 별도 백업 공간이다.
 - 플랫폼 워커 RAM 합계 12 GB는 Jenkins, Argo CD, Keycloak, PostgreSQL, OpenBao, 관측 스택이 모두 올라가면 빠듯하다. 단계별로 올리고, **3단계와 6단계 완료 시점에 노드별 메모리 사용량을 다시 재서** 워커를 6 GB로 올릴지 정한다. Harbor는 3단계부터 쓰므로 플랫폼 워커 메모리 산정에 포함한다.
 
-### 3.10 로컬 실습 프로필 (24 GB Mac)
+### 3.10 로컬 환경 프로필 (24 GB Mac)
 
-7 VM 구성이 들어가지 않는 개인 Mac에서는 k3d로 토폴로지를 줄여 1~4단계를 검증한다. 노드 대응, 메모리 예산, 검증 가능 범위는 [로컬 실습 프로필](lab/local-k3d.md), 선택 근거는 [ADR 0001](adr/0001-local-lab-on-k3d.md)에 둔다. [제안]
+7 VM 구성이 들어가지 않는 24 GB Mac에서는 k3d로 토폴로지를 줄여 1~4단계를 검증한다. 노드 대응, 메모리 예산, 검증 가능 범위는 [로컬 환경 프로필](profiles/local-k3d.md), 선택 근거는 [ADR 0001](adr/0001-local-lab-on-k3d.md)에 둔다. [제안]
 
 | 설계 구성 | 로컬 축소안 |
 |---|---|
 | Management 제어 평면 + 플랫폼 워커 3대 | `k3d-mgmt-server-0` + `k3d-mgmt-agent-0` (`workload=platform`) |
 | CI 빌드 워커 | `k3d-mgmt-agent-1` (`workload=ci-build`, 테인트) |
 | Alpha 제어 평면 + 워커 | `k3d-alpha-server-0` 한 대 |
-| 클러스터 인벤토리 (§3.3.1) | `lab/inventory.yaml`, 클러스터 안 `kube-system/telos-cluster-identity` |
+| 클러스터 인벤토리 (§3.3.1) | `profiles/local/inventory.yaml`, 클러스터 안 `kube-system/telos-cluster-identity` |
 | 주소 대역 분리 (§6.1) | mgmt Pod `10.42/16`·Service `10.43/16`, alpha Pod `10.52/16`·Service `10.53/16` |
 
-1단계 완료 기준(§7.1)은 `make verify-stage1` 로 확인한다. 시험 목록은 로컬 실습 프로필에 둔다.
+1단계 완료 기준(§7.1)은 `make verify-stage1` 로 확인한다. 시험 목록은 로컬 환경 프로필 문서에 둔다.
 
 ### 3.11 Telos 포털
 
@@ -552,9 +579,9 @@ flowchart LR
 | 환경 | 배치 | 이유 |
 |---|---|---|
 | amd64 VM, 클라우드 | Management 플랫폼 노드에 Helm으로 설치. DB와 이미지 저장소는 백업 대상 | 설계 기본안 |
-| arm64 로컬 실습 (Apple Silicon) | **클러스터 밖 별도 서버.** 공식 설치기(docker compose)로 Docker Desktop에 띄우고 `telos-lab` 네트워크에 연결. amd64 이미지를 에뮬레이션으로 실행 | 공식 이미지가 amd64 전용이라 arm64 k3s 노드에서 pull되지 않음 ([ADR 0003](adr/0003-harbor-placement-on-arm64-lab.md)) |
+| arm64 로컬 프로필 (Apple Silicon) | **클러스터 밖 별도 서버.** 공식 설치기(docker compose)로 Docker Desktop에 띄우고 `telos-local` 네트워크에 연결. amd64 이미지를 에뮬레이션으로 실행 | 공식 이미지가 amd64 전용이라 arm64 k3s 노드에서 pull되지 않음 ([ADR 0003](adr/0003-harbor-placement-on-arm64-lab.md)) |
 
-- 호스트 이름은 `harbor.telos.internal`, TLS는 실습용 사설 CA로 발급하고 대상 클러스터 노드가 그 CA를 신뢰하게 한다. HTTP 레지스트리는 쓰지 않는다. [제안]
+- 호스트 이름은 `harbor.telos.internal`, TLS는 프로필별 사설 CA(로컬 프로필은 자체 CA)로 발급하고 대상 클러스터 노드가 그 CA를 신뢰하게 한다. HTTP 레지스트리는 쓰지 않는다. [제안]
 - Harbor 웹 UI는 운영자 전용이다(§3.11.1).
 
 ### 3.13 ID와 권한 (IAM)
@@ -657,7 +684,7 @@ sequenceDiagram
 
 ```yaml
 # telos-gitops/iam/policies/team-developer.yaml (예시)
-apiVersion: iam.telos.lab/v1
+apiVersion: iam.telos.io/v1
 kind: Policy
 metadata:
   name: team-developer
@@ -670,7 +697,7 @@ statements:
     actions: ["deploy:Rollback"]
     resources: ["trn:telos:prod:*:*"]
 ---
-apiVersion: iam.telos.lab/v1
+apiVersion: iam.telos.io/v1
 kind: PolicyBinding
 metadata:
   name: team-order-developers
@@ -717,9 +744,9 @@ policies: ["team-developer"]
 | 포털 API | 대상 클러스터별 읽기 SA | 팀 네임스페이스 `pods`, `pods/log`, `events`, `deployments`, `replicasets` 의 `get`·`list`·`watch` | GitOps |
 | 운영자 | API 서버 OIDC (Keycloak issuer, `groups` claim, 접두사 `oidc:`) | `oidc:telos-operators` → 운영 ClusterRole (조회 전체, 쓰기는 플랫폼 네임스페이스). cluster-admin은 break-glass로만 | GitOps |
 | 개발자 | 1차는 직접 접근 없음 | 포털의 `runtime:*` 로 대신 조회 | |
-| 개발자 직접 조회 (선택, 6단계 이후) | API 서버 OIDC | 팀 네임스페이스 `view` RoleBinding (`oidc:<team>` 그룹) | Kyverno `generate` 규칙이 `telos.lab/team` 라벨을 보고 생성. 생성 규칙은 `runtime:Read` 를 가진 역할에만 맞춰 둔다 (라이브 미검증) |
+| 개발자 직접 조회 (선택, 6단계 이후) | API 서버 OIDC | 팀 네임스페이스 `view` RoleBinding (`oidc:<team>` 그룹) | Kyverno `generate` 규칙이 `telos.io/team` 라벨을 보고 생성. 생성 규칙은 `runtime:Read` 를 가진 역할에만 맞춰 둔다 (라이브 미검증) |
 
-- 네임스페이스는 `app-<team>-<app>` 이고 `telos.lab/team` 라벨을 단다. 포털 API는 이 라벨로 팀 범위를 확인한다. [제안]
+- 네임스페이스는 `app-<team>-<app>` 이고 `telos.io/team` 라벨을 단다. 포털 API는 이 라벨로 팀 범위를 확인한다. [제안]
 - Telos 액션과 Kubernetes 동사 대응: `runtime:Read` → `get`·`list`·`watch`, `runtime:ReadLogs` → `pods/log` `get`. 쓰기 동사는 어떤 사용자 정책에도 대응시키지 않는다. 배포는 Git으로만 한다(§2.3).
 - k3s API 서버 OIDC는 `--kube-apiserver-arg=authentication-config=<파일>` 로 구조화 인증 설정을 넣는다. Keycloak issuer를 API 서버가 신뢰하는 CA로 열어야 한다. (라이브 미검증)
 
@@ -856,7 +883,7 @@ spec:
 
 | 경로 | 규칙 |
 |---|---|
-| 외부 → Webhook | TLS 수신점에서 GitHub 서명 검증. 개인 PC가 NAT 안이면 인증된 중계 경로를 쓰거나 첫 실습은 수동 실행 |
+| 외부 → Webhook | TLS 수신점에서 GitHub 서명 검증. Jenkins가 NAT 안(로컬 프로필 등)이면 인증된 중계 경로를 쓰거나 1차 구축은 수동 실행 |
 | 사용자 → 플랫폼 | 사용자에게는 **포털만** 연다. Jenkins, Argo CD, Harbor, Grafana 웹 UI는 운영자 사설 경로에만 둔다 |
 | 포털 → 도구 API | 포털 API에서 Jenkins, Argo CD, Harbor, GitHub, 대상 클러스터 API(읽기)로 가는 경로만 허용 |
 | Management 내부 | Controller → Management API, Agent → Controller만 허용. ci 네임스페이스는 기본 차단 후 DNS, GitHub, 의존성 저장소, 레지스트리, OpenBao(게시 단계 키 접근)만 연다. CNI가 NetworkPolicy를 실제로 집행하는지 먼저 확인 |
@@ -946,7 +973,7 @@ Prometheus 3.x, Loki 3.x, Tempo 모두 OTLP를 직접 받으므로 위 스택은
 
 요청 → 빌드 → 배포 추적의 출처: 포털 API(OTel SDK, 5단계), Jenkins(OpenTelemetry 플러그인), Argo CD(OTLP 트레이스 내보내기). (라이브 미검증)
 
-로컬 실습(24 GB Mac)에서는 관측 스택을 Harbor·빌드와 동시에 올리지 않는다. 6단계 시점 실측으로 Docker 메모리 증설 여부를 정한다.
+로컬 프로필(24 GB Mac)에서는 관측 스택을 Harbor·빌드와 동시에 올리지 않는다. 6단계 시점 실측으로 Docker 메모리 증설 여부를 정한다.
 
 ### 6.6 관리 평면 장애 원칙
 
@@ -955,7 +982,7 @@ Prometheus 3.x, Loki 3.x, Tempo 모두 OTLP를 직접 받으므로 위 스택은
 - 대상 클러스터 하나가 단절되면 그 클러스터 대상 작업만 멈춘다.
 - 가용성 목표(RTO·RPO)는 수치를 정하기 전까지 "HA 완료"로 표시하지 않는다. 수치 없이 목표를 적지 않는다.
 
-### 6.7 실습 기록 규약
+### 6.7 구축·검증 기록 규약
 
 실패가 나면 아래 네 칸을 채워 남긴다. 판별자는 같은 증상이 다시 났을 때 원인을 구분하는 근거가 되고, 쌓이면 §5 표와 회귀 점검 항목으로 옮긴다.
 
@@ -1067,7 +1094,8 @@ kubectl --context alpha -n app-<app> get pods \
 
 | 결정할 것 | 선택 기준 |
 |---|---|
-| 실습 호스트·배포판 | 32 GB 개인 PC 빠른 검증은 kind, 7 VM에서 플랫폼 구축 집중은 k3s, 노드·CNI 운영까지 검증은 kubeadm |
+| 대상 환경(`target` 프로필) 호스트·배포판 | 빠른 로컬 검증은 k3d·kind, VM 참조 구성은 k3s, 노드·CNI 운영까지 직접 맡으면 kubeadm, 클라우드는 관리형(EKS 등). 실제 배포 대상이 정해지면 그 환경의 운영 주체·네트워크·스토리지에 맞춘다 |
+| 외부 노출 (LoadBalancer, Ingress/Gateway) | 설계에 빠져 있던 항목. 프로필별 LB 공급자와 Ingress/Gateway 구현체, 서비스 메시(Istio) 이전 경로를 함께 정한다. 검토는 [플랫폼 설치 순서와 외부 노출 검토](reviews/platform-install-order-and-exposure.md) |
 | Harbor 저장소와 볼륨 | 저장 이미지 수, 백업 공간, 노드 이동 필요성으로 StorageClass와 이미지 저장소(볼륨 또는 S3 호환 저장소)를 정한다 |
 | 포털 구현 기술 | 5단계 전에 정한다. 기준은 Jenkins·Argo CD·Harbor·GitHub API 클라이언트 지원, OIDC 연동, 혼자 유지보수할 수 있는지 |
 | Harbor 취약점 차단 기준 | 차단 심각도와 예외 절차. 너무 엄격하면 기반 이미지 때문에 배포가 계속 막힌다 |

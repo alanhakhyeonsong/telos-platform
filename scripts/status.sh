@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 실습 환경 상태: 노드 역할·테인트, 컨테이너 자원 사용량. 읽기 전용.
+# 로컬 프로필 상태: 노드 역할·테인트, 컨테이너 자원 사용량. 읽기 전용.
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
