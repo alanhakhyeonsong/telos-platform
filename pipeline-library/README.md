@@ -1,0 +1,172 @@
+# Telos Jenkins Shared Library (표준 앱 파이프라인)
+
+사용자 앱 파이프라인 표준(design.md §4.4, ADR 0012·0013)을 Jenkins Shared Library 로 구현한다. 사용자 Jenkinsfile 은 한 줄이다.
+
+```groovy
+@Library('telos') _
+telosPipeline(type: 'gradle', app: 'sample-app')
+```
+
+- `type`: `gradle` | `maven` | `go` | `npm` | `pnpm`
+- `app`: 테넌트 GitOps 저장소의 `apps/<app>` 이름, 레지스트리 저장소 이름 (`[a-z0-9-]`)
+- Job 은 테넌트 폴더 아래 있어야 한다. 테넌트 = `JOB_NAME` 첫 경로 (`team-sample/sample-app` → `team-sample`), Agent cloud = `build-<tenant>`.
+
+상태: gradle 은 3단계 샘플 앱 Jenkinsfile 을 옮긴 것이다. 라이브러리 형태와 게시 단계, maven·go·npm·pnpm 은 (라이브 미검증).
+
+## 1. 적재
+
+Jenkins 전역 라이브러리로 등록한다. `telos-platform` 저장소의 `pipeline-library/` 하위 경로를 쓴다.
+
+| 항목 | 값 |
+|---|---|
+| 이름 | `telos` |
+| 소스 | modernSCM git, 이 저장소 |
+| libraryPath | `pipeline-library/` |
+| 기본 버전 | `main` (운영은 태그 고정 [제안]) |
+
+```text
+pipeline-library/
+├── vars/telosPipeline.groovy          # 진입점, 선언형 파이프라인
+└── resources/io/telos/
+    ├── pod/base.yaml                  # 공통 Pod (jnlp 추가 마운트, buildkit, volumes)
+    ├── pod/{gradle,maven,go,node}.yaml # 툴체인 build 컨테이너 (base.yaml 자리표시에 끼운다)
+    ├── publish.sh                     # 게시 단계 (GitOps 커밋)
+    └── oci-tag.sh                     # 같은 digest 에 배포 태그 추가 (OCI Distribution API)
+```
+
+## 2. 빌드 네임스페이스 계약 (`telos-build-<tenant>`)
+
+라이브러리는 도구 주소나 자격 증명을 직접 쓰지 않고, 빌드 네임스페이스에 주입된 아래 값만 쓴다(design.md §3.16.2).
+
+### ConfigMap `telos-build-sources`
+
+| key | 필수 | 쓰는 곳 | 용도 |
+|---|---|---|---|
+| `REGISTRY_HOST` | 예 | 모든 컨테이너 env | 레지스트리 호스트 |
+| `REGISTRY_PROJECT` | 예 | 모든 컨테이너 env | 테넌트 레지스트리 프로젝트 |
+| `ca.crt` | 예 | buildkit `/etc/telos/ca.crt`, jnlp `/home/jenkins/.telos/ca.crt` | 사설 CA |
+| `buildkitd.toml` | 예 | buildkit `/etc/buildkit/buildkitd.toml` | 레지스트리 CA 설정 |
+| `GITOPS_REPO` | 게시 시 | jnlp env | 테넌트 GitOps 저장소 ssh URL (`git@github.com:<org>/telos-gitops-<tenant>.git`) |
+| `DEPLOY_ENV` | 게시 시 | jnlp env | 자동 게시 대상 `CLUSTER_ID` (로컬 프로필 `alpha`) |
+| `GITOPS_BRANCH` | 아니오 | jnlp env | 기본 `main` |
+| `ssh_known_hosts` | 게시 시 | jnlp `/home/jenkins/.telos/gitops/known_hosts` (0444) | GitOps 호스트 키 |
+
+### Secret
+
+| 이름 | type | key | 마운트 | 필수 |
+|---|---|---|---|---|
+| `telos-registry-push` | `kubernetes.io/dockerconfigjson` | `.dockerconfigjson` | buildkit `/home/user/.docker/config.json`, jnlp `/home/jenkins/.telos/registry/config.json` | 예 (Pod 시작 조건) |
+| `telos-gitops-push` | `kubernetes.io/ssh-auth` 권장 | `ssh-privatekey` | jnlp `/home/jenkins/.telos/gitops/id` (0400, fsGroup 1000) | 아니오 (`optional`, 없으면 게시 단계만 실패) |
+
+- `telos-gitops-push` 는 테넌트 GitOps 저장소에만 쓰기 권한이 있는 키다(deploy key 또는 GitHub App 전 단계). 빌드 컨테이너(사용자 코드가 도는 곳)에는 마운트하지 않는다.
+- `telos-registry-push` 의 robot 은 같은 digest 에 태그를 붙이려면 `push`(매니페스트 쓰기) 권한이 있어야 한다(ADR 0013).
+- Pod 에 `securityContext.fsGroup: 1000` 을 둔다. 0400 으로 마운트한 키를 jnlp(UID 1000)가 읽기 위해서다.
+
+## 3. 단계
+
+```mermaid
+flowchart LR
+    C["Checkout (jnlp)"] --> T["Test (build)"]
+    T --> P["Package (build)"]
+    P --> I["Image (buildkit, amd64+arm64)"]
+    I --> R["Record (image.json)"]
+    R --> W{"브랜치 main?"}
+    W -->|"예"| PUB["Publish (jnlp, publish.sh)"]
+    W -->|"아니오"| E["끝"]
+```
+
+| 단계 | 컨테이너 | 하는 일 |
+|---|---|---|
+| Checkout | jnlp | `checkout scm`, `SOURCE_SHA`, `BUILD_TIME`(UTC), `BRANCH_SLUG`, 빌드 태그 `IMAGE_TAG=<branch>-<UTC YYYYMMDDHHmmss>-<sha7>` |
+| Test | build | 아래 표. JUnit 결과 수집 |
+| Package | build | 아래 표 |
+| Image | buildkit | `${REGISTRY_HOST}/${REGISTRY_PROJECT}/<app>:<IMAGE_TAG>` 멀티 플랫폼 push, `image-metadata.json` |
+| Record | build | `image.json` {image, tag, digest, sourceSha, buildId, buildTime} 보관, 설명 `<빌드 태그> -> <digest 앞 19자>` |
+| Publish | jnlp | `BRANCH_SLUG == main` 일 때만. `publish.sh` 실행, 커밋했으면 `deploy.json` 보관, 설명에 ` \| <배포 태그>` 추가 |
+
+브랜치 정규화는 ADR 0013 규칙이다(소문자, `[a-z0-9.-]` 밖은 `-`, 연속 `-` 하나로, 앞뒤 `-`·`.` 제거, 30자). 포털도 같은 규칙을 구현해야 한다.
+
+### 툴체인
+
+| type | 이미지 (digest 고정) | Test | Package | JUnit |
+|---|---|---|---|---|
+| gradle | `eclipse-temurin:25-jdk` | `./gradlew --no-daemon test -Ptelos.failTest=<FORCE_TEST_FAILURE>` | `./gradlew --no-daemon bootJar -x test` | `build/test-results/test/*.xml`, 비면 실패 |
+| maven | `eclipse-temurin:25-jdk` | `./mvnw -B test` (`./mvnw` 필수) | `./mvnw -B -DskipTests package` | `target/surefire-reports/*.xml`, 비면 실패 |
+| go | `golang:1.27` | `go test ./...` | `go build ./...` | `test-results/**/*.xml`, 비어도 통과 |
+| npm | `node:26` | `npm ci && npm test` | `npm run build --if-present` | `test-results/**/*.xml`, 비어도 통과 |
+| pnpm | `node:26` | corepack 활성화 후 `pnpm install --frozen-lockfile && pnpm test` | `pnpm run --if-present build` | `test-results/**/*.xml`, 비어도 통과 |
+
+- go·npm·pnpm 은 JUnit 리포터를 표준으로 강제하지 않는다(별도 이미지·의존성이 필요). 앱이 `test-results/` 아래 JUnit XML 을 남기면 수집한다. 테스트 성패는 명령 종료 코드로 판정한다.
+- Node 25 부터 corepack 이 Node 배포본에서 빠졌다. pnpm 은 corepack 이 없으면 `npm install -g corepack` 으로 사용자 영역에 설치한 뒤 `packageManager` 버전을 쓴다(패키지 저장소 접근 필요).
+- 매개변수 `FORCE_TEST_FAILURE` 는 gradle 만 받는다(샘플 앱의 `telos.failTest` 속성). 다른 type 은 무시한다.
+- 옵션: timestamps, ansiColor, 빌드 30개 보관, 30분 제한.
+- 의존성 미러(`init.gradle`, `settings.xml`, `.npmrc`, `GOPROXY`)와 빌드 캐시는 아직 넣지 않았다(design.md §3.7.1, §6.3, ADR 0015).
+
+## 4. 게시 규칙 (`publish.sh`)
+
+```mermaid
+sequenceDiagram
+    participant J as "Jenkins jnlp"
+    participant G as "테넌트 GitOps 저장소"
+    participant S as "소스 작업 사본"
+    participant R as "레지스트리"
+    J->>G: "clone (depth 50, StrictHostKeyChecking)"
+    J->>G: "apps/app/app.yaml 의 autoDeploy 확인"
+    J->>G: "envs/env/values-image.yaml 의 trace.sourceSha 읽기"
+    J->>S: "merge-base --is-ancestor 현재 SHA 이번 SHA"
+    J->>R: "oci-tag.sh: 같은 digest 에 배포 태그"
+    J->>G: "values-image.yaml 커밋, push"
+    Note over J,G: "push 거부 시 fetch 후 검사부터 다시 (최대 3회)"
+```
+
+1. `apps/<app>/app.yaml` 이 없거나 `autoDeploy: true` 가 아니면 생략(성공). `false` 면 포털 "배포" 가 같은 커밋을 만든다(design.md §4.4).
+2. 순서 역전 검사(design.md §4.2-4). 현재 `trace.sourceSha` 가
+   - 없으면 첫 게시,
+   - 이번 SHA 와 같으면 할 일 없음(성공),
+   - 이번 SHA 의 조상이 아니면 "순서 역전" 으로 생략(성공),
+   - 소스 이력에 없으면 실패(얕은 체크아웃 또는 이력 재작성, 운영자 확인). 소스 체크아웃은 전체 이력이어야 한다.
+3. 배포 태그 `<DEPLOY_ENV>-<branch>-<UTC YYYYMMDDHHmmss>` 를 같은 digest 에 추가한다(재빌드·재push 없음). 시각은 게시 요청 때 한 번 정한다.
+4. `apps/<app>/envs/<DEPLOY_ENV>/values-image.yaml` 을 통째로 다시 쓴다. 변경이 이 파일 하나가 아니면 실패한다.
+5. 커밋 작성자 `telos-ci-bot <ci-bot@telos.invalid>`, 메시지 `deploy(<app>): <env> <배포 태그> (<sha7>)`.
+6. push 가 거부되면 원격을 다시 받아 `reset --hard` 한 뒤 1번부터 반복한다(같은 파일을 두고 경합하므로 rebase 대신 다시 쓴다). 3회 실패하면 단계 실패.
+7. 커밋했으면 작업 공간에 `deploy.json` {env, deployTag, digest, gitopsCommit} 을 쓴다.
+
+```yaml
+# 게시·승격 단계만 쓴다 (design.md §4.4.1, ADR 0013). 사람이 고치지 않는다.
+image:
+  repository: <IMAGE>
+  tag: <배포 태그>
+  digest: <DIGEST>
+trace:
+  sourceSha: <SOURCE_SHA>
+  buildTag: <빌드 태그>
+  buildId: "<BUILD_TAG>"
+```
+
+- 파이프라인은 Argo CD sync 를 호출하지 않는다(ADR 0012). 반영은 Argo CD 가 저장소 변경을 감지해 한다.
+- 태그를 붙인 뒤 순서 검사에서 생략되면(경합) 레지스트리에 배포 태그만 남는다. 실행 이미지는 GitOps 의 digest 를 따르므로 영향은 없다.
+
+### `oci-tag.sh`
+
+`oci-tag.sh <host>/<repo> <sha256:digest> <tag>`. 레지스트리 제품 전용 API 없이 OCI Distribution API 만 쓴다.
+
+1. `REGISTRY_AUTH_FILE`(docker config.json)의 `auths[host].auth` 를 jq 없이 읽는다(jnlp 이미지에 jq·python3 가 없다).
+2. `GET /v2/` 의 `WWW-Authenticate` 가 Bearer 면 realm 에서 `repository:<repo>:pull,push` 토큰을 받고, Basic 이면 그대로 쓴다.
+3. digest 로 매니페스트를 받아 바이트와 Content-Type 을 그대로 `PUT manifests/<tag>` 한다. 태그가 이미 같은 digest 면 바로 성공(멱등). 응답 `Docker-Content-Digest` 가 다르면 실패.
+4. 자격 증명과 토큰은 umask 077 curl 설정 파일(`-K`)로만 넘긴다. 사설 CA 는 `REGISTRY_CA_FILE`(`--cacert`).
+
+## 5. 로컬 시험
+
+```bash
+cd pipeline-library/resources/io/telos
+bash -n publish.sh oci-tag.sh
+mise x shellcheck@0.10.0 -- shellcheck publish.sh oci-tag.sh
+```
+
+`publish.sh` 는 `GITOPS_REPO` 가 `file://` 또는 `/` 로 시작하면 SSH 설정 없이 동작하고, `TELOS_OCI_TAG_CMD` 로 태그 명령을 바꿀 수 있다. 임시 bare 저장소와 두 커밋짜리 소스 저장소로 첫 게시, 같은 SHA 재실행, 오래된 SHA, `autoDeploy: false`, push 경합을 시험한다.
+
+## 6. 운영 메모
+
+- 게시 단계 실패는 이미지에 영향이 없다. 레지스트리에 이미지가 남아 있으므로 원인(키, known_hosts, 권한)을 고치고 같은 커밋으로 다시 빌드하거나 포털 "배포" 로 반영한다(design.md §5).
+- 롤백은 GitOps 저장소의 게시 커밋을 revert 한다. 새 태그를 만들지 않는다(ADR 0013).
+- 이미지 digest 는 분기마다 갱신한다(design.md §3.7.1). 갱신은 `docker buildx imagetools inspect <image:tag>` 의 index digest 로 한다.

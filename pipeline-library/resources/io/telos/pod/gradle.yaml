@@ -1,0 +1,12 @@
+    # gradle: Temurin 25 JDK + 저장소의 Gradle wrapper (design.md §3.7.1 telos-gradle-jdk25)
+    - name: build
+      image: eclipse-temurin:25-jdk@sha256:b8705e936964c228dfce359e63dbf08f6c69cb380ed1d576b1f6b1064f15567d
+      command: ["sleep"]
+      args: ["infinity"]
+      env:
+        - { name: GRADLE_USER_HOME, value: /home/jenkins/agent/.gradle }
+      envFrom:
+        - configMapRef: { name: telos-build-sources }   # 비밀값이 아닌 설정만
+      resources:
+        requests: { cpu: "1", memory: 1536Mi }
+        limits: { memory: 2560Mi }

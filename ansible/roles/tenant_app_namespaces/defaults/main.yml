@@ -1,0 +1,7 @@
+---
+# 앱 네임스페이스 기본 한도 (design.md §3.15.2). 프로비저너(5단계)가 테넌트 등급별로 넘겨받는다
+tenant_app_namespaces_quota:
+  pods: "10"
+  requests.cpu: "2"
+  requests.memory: 2Gi
+  limits.memory: 4Gi

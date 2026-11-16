@@ -1,0 +1,64 @@
+# Telos 표준 Agent Pod 공통부 (design.md §3.7, §3.7.1). telosPipeline 이 아래 자리표시 줄을 툴체인 build 컨테이너로 바꾼다.
+# 상속하는 기본 템플릿(ci-build toleration, SA 토큰 미마운트)과 yamlMergeStrategy merge() 로 합친다.
+apiVersion: v1
+kind: Pod
+spec:
+  securityContext:
+    # jnlp(UID 1000)가 0400 으로 마운트한 GitOps 키를 읽으려면 그룹 소유가 필요하다. fsGroup 이 있으면 kubelet 이 그룹 읽기를 더한다
+    fsGroup: 1000
+  containers:
+    - name: jnlp
+      # 게시 단계(publish.sh, oci-tag.sh)만 쓴다: GITOPS_REPO, DEPLOY_ENV, GITOPS_BRANCH, REGISTRY_HOST
+      envFrom:
+        - configMapRef: { name: telos-build-sources }
+      volumeMounts:
+        - { name: gitops-push, mountPath: /home/jenkins/.telos/gitops, readOnly: true }
+        - { name: registry-push, mountPath: /home/jenkins/.telos/registry, readOnly: true }
+        - { name: build-sources, mountPath: /home/jenkins/.telos/ca.crt, subPath: ca.crt, readOnly: true }
+    # @@BUILD_CONTAINER@@
+    - name: buildkit
+      image: moby/buildkit:v0.35.0-rootless@sha256:5987568f92dafbfb679879de59c1cd8d26597f5f6635c314e166164e2615870c
+      command: ["sleep"]
+      args: ["infinity"]
+      env:
+        - { name: BUILDKITD_FLAGS, value: "--oci-worker-no-process-sandbox --config /etc/buildkit/buildkitd.toml" }
+        - { name: DOCKER_CONFIG, value: /home/user/.docker }
+        # 레지스트리 토큰은 buildctl 클라이언트가 받는다. buildkitd.toml 의 ca 는 클라이언트에 적용되지 않으므로 SSL_CERT_DIR 로 같은 CA 를 준다
+        - { name: SSL_CERT_DIR, value: /etc/telos }
+      envFrom:
+        - configMapRef: { name: telos-build-sources }
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: { type: Unconfined }
+        appArmorProfile: { type: Unconfined }
+      resources:
+        requests: { cpu: 500m, memory: 512Mi }
+        limits: { memory: 1536Mi }
+      volumeMounts:
+        - { name: build-sources, mountPath: /etc/buildkit/buildkitd.toml, subPath: buildkitd.toml }
+        - { name: build-sources, mountPath: /etc/telos/ca.crt, subPath: ca.crt }
+        - { name: registry-push, mountPath: /home/user/.docker }
+        - { name: buildkit-state, mountPath: /home/user/.local/share/buildkit }
+  volumes:
+    - name: build-sources
+      configMap: { name: telos-build-sources }
+    - name: registry-push
+      secret:
+        secretName: telos-registry-push
+        items: [{ key: .dockerconfigjson, path: config.json }]
+    # GitOps 쓰기 키와 known_hosts. 둘 다 optional 이라 없어도 Pod 는 뜨고, 게시 단계에서만 실패한다
+    - name: gitops-push
+      projected:
+        defaultMode: 256          # 0400
+        sources:
+          - secret:
+              name: telos-gitops-push
+              optional: true
+              items: [{ key: ssh-privatekey, path: id, mode: 256 }]          # 0400
+          - configMap:
+              name: telos-build-sources
+              optional: true
+              items: [{ key: ssh_known_hosts, path: known_hosts, mode: 292 }] # 0444
+    - name: buildkit-state
+      emptyDir: {}

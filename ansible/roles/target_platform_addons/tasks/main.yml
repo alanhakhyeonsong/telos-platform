@@ -1,0 +1,9 @@
+# 대상 클러스터 애드온 (design.md §3.3.2 1안, ADR 0006·0007). Argo CD 는 대상 클러스터에 앱 권한만 가지므로
+# 클러스터 범위 리소스가 필요한 애드온은 부트스트랩이 helm 으로 설치한다. values 는 telos-gitops clusters/<id>/platform/.
+# Argo CD 가 관리하지 않아 드리프트를 볼 수 없다 (§6.4 범위 밖 목록). 버전을 바꾸면 이 역할을 다시 돌린다.
+- name: 대상 클러스터별 처리
+  ansible.builtin.include_tasks: cluster.yml
+  loop: "{{ telos_target_clusters }}"
+  loop_control:
+    loop_var: target
+    label: "{{ target.id }}"

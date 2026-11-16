@@ -1,0 +1,12 @@
+    # maven: Temurin 25 JDK + 저장소의 Maven wrapper(./mvnw) (design.md §3.7.1 telos-maven-jdk25)
+    - name: build
+      image: eclipse-temurin:25-jdk@sha256:b8705e936964c228dfce359e63dbf08f6c69cb380ed1d576b1f6b1064f15567d
+      command: ["sleep"]
+      args: ["infinity"]
+      env:
+        - { name: MAVEN_USER_HOME, value: /home/jenkins/agent/.m2 }   # wrapper 가 받은 Maven 배포본 위치
+      envFrom:
+        - configMapRef: { name: telos-build-sources }
+      resources:
+        requests: { cpu: "1", memory: 1536Mi }
+        limits: { memory: 2560Mi }

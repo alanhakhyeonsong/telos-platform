@@ -1,0 +1,4 @@
+---
+# Argo CD 토큰 수명과 재발급 시점 (design.md §3.3.3). 남은 기간이 갱신 기준보다 짧으면 새로 받는다
+target_cluster_registration_token_duration: 720h
+target_cluster_registration_renew_after_days: 20

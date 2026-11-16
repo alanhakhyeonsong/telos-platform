@@ -1,0 +1,77 @@
+# 표준 앱 차트 OCI 저장소 (기반 설정, ADR 0007·0014). 역할 container-registry 의 Harbor 구현.
+#   - Harbor 프로젝트 telos-charts (private), 모든 태그 불변 (게시한 차트 버전은 바뀌지 않는다)
+#   - robot publish (make chart-publish), argocd (Argo CD 가 차트를 읽는다)
+#   - Argo CD: OCI Helm 저장소 자격 증명 Secret, 레지스트리 CA (argocd-tls-certs-cm)
+- name: Harbor API 연결
+  ansible.builtin.include_role:
+    name: port_forward
+  vars:
+    port_forward_name: harbor-charts
+    port_forward_namespace: telos-harbor
+    port_forward_target: svc/harbor-core
+    port_forward_remote_port: 80
+
+- name: 차트 저장소 설정
+  block:
+    - name: Harbor 관리자 계정
+      ansible.builtin.set_fact:
+        chart_repository_harbor_api: "{{ port_forward_url }}/api/v2.0"
+        chart_repository_harbor_password: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/harbor-admin') }}"
+      no_log: true
+
+    - name: Harbor 프로젝트 telos-charts
+      ansible.builtin.include_role:
+        name: harbor_project
+      vars:
+        harbor_project_api: "{{ chart_repository_harbor_api }}"
+        harbor_project_password: "{{ chart_repository_harbor_password }}"
+        harbor_project_name: "{{ telos_chart_project }}"
+        harbor_project_immutable_pattern: "**"
+        harbor_project_robots:
+          - name: publish
+            access: [{ resource: repository, action: push }, { resource: repository, action: pull }]
+          - name: argocd
+            access: [{ resource: repository, action: pull }]
+  always:
+    - name: Port-forward 정리
+      ansible.builtin.command: kill {{ port_forward_pid }}
+      changed_when: false
+      failed_when: false
+
+- name: Argo CD 차트 저장소 자격 증명
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: repo-telos-charts
+        namespace: telos-argocd
+        labels:
+          argocd.argoproj.io/secret-type: repository
+          telos.io/managed-by: ansible
+      type: Opaque
+      stringData:
+        name: telos-charts
+        type: helm
+        enableOCI: "true"
+        url: "{{ telos_registry_host }}/{{ telos_chart_project }}"
+        username: "{{ robot.username }}"
+        password: "{{ robot.secret }}"
+  vars:
+    robot: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/harbor-robot-' ~ telos_chart_project ~ '-argocd.json') | from_json }}"
+  no_log: true
+
+# Argo CD 차트가 만든 ConfigMap 에 레지스트리 CA 키만 더한다 (공개 인증서, 프로필마다 다르므로 Git 에 두지 않는다)
+- name: Argo CD 레지스트리 CA
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    state: patched
+    kind: ConfigMap
+    name: argocd-tls-certs-cm
+    namespace: telos-argocd
+    definition:
+      data: "{{ {telos_registry_host: lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.crt')} }}"

@@ -1,0 +1,70 @@
+# Harbor 프로젝트 하나를 보장한다 (ADR 0011, 0013). 비밀값은 상태 디렉토리 secrets/ 에만 둔다
+- name: "프로젝트 조회: {{ harbor_project_name }}"
+  ansible.builtin.uri:
+    url: "{{ harbor_project_api }}/projects?name={{ harbor_project_name }}"
+    url_username: admin
+    url_password: "{{ harbor_project_password }}"
+    force_basic_auth: true
+  register: harbor_project_q
+
+- name: "프로젝트 생성 (private): {{ harbor_project_name }}"
+  ansible.builtin.uri:
+    url: "{{ harbor_project_api }}/projects"
+    method: POST
+    body_format: json
+    body: { project_name: "{{ harbor_project_name }}", metadata: { public: "false" } }
+    url_username: admin
+    url_password: "{{ harbor_project_password }}"
+    force_basic_auth: true
+    status_code: [201]
+  when: (harbor_project_q.json | default([]) | selectattr('name', 'equalto', harbor_project_name) | list | length) == 0
+  changed_when: true
+
+- name: "프로젝트 ID: {{ harbor_project_name }}"
+  ansible.builtin.uri:
+    url: "{{ harbor_project_api }}/projects/{{ harbor_project_name }}"
+    headers: { X-Is-Resource-Name: "true" }
+    url_username: admin
+    url_password: "{{ harbor_project_password }}"
+    force_basic_auth: true
+  register: harbor_project_info
+
+- name: "태그 불변 규칙 조회: {{ harbor_project_name }}"
+  ansible.builtin.uri:
+    url: "{{ harbor_project_api }}/projects/{{ harbor_project_name }}/immutabletagrules"
+    headers: { X-Is-Resource-Name: "true" }
+    url_username: admin
+    url_password: "{{ harbor_project_password }}"
+    force_basic_auth: true
+  register: harbor_project_immutable
+  when: harbor_project_immutable_pattern | length > 0
+
+- name: "태그 불변 규칙 생성: {{ harbor_project_name }}"
+  ansible.builtin.uri:
+    url: "{{ harbor_project_api }}/projects/{{ harbor_project_name }}/immutabletagrules"
+    method: POST
+    headers: { X-Is-Resource-Name: "true" }
+    body_format: json
+    body:
+      disabled: false
+      action: immutable
+      template: immutable_template
+      tag_selectors: [{ kind: doublestar, decoration: matches, pattern: "{{ harbor_project_immutable_pattern }}" }]
+      scope_selectors: { repository: [{ kind: doublestar, decoration: repoMatches, pattern: "**" }] }
+    url_username: admin
+    url_password: "{{ harbor_project_password }}"
+    force_basic_auth: true
+    status_code: [201]
+  when: >-
+    harbor_project_immutable_pattern | length > 0 and
+    (harbor_project_immutable.json | default([])
+     | map(attribute='tag_selectors') | flatten | selectattr('pattern', 'equalto', harbor_project_immutable_pattern)
+     | list | length == 0)
+  changed_when: true
+
+- name: "Robot 계정: {{ harbor_project_name }}"
+  ansible.builtin.include_tasks: robot.yml
+  loop: "{{ harbor_project_robots }}"
+  loop_control:
+    loop_var: harbor_project_robot
+    label: "{{ harbor_project_name ~ '+' ~ harbor_project_robot.name }}"

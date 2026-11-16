@@ -1,0 +1,73 @@
+# robot 하나를 보장한다. 비밀값은 만들 때 한 번만 받으므로, 파일이 없으면 새 비밀값으로 갱신한다. 파일: secrets/harbor-robot-<project>-<name>.json
+- name: "Robot 조회: {{ harbor_project_name ~ '+' ~ harbor_project_robot.name }}"
+  ansible.builtin.uri:
+    # Harbor 2.16 은 /projects/<p>/robots 를 없앴다. /robots 는 q 없이 부르면 시스템 robot 만 주므로 프로젝트 ID 로 거른다
+    url: "{{ harbor_project_api }}/robots?page_size=100&q=Level%3Dproject%2CProjectID%3D{{ harbor_project_info.json.project_id }}"
+    url_username: admin
+    url_password: "{{ harbor_project_password }}"
+    force_basic_auth: true
+  register: harbor_project_robot_list
+
+- name: "비밀값 파일 확인: {{ harbor_project_name ~ '+' ~ harbor_project_robot.name }}"
+  ansible.builtin.stat:
+    path: "{{ telos_state_dir }}/secrets/harbor-robot-{{ harbor_project_name }}-{{ harbor_project_robot.name }}.json"
+  register: harbor_project_robot_file
+
+- name: "기존 robot: {{ harbor_project_name ~ '+' ~ harbor_project_robot.name }}"
+  ansible.builtin.set_fact:
+    harbor_project_existing: >-
+      {{ harbor_project_robot_list.json | default([])
+         | selectattr('name', 'equalto', 'robot$' ~ harbor_project_name ~ '+' ~ harbor_project_robot.name) | list }}
+
+- name: "Robot 생성: {{ harbor_project_name ~ '+' ~ harbor_project_robot.name }}"
+  ansible.builtin.uri:
+    url: "{{ harbor_project_api }}/robots"
+    method: POST
+    body_format: json
+    body:
+      name: "{{ harbor_project_robot.name }}"
+      description: "telos {{ harbor_project_name }} {{ harbor_project_robot.name }} (managed by {{ harbor_project_owner_label }})"
+      duration: 90
+      level: project
+      permissions:
+        - kind: project
+          namespace: "{{ harbor_project_name }}"
+          access: "{{ harbor_project_robot.access }}"
+    url_username: admin
+    url_password: "{{ harbor_project_password }}"
+    force_basic_auth: true
+    status_code: [201]
+  register: harbor_project_created
+  when: harbor_project_existing | length == 0
+  no_log: true
+
+- name: "새 비밀값 (기존 robot 인데 파일이 없을 때): {{ harbor_project_name ~ '+' ~ harbor_project_robot.name }}"
+  ansible.builtin.set_fact:
+    harbor_project_new_secret: "{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}Aa1"
+  when: harbor_project_existing | length > 0 and not harbor_project_robot_file.stat.exists
+  no_log: true
+
+- name: "비밀값 갱신: {{ harbor_project_name ~ '+' ~ harbor_project_robot.name }}"
+  ansible.builtin.uri:
+    url: "{{ harbor_project_api }}/robots/{{ harbor_project_existing[0].id }}"
+    method: PATCH
+    body_format: json
+    body: { secret: "{{ harbor_project_new_secret }}" }
+    url_username: admin
+    url_password: "{{ harbor_project_password }}"
+    force_basic_auth: true
+    status_code: [200]
+  when: harbor_project_existing | length > 0 and not harbor_project_robot_file.stat.exists
+  no_log: true
+
+- name: "비밀값 저장 (0600): {{ harbor_project_name ~ '+' ~ harbor_project_robot.name }}"
+  ansible.builtin.copy:
+    dest: "{{ telos_state_dir }}/secrets/harbor-robot-{{ harbor_project_name }}-{{ harbor_project_robot.name }}.json"
+    mode: "0600"
+    content: >-
+      {{ {'username': 'robot$' ~ harbor_project_name ~ '+' ~ harbor_project_robot.name,
+          'secret': (harbor_project_created.json.secret
+                     if (harbor_project_created is defined and harbor_project_created.json is defined)
+                     else harbor_project_new_secret)} | to_nice_json }}
+  when: not harbor_project_robot_file.stat.exists
+  no_log: true

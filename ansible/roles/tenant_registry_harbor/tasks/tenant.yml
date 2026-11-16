@@ -1,76 +1,18 @@
-- name: "프로젝트 조회: {{ tenant.id }}"
-  ansible.builtin.uri:
-    url: "{{ tenant_registry_harbor_api }}/projects?name={{ tenant.id }}"
-    url_username: admin
-    url_password: "{{ tenant_registry_harbor_password }}"
-    force_basic_auth: true
-  register: tenant_registry_harbor_project_q
-
-- name: "프로젝트 생성 (private): {{ tenant.id }}"
-  ansible.builtin.uri:
-    url: "{{ tenant_registry_harbor_api }}/projects"
-    method: POST
-    body_format: json
-    body: { project_name: "{{ tenant.id }}", metadata: { public: "false" } }
-    url_username: admin
-    url_password: "{{ tenant_registry_harbor_password }}"
-    force_basic_auth: true
-    status_code: [201]
-  when: (tenant_registry_harbor_project_q.json | default([]) | selectattr('name', 'equalto', tenant.id) | list | length) == 0
-  changed_when: true
-
-- name: "프로젝트 ID: {{ tenant.id }}"
-  ansible.builtin.uri:
-    url: "{{ tenant_registry_harbor_api }}/projects/{{ tenant.id }}"
-    headers: { X-Is-Resource-Name: "true" }
-    url_username: admin
-    url_password: "{{ tenant_registry_harbor_password }}"
-    force_basic_auth: true
-  register: tenant_registry_harbor_project
-
-# 빌드 태그 <branch>-<시각>-<sha7>, 배포 태그 <env>-<branch>-<시각> 은 덮어쓰기·삭제 금지 (design.md §4.4.1, ADR 0013).
-# 둘 다 '-' 가 두 개 이상이라 *-*-* 로 잡는다. 빌드 캐시처럼 바뀌어야 하는 태그는 '-' 를 두 개 이상 쓰지 않는다
-- name: "태그 불변 규칙 조회: {{ tenant.id }}"
-  ansible.builtin.uri:
-    url: "{{ tenant_registry_harbor_api }}/projects/{{ tenant.id }}/immutabletagrules"
-    headers: { X-Is-Resource-Name: "true" }
-    url_username: admin
-    url_password: "{{ tenant_registry_harbor_password }}"
-    force_basic_auth: true
-  register: tenant_registry_harbor_immutable
-
-- name: "태그 불변 규칙 생성: {{ tenant.id }}"
-  ansible.builtin.uri:
-    url: "{{ tenant_registry_harbor_api }}/projects/{{ tenant.id }}/immutabletagrules"
-    method: POST
-    headers: { X-Is-Resource-Name: "true" }
-    body_format: json
-    body:
-      disabled: false
-      action: immutable
-      template: immutable_template
-      tag_selectors: [{ kind: doublestar, decoration: matches, pattern: "{{ tenant_registry_harbor_immutable_pattern }}" }]
-      scope_selectors: { repository: [{ kind: doublestar, decoration: repoMatches, pattern: "**" }] }
-    url_username: admin
-    url_password: "{{ tenant_registry_harbor_password }}"
-    force_basic_auth: true
-    status_code: [201]
-  when: >-
-    tenant_registry_harbor_immutable.json | default([])
-    | map(attribute='tag_selectors') | flatten | selectattr('pattern', 'equalto', tenant_registry_harbor_immutable_pattern)
-    | list | length == 0
-  changed_when: true
-
-- name: "Robot 계정: {{ tenant.id }}"
-  ansible.builtin.include_tasks: robot.yml
-  loop:
-    - name: ci-push
-      access: [{ resource: repository, action: push }, { resource: repository, action: pull }]
-    - name: pull
-      access: [{ resource: repository, action: pull }]
-  loop_control:
-    loop_var: robot
-    label: "{{ tenant.id ~ '+' ~ robot.name }}"
+- name: "Harbor 프로젝트·태그 불변·robot: {{ tenant.id }}"
+  ansible.builtin.include_role:
+    name: harbor_project
+  vars:
+    harbor_project_api: "{{ tenant_registry_harbor_api }}"
+    harbor_project_password: "{{ tenant_registry_harbor_password }}"
+    harbor_project_name: "{{ tenant.id }}"
+    # 빌드 태그 <branch>-<시각>-<sha7>, 배포 태그 <env>-<branch>-<시각> 은 덮어쓰기·삭제 금지 (design.md §4.4.1, ADR 0013)
+    harbor_project_immutable_pattern: "{{ tenant_registry_harbor_immutable_pattern }}"
+    harbor_project_owner_label: ansible-tenant-temporary
+    harbor_project_robots:
+      - name: ci-push
+        access: [{ resource: repository, action: push }, { resource: repository, action: pull }]
+      - name: pull
+        access: [{ resource: repository, action: pull }]
 
 - name: "빌드 네임스페이스 레지스트리 설정 telos-build-sources: {{ tenant.id }}"
   kubernetes.core.k8s:

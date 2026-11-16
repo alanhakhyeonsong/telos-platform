@@ -1,0 +1,27 @@
+# GitHub 저장소 deploy key 하나를 보장한다. 개인키는 상태 디렉토리에만 두고 공개키만 GitHub 에 올린다.
+#   github_deploy_key_path: 개인키 경로 (secrets/ 아래)
+#   github_deploy_key_repo: owner/name
+#   github_deploy_key_title: GitHub 에 보일 이름
+#   github_deploy_key_write: true 면 쓰기 허용 (CI 게시 단계 전용)
+- name: "Deploy key 생성 (없을 때): {{ github_deploy_key_title }}"
+  ansible.builtin.command:
+    argv: [ssh-keygen, -q, -t, ed25519, -N, "", -C, "{{ github_deploy_key_title }}", -f, "{{ github_deploy_key_path }}"]
+    creates: "{{ github_deploy_key_path }}"
+
+- name: "개인키 권한 0600: {{ github_deploy_key_title }}"
+  ansible.builtin.file:
+    path: "{{ github_deploy_key_path }}"
+    mode: "0600"
+
+- name: "GitHub 에 등록된 deploy key: {{ github_deploy_key_repo }}"
+  ansible.builtin.command:
+    argv: [gh, repo, deploy-key, list, -R, "{{ github_deploy_key_repo }}"]
+  register: github_deploy_key_list
+  changed_when: false
+
+- name: "GitHub 등록 (없을 때): {{ github_deploy_key_title }}"
+  ansible.builtin.command:
+    argv: "{{ ['gh', 'repo', 'deploy-key', 'add', github_deploy_key_path ~ '.pub', '-R', github_deploy_key_repo, '-t', github_deploy_key_title]
+              + (['--allow-write'] if github_deploy_key_write | default(false) | bool else []) }}"
+  when: (lookup('ansible.builtin.file', github_deploy_key_path ~ '.pub').split()[1]) not in github_deploy_key_list.stdout
+  changed_when: true

@@ -1,0 +1,10 @@
+---
+# Harbor 프로젝트 하나를 보장한다 (프로젝트, 태그 불변 규칙, robot). 호출하는 역할이 값을 준다.
+#   harbor_project_api, harbor_project_password: Harbor API 주소와 관리자 비밀번호 (호출 측 port-forward)
+#   harbor_project_name: 프로젝트 이름
+#   harbor_project_immutable_pattern: 태그 불변 규칙 패턴 (빈 값이면 규칙 없음)
+#   harbor_project_robots: [{name, access: [{resource, action}]}]
+#   harbor_project_owner_label: robot 설명에 붙일 관리 주체
+harbor_project_immutable_pattern: ""
+harbor_project_robots: []
+harbor_project_owner_label: ansible

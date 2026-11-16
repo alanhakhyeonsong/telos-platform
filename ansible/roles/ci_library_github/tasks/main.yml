@@ -1,0 +1,27 @@
+# CI 엔진 공유 라이브러리 저장소 연결 (기반 설정, design.md §4.4). 라이브러리는 telos-platform 의 pipeline-library/ 다.
+# 저장소가 비공개인 동안 Jenkins 가 읽기 전용 deploy key 로 읽는다. 공개로 바꾸면 이 역할과 자격 증명을 지운다.
+- name: 라이브러리 저장소 읽기 전용 키
+  ansible.builtin.include_role:
+    name: github_deploy_key
+  vars:
+    github_deploy_key_path: "{{ telos_state_dir }}/secrets/scm-telos-platform"
+    github_deploy_key_repo: "{{ ci_library_github_repo }}"
+    github_deploy_key_title: "telos-{{ telos_profile }}-jenkins-library (read-only)"
+    github_deploy_key_write: false
+
+- name: Jenkins Secret scm-telos-platform
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: scm-telos-platform
+        namespace: telos-jenkins
+        labels: { telos.io/tenant: platform, telos.io/managed-by: ansible }
+      type: Opaque
+      stringData:
+        ssh-privatekey: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/scm-telos-platform') }}"
+  no_log: true

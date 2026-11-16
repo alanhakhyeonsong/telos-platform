@@ -1,0 +1,10 @@
+# [임시, 팀 단위] 테넌트 GitOps 저장소 연결 (ADR 0007, 0012). 5단계에서 프로비저너(GitHub App)가 넘겨받고 이 역할은 지운다.
+#   - Argo CD 읽기 전용 deploy key, 저장소 Secret (telos-argocd/repo-gitops-<tenant>)
+#   - CI 게시 단계 쓰기 deploy key, 빌드 네임스페이스 Secret telos-gitops-push
+#   - 빌드 네임스페이스 ConfigMap telos-build-sources 에 GITOPS_REPO, GITOPS_BRANCH, DEPLOY_ENV, ssh_known_hosts 추가
+- name: 테넌트별 처리
+  ansible.builtin.include_tasks: tenant.yml
+  loop: "{{ telos_tenants | selectattr('gitopsRepo', 'defined') | list }}"
+  loop_control:
+    loop_var: tenant
+    label: "{{ tenant.id }}"

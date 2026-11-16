@@ -18,7 +18,7 @@ export TELOS_DOMAIN="telos.internal"
 # 노드·Pod 가 엣지로 찾을 이름 (k3d --host-alias). 브라우저용 이름은 Mac /etc/hosts 에 따로 넣는다
 export TELOS_HOST_ALIASES="harbor.telos.internal argocd.ops.telos.internal jenkins.ops.telos.internal sso.telos.internal portal.telos.internal"
 
-# Harbor 는 3단계에서 k3d 클러스터 밖 별도 서버로 띄운다 (ADR 0003)
+# Harbor 는 Management 클러스터 안에서 ops Gateway 뒤에 노출한다 (ADR 0011)
 export TELOS_HARBOR_HOST="harbor.telos.internal"
 
 # 컨텍스트 이름은 telos-<프로필>-<CLUSTER_ID> (design.md §3.9.3). 제공자(k3d)가 붙인 이름을 쓰지 않는다
