@@ -160,4 +160,5 @@ GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원�
 | 2026-11-16 | rootless BuildKit v0.35.0 (빌드 노드 agent-1) | 샌드박스 유지 구성은 `/proc` 마운트 거부로 실패. `--oci-worker-no-process-sandbox` 로 성공(약 10초). 사용자 네임스페이스 구성은 하위 UID 범위 부족으로 실패 (design.md §3.7) |
 | 2026-11-16 | 클러스터 재생성 직후 Argo CD 이미지(218 MB, quay.io) 내려받기 | 10분 이상 걸린 사례. 캐시가 없으면 부트스트랩 시간이 이미지 내려받기에 좌우된다 |
 | 2026-11-16 | 네임스페이스 이전 후 재검증 (클러스터 새로 생성) | `verify-stage1` PASS 21, `verify-stage2` PASS 30 |
+| 2026-11-16 | `make verify-tenancy` (테넌트 platform, team-sample) | PASS 23, FAIL 0, 약 2분 |
 | 2026-11-16 | Harbor 최신 안정판 | v2.15.5, 공식 이미지 linux/amd64 전용 |

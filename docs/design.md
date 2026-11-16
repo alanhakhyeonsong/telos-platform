@@ -933,6 +933,9 @@ sequenceDiagram
 | 캐시 | 테넌트·저장소·신뢰 수준별 쓰기 범위 (§6.3) | 빌드 설정 |
 
 - 테넌트 목록의 원본은 `telos-gitops/tenants/<tenant>.yaml` 이다. 프로비저너와 GitOps 생성 PR 은 이 파일을 읽는다. [제안]
+- 빌드 격리 구현: 테넌트마다 Jenkins Kubernetes cloud `build-<tenant>` 를 두고 `usageRestricted` 와 폴더 허용 목록(`kubernetesFolderProperty`)으로 테넌트 폴더가 자기 cloud 만 쓰게 한다. CI 엔진 계정의 Pod 관리 권한은 테넌트 빌드 네임스페이스 차트가 그 네임스페이스에만 준다.
+- 로컬 실증 (2026-11-16, 테넌트 `platform`·`team-sample`, `make verify-tenancy` 23/23): 테넌트 빌드 네임스페이스끼리 양방향 차단, 빌드 밖에서 들어오는 연결과 빌드에서 사설 대역으로 나가는 연결 차단(대조군 열림), 쿼터 초과 거부와 기본 자원값 적용, 테넌트 Job 은 자기 네임스페이스에서만 Agent 생성, 다른 테넌트 cloud 사용은 `Not authorized to use Kubernetes cloud` 로 거부.
+- 프로비저너(5단계) 전까지는 테넌트를 추가할 때 `tenants/<id>.yaml` 과 Jenkins `additionalClouds`·테넌트 폴더를 함께 고친다. 둘이 어긋나면 `make verify-tenancy` 가 잡는다. 레지스트리·비밀값·IAM·대상 클러스터 격리는 해당 단계에서 같은 방식으로 실증한다.
 - 격리 수준(공유 Controller 로 충분한지, 테넌트별 Controller·빌드 노드가 필요한지)은 §8.2 "테넌트 범위" 에서 정한다. 위 표는 공유 Controller 기준의 최소 격리다.
 
 ### 3.16 역할(capability)과 구현체(provider)

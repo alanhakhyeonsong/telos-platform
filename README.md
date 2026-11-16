@@ -13,7 +13,7 @@ Telos 플랫폼 운영자 저장소. 설계 문서, ADR, 환경 프로필과 부
 | `profiles/local/k3d/` | k3d 클러스터 정의 |
 | `profiles/local/inventory.yaml` | 클러스터 인벤토리 (CLUSTER_ID) |
 | `mise.toml` | 도구 버전 (kubectl) |
-| `scripts/` | preflight, up, status, verify-stage1·2, gitops-deploy-key, down |
+| `scripts/` | preflight, up, status, verify-stage1·2, verify-tenancy, gitops-deploy-key, down |
 | `ansible/` | 공통 부트스트랩 플레이북과 역할 (ADR 0006) |
 
 ## 사용법
@@ -24,6 +24,7 @@ make preflight
 make up
 make verify-stage1     # 1단계 완료 기준 (design.md §7.1)
 make verify-stage2     # 2단계 완료 기준
+make verify-tenancy    # 멀티테넌시 실증 (design.md §3.15)
 make status
 make down CONFIRM=yes    # 로컬 프로필 리소스만 삭제
 ```

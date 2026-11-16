@@ -50,6 +50,7 @@ make gitops-deploy-key  # 처음 한 번: Argo CD 용 읽기 전용 deploy key
 make up                 # cluster + bootstrap
 make verify-stage1      # 1단계 완료 기준
 make verify-stage2      # 2단계 완료 기준 (약 10분)
+make verify-tenancy     # 멀티테넌시 실증 (약 2분)
 make lint               # 커밋 전 필수: bash -n, shellcheck, ansible-lint
 make down CONFIRM=yes
 ```
