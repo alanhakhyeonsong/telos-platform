@@ -13,6 +13,7 @@
 | [0007](0007-tool-lifecycle-and-config-ownership.md) | 도구 설치는 Argo CD, 도구 내부 설정은 Ansible(기반)과 Telos 프로비저너(팀 단위)가 소유한다 | 채택 |
 | [0008](0008-tenant-isolation-and-namespace-convention.md) | 테넌트 단위 격리와 네임스페이스 규칙 | 채택 |
 | [0009](0009-capability-provider-model.md) | 플랫폼은 도구가 아니라 역할(capability)에 의존한다 | 채택 |
+| [0010](0010-gateway-api-with-envoy-gateway.md) | 외부 노출은 Gateway API, 구현체는 Envoy Gateway | 채택 |
 
 ## 형식
 

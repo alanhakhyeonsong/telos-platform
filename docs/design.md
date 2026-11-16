@@ -60,6 +60,7 @@
 | **[확정]** | 레지스트리는 **Harbor**를 쓴다(§3.12). |
 | **[확정]** | 인증은 **Keycloak(사람 ID) + OpenBao(머신 자격 증명·비밀값)** 이다. 사람과 머신 ID를 분리하고, 사용자에게 OSS 도구별 계정·토큰·kubeconfig를 발급하지 않는다. 사용자는 Keycloak 자격 증명 하나로 Telos API만 쓰고, 권한은 제품·액션·리소스 정책으로 제어한다(§3.13, [ADR 0005](adr/0005-single-credential-central-policy-iam.md)). |
 | **[확정]** | 플랫폼 네임스페이스는 `telos-<도구·역할>`, 테넌트별 플랫폼 영역은 `telos-<역할>-<tenant>`, 사용자 앱은 `app-<tenant>-<app>` 이다. 테넌트는 모든 영역에서 같은 ID로 격리한다(§3.15, ADR 0008). |
+| **[확정]** | 외부 노출은 **Gateway API**(standard 채널, `HTTPRoute`)로 정의하고, 구현체는 **Envoy Gateway** 다. 운영자 경로(`ops`)와 사용자 경로(`public`)를 Gateway 로 나눈다(§6.1.1, [ADR 0010](adr/0010-gateway-api-with-envoy-gateway.md)). |
 | **[확정]** | 플랫폼은 도구가 아니라 역할(capability)에 의존한다. 도구는 역할의 구현체로 추가·교체하고, IAM 액션·빌드 설정·포털 어댑터는 역할 단위로 고정한다(§3.16, ADR 0009). |
 | **[확정]** | 플랫폼 도구는 Argo CD Application으로 설치하고, 도구 내부 설정은 Argo CD에 맡기지 않는다. 시스템 수준 기반 설정은 Ansible, 팀·앱 단위 설정은 Telos 프로비저너가 소유한다(§3.14, [ADR 0007](adr/0007-tool-lifecycle-and-config-ownership.md)). |
 | **[확정]** | 관리형 Kubernetes의 인프라 자원은 **Terraform**, 호스트 구성과 모든 프로필 공통 부트스트랩은 **Ansible**, 부트스트랩 이후 클러스터 안 상태는 **Argo CD**가 맡는다. Makefile은 얇은 진입점이다(§3.9.3, [ADR 0006](adr/0006-terraform-ansible-gitops-layers.md)). |
@@ -448,7 +449,7 @@ Telos는 같은 배포 정의(GitOps 저장소)를 여러 환경에 배포한다
 | 프로필마다 달라지는 값 | local | 정할 곳 |
 |---|---|---|
 | 클러스터 배포판·노드 구성 | k3d (k3s), mgmt 3노드, alpha 1노드 | 프로필 |
-| 외부 노출 (LoadBalancer, Ingress/Gateway) | 미정 | §8.2 [미결정] |
+| 외부 노출 (LoadBalancer, Ingress/Gateway) | k3s ServiceLB + k3d 포트 매핑(mgmt `public` 443·`ops` 8443, alpha `public` 9443), Gateway API + Envoy Gateway | §6.1.1 |
 | StorageClass | k3s `local-path` | 프로필 |
 | 레지스트리 배치 | 클러스터 밖 Harbor (ADR 0003) | §3.12.3 |
 | DNS·TLS 발급자 | `*.telos.internal`, 프로필 자체 CA | 프로필 |
@@ -955,6 +956,7 @@ SonarQube, Nexus 같은 도구는 계속 추가되거나 바뀔 수 있다. 플�
 | `secrets` | OpenBao + ESO | 5단계 | 전체 |
 | `policy` | Kyverno (클러스터), 포털 평가기 (사용자 인가) | 5단계 | 대상 클러스터, 포털 |
 | `observability` | Prometheus, Loki, Grafana, Alloy | 6단계 | 운영자, 포털 |
+| `ingress-gateway` | Envoy Gateway (Gateway API) | 3단계 | 포털·사용자 앱·운영 도구 노출 (§6.1.1) |
 
 역할과 구현체의 선택은 프로필마다 `profiles/<프로필>/capabilities.yaml` 에 둔다. 켜지 않은 선택 역할은 설치·설정·네트워크 경로가 모두 생기지 않는다.
 
@@ -1116,6 +1118,29 @@ spec:
 | Management → Alpha | Argo CD → Alpha API (사설 경로, CA 검증). OpenBao Kubernetes auth를 고르면 OpenBao → Alpha API도 연다 |
 | Alpha → Management | Alpha ESO → OpenBao, Alpha 노드 → 레지스트리 |
 | 주소 대역 | VM·Pod·Service·VPN 대역이 두 클러스터 사이에서 겹치지 않게 정한다 |
+
+#### 6.1.1 외부 노출: Gateway API [확정]
+
+구현체와 무관하게 아래 계약을 고정한다. 구현체는 역할 `ingress-gateway` 의 구현체(현재 Envoy Gateway)로 교체할 수 있다(§3.16, [ADR 0010](adr/0010-gateway-api-with-envoy-gateway.md)).
+
+| 항목 | 계약 |
+|---|---|
+| API 범위 | Gateway API standard 채널만 쓰고 CRD 버전을 고정한다. 테넌트 라우팅은 `HTTPRoute` 만 허용한다. experimental 리소스(TLSRoute, TCPRoute 등)는 플랫폼 내부 예외로만 쓰고 ADR 에 남긴다 |
+| CRD 소유 | Gateway API CRD 는 Argo CD Application 하나가 설치한다. 구현체 차트의 CRD 설치는 끈다 |
+| Gateway | 클러스터마다 `public`(포털, Keycloak, 사용자 앱)과 `ops`(Argo CD, Jenkins, Harbor, Grafana, OpenBao UI). 라우트는 이 이름을 참조하고 `GatewayClass` 를 직접 참조하지 않는다 |
+| 라우트 부착 | `public` 은 `telos.io/purpose=app` 네임스페이스와 포털·Keycloak 네임스페이스만, `ops` 는 플랫폼 도구 네임스페이스(`telos.io/purpose=platform-tool`)만 붙일 수 있다 (`allowedRoutes`) |
+| 호스트 이름 | 사용자 앱 `<app>.<tenant>.apps.<도메인>`, 플랫폼 `<도구>.ops.<도메인>`, 포털 `portal.<도메인>`, Keycloak `sso.<도메인>`. Kyverno 가 `HTTPRoute.hostnames` 를 테넌트 도메인으로 제한해 다른 테넌트 이름을 가로채지 못하게 한다 |
+| 구현체 고유 정책 | 속도 제한, 앞단 인증, 재시도 같은 구현체 정책은 플랫폼 디렉토리 한 곳에만 두고 테넌트 라우트에는 넣지 않는다 |
+| TLS | cert-manager 가 Gateway 리스너 인증서를 발급한다(Gateway API 연동 옵션). 발급자는 프로필별 (로컬 자체 CA, 대상 환경 사내 CA 또는 ACME). (라이브 미검증) |
+| 도메인 | 로컬 `telos.internal`. 대상 환경 도메인은 `target` 프로필에서 정한다 |
+
+프로필별 LoadBalancer:
+
+| 프로필 | 방식 |
+|---|---|
+| `local` | k3s ServiceLB + k3d 포트 매핑. ServiceLB 는 노드 호스트 포트를 쓰므로 Gateway 마다 다른 포트: mgmt `public` 443, `ops` 8443, alpha `public` 9443. 포트 매핑은 클러스터 생성 시에만 넣을 수 있어 3단계 재생성 때 함께 넣는다. 같은 호스트 이름이 브라우저와 클러스터 안에서 같은 Gateway 에 닿도록 Mac `/etc/hosts` 와 CoreDNS 재작성을 맞춘다 (라이브 미검증) |
+| `reference-vm` | MetalLB(L2) 또는 kube-vip, Gateway 마다 IP |
+| `target` | 클라우드 LB (예: NHN Cloud LB, AWS Load Balancer Controller). Gateway 마다 LB |
 
 ### 6.2 스토리지와 백업
 
@@ -1310,6 +1335,7 @@ kubectl --context alpha -n app-<app> get pods \
 | 서명 방식 | cosign 키 기반 (OpenBao·KMS) | keyless (OIDC 신원) | CI가 OIDC 신원을 발급할 수 있는 환경(GitHub Actions 등)으로 옮길 때 |
 | OpenBao 인증 | JWT auth | Kubernetes auth | 토큰 폐기의 즉시 반영이 중요할 때 |
 | 빌드 격리 | 전용 노드 + 테인트 | 별도 빌드 클러스터, 조직별 Controller | 서로 신뢰하지 않는 조직의 코드를 빌드할 때 |
+| 외부 노출 구현체 | Gateway API + Envoy Gateway (ADR 0010) | Traefik, Istio(Gateway만), Cilium Gateway | Traefik: 메모리가 가장 큰 제약일 때. Istio: 메시 도입이 확정될 때. Cilium: CNI 를 교체할 때. 라우트는 그대로 두고 GatewayClass·Gateway 만 바꾼다 |
 | 포털 인가 평가 | 포털 내장 평가기 + CEL 조건식 | Kyverno Authz Server(HTTP 모드), Cedar, OPA | Kyverno: 도구 수 줄이기가 최우선이고 HTTP 모드가 안정화됐을 때. Cedar: 정책 변경의 정적 분석이 필요할 때. OPA: 조건이 많은 ABAC나 다른 시스템과 정책을 공유할 때 |
 | 사용자 권한 모델 | 단일 자격 증명 + 포털 중앙 정책 (ADR 0005) | 사용자 토큰을 도구에 그대로 전달 (도구별 OIDC 연동, token exchange) | 사용자가 도구 UI·API를 직접 써야 하는 요구가 생길 때. 도구마다 권한 매핑을 따로 맞춰야 하고 정책 원본이 흩어진다 |
 | 배포 정의 형식 | Helm 차트 + Git values (ADR 0004) | Kustomize, Helm + Kustomize 후처리 | upstream 차트가 없는 도구가 대부분이거나, 차트가 노출하지 않는 필드를 자주 패치해야 할 때 |
@@ -1323,7 +1349,7 @@ kubectl --context alpha -n app-<app> get pods \
 |---|---|
 | 대상 환경(`target` 프로필) 호스트·배포판 | 빠른 로컬 검증은 k3d·kind, VM 참조 구성은 k3s, 노드·CNI 운영까지 직접 맡으면 kubeadm, 클라우드는 관리형(EKS 등). 실제 배포 대상이 정해지면 그 환경의 운영 주체·네트워크·스토리지에 맞춘다 |
 | Terraform 원격 백엔드 | 대상 클라우드가 정해지면 그 클라우드의 Object Storage + 잠금. 상태 접근 권한과 암호화를 먼저 정한다 |
-| 외부 노출 (LoadBalancer, Ingress/Gateway) | 설계에 빠져 있던 항목. 프로필별 LB 공급자와 Ingress/Gateway 구현체, 서비스 메시(Istio) 이전 경로를 함께 정한다. 검토는 [플랫폼 설치 순서와 외부 노출 검토](reviews/platform-install-order-and-exposure.md) |
+| `ops` Gateway 접근 제한 방식 | 출발지 제한, Keycloak SSO 앞단 인증(Envoy Gateway 정책) 중 선택. 5단계 전 (§6.1.1) |
 | Harbor 저장소와 볼륨 | 저장 이미지 수, 백업 공간, 노드 이동 필요성으로 StorageClass와 이미지 저장소(볼륨 또는 S3 호환 저장소)를 정한다 |
 | 포털 구현 기술 | 5단계 전에 정한다. 기준은 Jenkins·Argo CD·Harbor·GitHub API 클라이언트 지원, OIDC 연동, 혼자 유지보수할 수 있는지 |
 | Harbor 취약점 차단 기준 | 차단 심각도와 예외 절차. 너무 엄격하면 기반 이미지 때문에 배포가 계속 막힌다 |

@@ -172,13 +172,15 @@ flowchart LR
 - 두 GatewayClass는 한 클러스터에 같이 둘 수 있다. 이전은 `HTTPRoute` 의 `parentRefs` 를 하나씩 새 Gateway로 옮기는 방식으로, 라우트 단위로 되돌릴 수 있다.
 - 메시 도입 조건(§8.2)이 충족될 가능성이 낮으면 Traefik, 높으면 Istio Gateway를 먼저 두는 편이 총비용이 작다. Envoy Gateway는 그 중간이다.
 
+**결정 (2026-11-16): Gateway API(standard) + Envoy Gateway.** 계약과 로컬 포트 배치는 design.md §6.1.1, ADR 0010.
+
 ## 6. 함께 정해야 할 항목
 
 | 항목 | 선택지 | 시한 |
 |---|---|---|
 | 2단계 Jenkins 설치 주체 | **A안으로 결정** (§3.5) | 결정됨 |
-| Gateway API 채택 여부 | 채택(권장) / Ingress 유지 | 3단계 재생성 전 |
-| 구현체 | Traefik / Envoy Gateway / Istio Gateway | 3단계 재생성 전 |
+| Gateway API 채택 여부 | **채택으로 결정** | 결정됨 |
+| 구현체 | **Envoy Gateway 로 결정** | 결정됨 |
 | 로컬 포트 매핑과 호스트 이름 체계 | `*.telos.internal`, 443 매핑 | 3단계 재생성 전 |
 | TLS 발급자 | cert-manager + 프로필 CA (대상 환경은 사내 CA·ACME) | 3단계 |
 | PostgreSQL 공급 | CloudNativePG(권장) / 공식 이미지 StatefulSet / 관리형 DB | 5단계 전 |
