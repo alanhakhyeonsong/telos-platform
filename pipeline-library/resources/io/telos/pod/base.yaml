@@ -4,7 +4,7 @@ apiVersion: v1
 kind: Pod
 spec:
   securityContext:
-    # jnlp(UID 1000)가 0400 으로 마운트한 GitOps 키를 읽으려면 그룹 소유가 필요하다. fsGroup 이 있으면 kubelet 이 그룹 읽기를 더한다
+    # jnlp(UID 1000)가 GitOps 키를 읽도록 볼륨 그룹을 1000 으로 둔다 (키는 0440, 아래 gitops-push)
     fsGroup: 1000
   containers:
     - name: jnlp
@@ -50,12 +50,12 @@ spec:
     # GitOps 쓰기 키와 known_hosts. 둘 다 optional 이라 없어도 Pod 는 뜨고, 게시 단계에서만 실패한다
     - name: gitops-push
       projected:
-        defaultMode: 256          # 0400
+        defaultMode: 288          # 0440: 그룹(fsGroup 1000 = jnlp)만 읽는다. 항목 모드를 명시하면 kubelet 이 그룹 권한을 더하지 않는다
         sources:
           - secret:
               name: telos-gitops-push
               optional: true
-              items: [{ key: ssh-privatekey, path: id, mode: 256 }]          # 0400
+              items: [{ key: ssh-privatekey, path: id, mode: 288 }]          # 0440
           - configMap:
               name: telos-build-sources
               optional: true
