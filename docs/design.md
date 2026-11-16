@@ -59,6 +59,7 @@
 | **[확정]** | 사용자의 진입점은 **Telos 포털 하나**다. Jenkins, Argo CD, Harbor, Grafana의 웹 UI는 운영자 전용이며 사용자에게 노출하지 않는다(§3.11). |
 | **[확정]** | 레지스트리는 **Harbor**를 쓴다(§3.12). |
 | **[확정]** | 인증은 **Keycloak(사람 ID) + OpenBao(머신 자격 증명·비밀값)** 이다. 사람과 머신 ID를 분리하고, 사용자에게 OSS 도구별 계정·토큰·kubeconfig를 발급하지 않는다. 사용자는 Keycloak 자격 증명 하나로 Telos API만 쓰고, 권한은 제품·액션·리소스 정책으로 제어한다(§3.13, [ADR 0005](adr/0005-single-credential-central-policy-iam.md)). |
+| **[확정]** | 관리형 Kubernetes의 인프라 자원은 **Terraform**, 호스트 구성과 모든 프로필 공통 부트스트랩은 **Ansible**, 부트스트랩 이후 클러스터 안 상태는 **Argo CD**가 맡는다. Makefile은 얇은 진입점이다(§3.9.3, [ADR 0006](adr/0006-terraform-ansible-gitops-layers.md)). |
 | **[확정]** | 로그·트레이스·메트릭 보관 주기는 **30일**이다(§6.5). 감사 기록은 이 정책과 분리한다. |
 | **[확정]** | 클러스터 안 도구와 사용자 앱의 배포 정의는 **Helm 차트 + Git의 values** 로 둔다. 플랫폼 도구는 upstream 차트, 사용자 앱은 Telos 표준 앱 차트를 쓴다(§3.5, [ADR 0004](adr/0004-helm-as-default-packaging.md)). |
 | **[제안]** | 참조 VM 구성(§3.9), 단일 Jenkins Controller, BuildKit rootless, cosign 키 기반 서명, Kyverno 이미지 검증, ESO, 정책 기반 인가 모델(§3.13.4), 관측 스택 Prometheus·Grafana·Loki·Alloy (Tempo는 5단계, §6.5). |
@@ -467,6 +468,54 @@ Telos는 같은 배포 정의(GitOps 저장소)를 여러 환경에 배포한다
 
 - 단일 물리 호스트 권장 시작점은 **RAM 48~64 GB, SSD 500 GB 이상**과 별도 백업 공간이다.
 - 플랫폼 워커 RAM 합계 12 GB는 Jenkins, Argo CD, Keycloak, PostgreSQL, OpenBao, 관측 스택이 모두 올라가면 빠듯하다. 단계별로 올리고, **3단계와 6단계 완료 시점에 노드별 메모리 사용량을 다시 재서** 워커를 6 GB로 올릴지 정한다. Harbor는 3단계부터 쓰므로 플랫폼 워커 메모리 산정에 포함한다.
+
+#### 3.9.3 프로비저닝·부트스트랩 도구 계층
+
+환경이 늘어도 같은 절차로 클러스터를 만들고 등록하도록 도구의 책임을 나눈다. 결정 근거는 [ADR 0006](adr/0006-terraform-ansible-gitops-layers.md).
+
+| 계층 | 도구 | 책임 | 하지 않는 것 | 상태 |
+|---|---|---|---|---|
+| 인프라 자원 | **Terraform** | 관리형 Kubernetes(NHN Cloud NKS, AWS EKS 등)의 네트워크, 클러스터, 노드 그룹, LB·DNS·Object Storage 같은 클라우드 자원 | 클러스터 안 애플리케이션 설치 (`helm_release`, `kubernetes_manifest` 쓰지 않음) | [확정] |
+| 호스트 구성과 부트스트랩 | **Ansible** | VM에 k3s·kubeadm 설치(`reference-vm`), 그리고 **모든 프로필 공통 부트스트랩**: CLUSTER_ID 기록, 초기 비밀값 Secret, Argo CD 최초 설치와 루트 Application, 대상 클러스터 등록 | Argo CD가 관리하는 리소스의 지속 변경 | [확정] |
+| 클러스터 안 상태 | **Argo CD (GitOps)** | 부트스트랩 이후 모든 플랫폼 도구와 앱 (ADR 0004) | 클러스터 생성 | [확정] |
+| 진입점 | **Makefile** | `make <대상> PROFILE=<프로필>` 하나로 위 도구를 순서대로 호출하는 얇은 래퍼 | 로직 (판단은 Ansible·Terraform·스크립트에 둔다) | [제안] |
+
+```mermaid
+flowchart LR
+    Make["make up PROFILE=..."]
+    subgraph provision ["1. 클러스터 만들기 (프로필마다 다름)"]
+        K3d["local: k3d (셸)"]
+        VM["reference-vm: Ansible (k3s)"]
+        TF["target 관리형: Terraform (NKS, EKS)"]
+    end
+    Out["클러스터 접속 정보<br/>API 주소, CA, kubeconfig"]
+    Boot["2. 공통 부트스트랩 (Ansible)<br/>CLUSTER_ID, 초기 비밀값, Argo CD, 클러스터 등록"]
+    GitOps["3. 이후 전부 Argo CD"]
+    Make --> K3d
+    Make --> VM
+    Make --> TF
+    K3d --> Out
+    VM --> Out
+    TF -->|"terraform output (JSON)"| Out
+    Out --> Boot
+    Boot --> GitOps
+```
+
+- 프로필마다 다른 것은 1단계(클러스터 만들기)뿐이다. 2단계 공통 부트스트랩을 Ansible 하나로 써서, 로컬에서 검증한 부트스트랩이 대상 환경에서도 같은 코드로 돈다. [제안]
+- Terraform과 Ansible의 경계는 `terraform output -json` 이다. Ansible은 이 출력을 변수로 읽고, Terraform 상태를 직접 읽거나 고치지 않는다. [제안]
+- Terraform 상태(state)에는 클러스터 CA, 엔드포인트, 때로 자격 증명이 들어간다. 원격 백엔드는 암호화·잠금·접근 제한을 갖춘 곳(S3 호환 Object Storage + 잠금)에 두고 저장소에 커밋하지 않는다. 비밀값을 data source로 읽으면 state에 남으므로 Terraform에서 OpenBao 비밀값을 읽지 않는다. [제안]
+- 로컬 프로필의 k3d 생성은 지금의 셸 스크립트를 유지한다. k3d는 로컬 전용이라 Ansible로 감싸도 얻는 것이 적다. 공통 부트스트랩은 2단계 작업을 시작할 때 Ansible로 새로 쓴다. [제안]
+- 검증 스크립트(`verify-stage*.sh`)는 셸로 두고 Ansible과 Make가 호출한다. 검증 로직이 도구 안에 묻히지 않게 한다. [제안]
+
+**클러스터 접근 가드의 일반화** [확정, 2단계 시작 전 공통 부트스트랩(Ansible)을 쓸 때 적용]. 지금 가드는 `k3d-` 컨텍스트 접두사로 로컬 클러스터를 판별한다. NKS 프로필이 생기면 이 Mac의 사내 NKS 컨텍스트와 이름이 섞일 수 있으므로 접두사만으로는 부족하다. 다음으로 바꾼다.
+
+| 규칙 | 내용 |
+|---|---|
+| 프로필별 kubeconfig 파일 | `$HOME/.telos/<프로필>/kubeconfig`. 기본 `~/.kube/config` 는 읽지도 쓰지도 않는다 |
+| 컨텍스트 이름 | 부트스트랩이 `telos-<프로필>-<CLUSTER_ID>` 로 바꿔 쓴다. 제공자가 붙인 이름을 쓰지 않는다 |
+| 허용 목록 | 가드는 "kubeconfig 경로가 프로필 경로인가"와 "컨텍스트가 그 프로필 인벤토리에 있는가"를 함께 확인한다 |
+
+이 규칙을 채택하면 로컬 컨텍스트도 `k3d-mgmt` 에서 `telos-local-mgmt` 로 바뀌므로, 작업 규칙(CLAUDE.md §2)과 스크립트를 같이 고친다.
 
 ### 3.10 로컬 환경 프로필 (24 GB Mac)
 
@@ -1095,6 +1144,7 @@ kubectl --context alpha -n app-<app> get pods \
 | 결정할 것 | 선택 기준 |
 |---|---|
 | 대상 환경(`target` 프로필) 호스트·배포판 | 빠른 로컬 검증은 k3d·kind, VM 참조 구성은 k3s, 노드·CNI 운영까지 직접 맡으면 kubeadm, 클라우드는 관리형(EKS 등). 실제 배포 대상이 정해지면 그 환경의 운영 주체·네트워크·스토리지에 맞춘다 |
+| Terraform 원격 백엔드 | 대상 클라우드가 정해지면 그 클라우드의 Object Storage + 잠금. 상태 접근 권한과 암호화를 먼저 정한다 |
 | 외부 노출 (LoadBalancer, Ingress/Gateway) | 설계에 빠져 있던 항목. 프로필별 LB 공급자와 Ingress/Gateway 구현체, 서비스 메시(Istio) 이전 경로를 함께 정한다. 검토는 [플랫폼 설치 순서와 외부 노출 검토](reviews/platform-install-order-and-exposure.md) |
 | Harbor 저장소와 볼륨 | 저장 이미지 수, 백업 공간, 노드 이동 필요성으로 StorageClass와 이미지 저장소(볼륨 또는 S3 호환 저장소)를 정한다 |
 | 포털 구현 기술 | 5단계 전에 정한다. 기준은 Jenkins·Argo CD·Harbor·GitHub API 클라이언트 지원, OIDC 연동, 혼자 유지보수할 수 있는지 |
