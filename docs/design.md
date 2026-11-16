@@ -61,7 +61,7 @@
 | **[확정]** | 로그·트레이스·메트릭 보관 주기는 **30일**이다(§6.5). 감사 기록은 이 정책과 분리한다. |
 | **[확정]** | 클러스터 안 도구와 사용자 앱의 배포 정의는 **Helm 차트 + Git의 values** 로 둔다. 플랫폼 도구는 upstream 차트, 사용자 앱은 Telos 표준 앱 차트를 쓴다(§3.5, [ADR 0004](adr/0004-helm-as-default-packaging.md)). |
 | **[제안]** | 7 VM 실습 사양, 단일 Jenkins Controller, BuildKit rootless, cosign 키 기반 서명, Kyverno 이미지 검증, ESO, 정책 기반 인가 모델(§3.13.4), 관측 스택 Prometheus·Grafana·Loki·Alloy (Tempo는 5단계, §6.5). |
-| **[미결정]** | 호스트와 Kubernetes 배포판, OpenBao 인증 방식(JWT·Kubernetes), 포털 구현 기술, 정책 엔진(Cedar·OPA·내장), 감사 기록 보관 기간, 테넌트 격리 수준, Beta·Prod 승인 규칙과 RTO·RPO 수치, 서비스 메시(Istio) 도입 여부(§8.2). |
+| **[미결정]** | 호스트와 Kubernetes 배포판, OpenBao 인증 방식(JWT·Kubernetes), 포털 구현 기술, 감사 기록 보관 기간, 테넌트 격리 수준, Beta·Prod 승인 규칙과 RTO·RPO 수치, 서비스 메시(Istio) 도입 여부(§8.2). |
 
 ---
 
@@ -110,7 +110,7 @@ flowchart LR
 | Harbor | Management 플랫폼 노드 (amd64 환경). arm64 로컬 실습은 클러스터 밖 별도 서버(§3.12) | 프로젝트별 robot 계정으로 CI push, 대상 클러스터 pull. cosign 서명 보관, 취약점 스캔, 태그 불변·보존 정책 | [확정] |
 | Keycloak + PostgreSQL | Management 플랫폼 노드 | 사람 ID의 단일 원본. 포털 로그인, 운영자의 OSS 도구 SSO·kubectl OIDC. 서비스별 DB 계정 분리 (§3.13) | [확정] |
 | OpenBao + ESO | OpenBao는 Management, ESO는 각 대상 클러스터 | 머신 자격 증명과 비밀값. 클러스터별 인증 역할로 허용 경로만 읽어 해당 네임스페이스에 Secret 동기화 (§3.13.7) | OpenBao [확정], ESO [제안] |
-| Kyverno | 각 대상 클러스터 | 서명 검증, digest 강제, 특권 컨테이너 차단 | [제안] |
+| Kyverno | 각 대상 클러스터 | 클러스터 안 정책 전용: 서명 검증, digest 강제, 특권 컨테이너 차단, 팀 네임스페이스 RoleBinding 생성(§3.13.6). 포털 인가에는 쓰지 않는다(§3.13.4) | [제안] |
 | Prometheus, Grafana, Loki, Alloy | 저장소와 Grafana는 Management. 대상 클러스터에는 Alloy만 둔다 | 빌드 대기·Agent 자원·배포 상태·드리프트 수집 (§6.5) | [제안] |
 | Telos 포털 (UI + API) | Management 플랫폼 노드 | 사용자 단일 진입점. 저장소 연결, 환경 선택, 빌드 실행, 배포 추적(소스 SHA → 빌드 → digest → 리비전 → 상태), 롤백 요청 (§3.11) | 방향 [확정], 구현 [제안] |
 | 사용자 애플리케이션 | Alpha 워커 | 첫 워크로드는 상태 없는 서비스 하나 | [확정] |
@@ -664,7 +664,8 @@ metadata:
 statements:
   - effect: Allow
     actions: ["repo:Read", "build:*", "deploy:Read", "deploy:Rollback", "image:Read", "runtime:*", "observe:*"]
-    resources: ["trn:telos:*:${principal.team}:app/*"]
+    resources: ["trn:telos:*:*:app/*"]
+    condition: "resource.team in principal.teams"   # CEL. 생략하면 항상 참
   - effect: Deny                       # 명시적 거부가 Allow 보다 우선
     actions: ["deploy:Rollback"]
     resources: ["trn:telos:prod:*:*"]
@@ -689,7 +690,10 @@ policies: ["team-developer"]
 
 - 평가 순서: 일치하는 Deny가 있으면 거부, 없고 Allow가 있으면 허용, 둘 다 없으면 거부. [제안]
 - 정책과 바인딩은 Git에 두고 PR로만 바꾼다. 포털의 "구성원 관리" 화면도 결과물은 PR이다. 감사 이력이 Git에 남는다. [제안]
-- 정책 엔진 [미결정]: 1안 Cedar(principal·action·resource 모델이 클라우드 IAM과 같고 정적 분석 가능), 2안 OPA/Rego(생태계가 넓고 Kubernetes 정책과 공유 가능), 3안 포털 내장 평가기. 5단계 시작 전에 정한다.
+- 평가기 [제안]: 별도 정책 엔진을 두지 않고 **포털 API 안의 평가기**가 `iam/` 정책을 판정한다. 액션·리소스는 와일드카드 일치로 비교하고, 조건식(`condition`)은 **CEL**로 쓴다. CEL은 Kyverno ValidatingPolicy와 Kubernetes ValidatingAdmissionPolicy가 쓰는 언어라, 클러스터 정책과 포털 정책의 문법이 하나가 된다.
+- 평가기는 정책 파일을 메모리에 올려 판정하므로 요청마다 외부 호출이 없다. 정책 파일을 읽지 못하면 이전에 읽은 정책을 유지하고, 한 번도 읽지 못했으면 모두 거부한다(fail closed).
+- 평가기 회귀 시험: 정책 예시마다 허용·거부 기대값 표를 두고 PR마다 실행한다. 정책 변경이 권한을 넓히는지 판단하는 데도 이 표를 쓴다.
+- 역할 분담: Kyverno는 클러스터 안 리소스 정책(admission, RoleBinding 생성), 포털 평가기는 사용자 인가다. Kyverno Authz Server(HTTP 모드)로 단일화하는 안은 API가 alpha 단계이고 IAM 의미(기본 거부, 일치 정책 설명, 허용 액션 목록)를 직접 구현해야 해서 채택하지 않았다. Cedar·OPA는 조건이 많은 ABAC, 여러 조직 위임, 정책 변경의 정적 영향 분석이 필요해질 때 다시 검토한다(§8.1).
 
 #### 3.13.5 포털 제품 RBAC (메뉴·버튼)
 
@@ -713,7 +717,7 @@ policies: ["team-developer"]
 | 포털 API | 대상 클러스터별 읽기 SA | 팀 네임스페이스 `pods`, `pods/log`, `events`, `deployments`, `replicasets` 의 `get`·`list`·`watch` | GitOps |
 | 운영자 | API 서버 OIDC (Keycloak issuer, `groups` claim, 접두사 `oidc:`) | `oidc:telos-operators` → 운영 ClusterRole (조회 전체, 쓰기는 플랫폼 네임스페이스). cluster-admin은 break-glass로만 | GitOps |
 | 개발자 | 1차는 직접 접근 없음 | 포털의 `runtime:*` 로 대신 조회 | |
-| 개발자 직접 조회 (선택, 6단계 이후) | API 서버 OIDC | 정책의 `runtime:Read` 를 팀 네임스페이스 `view` RoleBinding으로 변환해 GitOps PR로 생성 | 정책 변환기 |
+| 개발자 직접 조회 (선택, 6단계 이후) | API 서버 OIDC | 팀 네임스페이스 `view` RoleBinding (`oidc:<team>` 그룹) | Kyverno `generate` 규칙이 `telos.lab/team` 라벨을 보고 생성. 생성 규칙은 `runtime:Read` 를 가진 역할에만 맞춰 둔다 (라이브 미검증) |
 
 - 네임스페이스는 `app-<team>-<app>` 이고 `telos.lab/team` 라벨을 단다. 포털 API는 이 라벨로 팀 범위를 확인한다. [제안]
 - Telos 액션과 Kubernetes 동사 대응: `runtime:Read` → `get`·`list`·`watch`, `runtime:ReadLogs` → `pods/log` `get`. 쓰기 동사는 어떤 사용자 정책에도 대응시키지 않는다. 배포는 Git으로만 한다(§2.3).
@@ -1052,6 +1056,7 @@ kubectl --context alpha -n app-<app> get pods \
 | 서명 방식 | cosign 키 기반 (OpenBao·KMS) | keyless (OIDC 신원) | CI가 OIDC 신원을 발급할 수 있는 환경(GitHub Actions 등)으로 옮길 때 |
 | OpenBao 인증 | JWT auth | Kubernetes auth | 토큰 폐기의 즉시 반영이 중요할 때 |
 | 빌드 격리 | 전용 노드 + 테인트 | 별도 빌드 클러스터, 조직별 Controller | 서로 신뢰하지 않는 조직의 코드를 빌드할 때 |
+| 포털 인가 평가 | 포털 내장 평가기 + CEL 조건식 | Kyverno Authz Server(HTTP 모드), Cedar, OPA | Kyverno: 도구 수 줄이기가 최우선이고 HTTP 모드가 안정화됐을 때. Cedar: 정책 변경의 정적 분석이 필요할 때. OPA: 조건이 많은 ABAC나 다른 시스템과 정책을 공유할 때 |
 | 사용자 권한 모델 | 단일 자격 증명 + 포털 중앙 정책 (ADR 0005) | 사용자 토큰을 도구에 그대로 전달 (도구별 OIDC 연동, token exchange) | 사용자가 도구 UI·API를 직접 써야 하는 요구가 생길 때. 도구마다 권한 매핑을 따로 맞춰야 하고 정책 원본이 흩어진다 |
 | 배포 정의 형식 | Helm 차트 + Git values (ADR 0004) | Kustomize, Helm + Kustomize 후처리 | upstream 차트가 없는 도구가 대부분이거나, 차트가 노출하지 않는 필드를 자주 패치해야 할 때 |
 | 메트릭 저장 | Prometheus (대상 클러스터는 Alloy remote_write) | Mimir, Thanos, VictoriaMetrics | 장기 보관·멀티 테넌트가 필요하면 Mimir나 Thanos. 메모리가 가장 큰 제약이면 VictoriaMetrics |
@@ -1073,6 +1078,5 @@ kubectl --context alpha -n app-<app> get pods \
 | 동시 빌드·가용성 | 대표 프로젝트의 빌드 시간과 자원 피크로 동시 실행 한도 결정. Beta·Prod는 RTO·RPO 수치부터 정하고 제어 평면·워커·저장소 중복성을 산정 |
 | SBOM 형식 | 사용할 취약점 스캐너와 어드미션 도구가 읽는 형식으로 결정 |
 | 서비스 메시 (Istio) | 지금은 도입하지 않는다. 첫 워크로드가 상태 없는 서비스 하나이고, 서비스 간 통신 제한은 NetworkPolicy로 이미 집행된다(1단계 검증). 도입 조건: Beta·Prod 등록 시 서비스 간 mTLS 의무화나 트래픽 비율 카나리가 요구사항이 될 때. 도입한다면 대상 클러스터에만 ambient 모드로 넣고, Management(CI)에는 넣지 않는다(sidecar가 Agent Pod 종료를 막을 위험). 대비로 Ingress는 Gateway API 구현체로 고르고, 카나리만 필요하면 Argo Rollouts를 먼저 검토한다 |
-| 정책 엔진 | Cedar, OPA, 포털 내장 평가기 중 선택. 기준은 정책 정적 분석 가능성, Kubernetes 정책과의 공유, 혼자 유지보수할 수 있는지. 5단계 전에 정한다 |
 | 감사 기록 보관 기간 | 1년 제안. 저장 용량과 사고 조사 소급 기간으로 정한다 |
 | 표준 앱 차트 배포 방식 | 같은 저장소 경로 참조(전 앱 즉시 반영)와 Harbor OCI 버전 고정(앱별 채택) 중 선택. Beta·Prod 등록 전에 정한다 |
