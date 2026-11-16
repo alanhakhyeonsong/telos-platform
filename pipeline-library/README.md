@@ -56,11 +56,11 @@ pipeline-library/
 | 이름 | type | key | 마운트 | 필수 |
 |---|---|---|---|---|
 | `telos-registry-push` | `kubernetes.io/dockerconfigjson` | `.dockerconfigjson` | buildkit `/home/user/.docker/config.json`, jnlp `/home/jenkins/.telos/registry/config.json` | 예 (Pod 시작 조건) |
-| `telos-gitops-push` | `kubernetes.io/ssh-auth` 권장 | `ssh-privatekey` | jnlp `/home/jenkins/.telos/gitops/id` (0400, fsGroup 1000) | 아니오 (`optional`, 없으면 게시 단계만 실패) |
+| `telos-gitops-push` | `kubernetes.io/ssh-auth` 권장 | `ssh-privatekey` | jnlp `/home/jenkins/.telos/gitops/id` (0444, jnlp 컨테이너에만 마운트) | 아니오 (`optional`, 없으면 게시 단계만 실패) |
 
 - `telos-gitops-push` 는 테넌트 GitOps 저장소에만 쓰기 권한이 있는 키다(deploy key 또는 GitHub App 전 단계). 빌드 컨테이너(사용자 코드가 도는 곳)에는 마운트하지 않는다.
 - `telos-registry-push` 의 robot 은 같은 digest 에 태그를 붙이려면 `push`(매니페스트 쓰기) 권한이 있어야 한다(ADR 0013).
-- Pod 에 `securityContext.fsGroup: 1000` 을 둔다. 0400 으로 마운트한 키를 jnlp(UID 1000)가 읽기 위해서다.
+- 키는 0444 로 jnlp 컨테이너에만 마운트한다. Pod 수준 `securityContext`(fsGroup)는 kubernetes 플러그인이 상속 템플릿과 합칠 때 버리므로 쓰지 않는다. 사용자 빌드·테스트 코드는 build 컨테이너에서 돌아 이 키를 보지 못한다.
 
 ## 3. 단계
 
