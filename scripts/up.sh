@@ -5,12 +5,13 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 "$ROOT_DIR/scripts/preflight.sh"
+"$ROOT_DIR/scripts/local-pki.sh"
 
 if network_exists; then
   log "네트워크 $TELOS_NETWORK 있음"
 else
   log "네트워크 $TELOS_NETWORK 생성"
-  docker network create "$TELOS_NETWORK" >/dev/null
+  docker network create --subnet "$TELOS_NETWORK_SUBNET" "$TELOS_NETWORK" >/dev/null
 fi
 
 for cluster in "${TELOS_CLUSTERS[@]}"; do
@@ -18,7 +19,12 @@ for cluster in "${TELOS_CLUSTERS[@]}"; do
     log "클러스터 $cluster 있음 (정의 파일 변경은 반영되지 않는다. 바꾸려면 make down 후 다시 만든다)"
   else
     log "클러스터 $cluster 생성"
-    k3d cluster create --config "$ROOT_DIR/profiles/local/k3d/${cluster}.yaml"
+    alias_args=()
+    for h in $TELOS_HOST_ALIASES; do alias_args+=(--host-alias "${TELOS_EDGE_IP}:${h}"); done
+    k3d cluster create --config "$ROOT_DIR/profiles/local/k3d/${cluster}.yaml" \
+      --registry-config "$ROOT_DIR/profiles/local/k3d/registries.yaml" \
+      --volume "$TELOS_STATE_DIR/pki/ca.crt:/etc/telos/ca.crt@server:*;agent:*" \
+      "${alias_args[@]}"
   fi
 done
 
@@ -44,5 +50,7 @@ rm -rf "$tmpdir"
 chmod 600 "$KUBECONFIG"
 
 # CLUSTER_ID 기록, 초기 비밀값, Argo CD 부트스트랩은 공통 부트스트랩(Ansible)이 한다 (make bootstrap, ADR 0006)
+
+"$ROOT_DIR/scripts/local-edge.sh"
 
 "$ROOT_DIR/scripts/status.sh"

@@ -87,6 +87,17 @@ inventory_ok() {
 }
 check "인벤토리 CLUSTER_ID (RFC 1123, 중복 없음)" inventory_ok
 
+# 엣지 프록시가 쓸 호스트 443 포트. 이미 엣지가 쓰고 있으면 통과
+host_443_free() {
+  local owner
+  owner="$(lsof -nP -iTCP:443 -sTCP:LISTEN 2>/dev/null | awk 'NR==2{print $1}')"
+  [[ -z "$owner" ]] && return 0
+  docker ps --format '{{.Names}} {{.Ports}}' | grep -q "^$TELOS_EDGE_CONTAINER .*:443->" && return 0
+  log "     호스트 443 사용 중: $owner"
+  return 1
+}
+check "호스트 443 포트 (엣지 프록시)" host_443_free
+
 state_dir_private() {
   [[ "$(stat -f '%Lp' "$TELOS_STATE_DIR")" == "700" ]]
 }

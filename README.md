@@ -7,6 +7,7 @@ Telos 플랫폼 운영자 저장소. 설계 문서, ADR, 환경 프로필과 부
 | `docs/design.md` | **설계 단일 원본** |
 | `docs/adr/` | 되돌리기 어려운 결정 기록 |
 | `docs/profiles/local-k3d.md` | 로컬 환경 프로필 (24 GB Mac, k3d) |
+| `docs/guides/local-access.md` | 로컬 프로필 접속 (CA 신뢰, 도구 로그인, kubectl) |
 | `docs/reviews/` | 결정 전 검토 문서 |
 | `docs/lessons-log.md` | 구축·검증 사건 기록 |
 | `profiles/local/env.sh` | 로컬 프로필 환경 변수 (KUBECONFIG 격리) |

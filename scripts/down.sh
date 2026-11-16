@@ -24,6 +24,11 @@ for cluster in "${TELOS_CLUSTERS[@]}"; do
   fi
 done
 
+if docker inspect "$TELOS_EDGE_CONTAINER" >/dev/null 2>&1; then
+  log "엣지 프록시 삭제: $TELOS_EDGE_CONTAINER"
+  docker rm -f "$TELOS_EDGE_CONTAINER" >/dev/null
+fi
+
 if network_exists; then
   attached="$(docker network inspect "$TELOS_NETWORK" --format '{{range .Containers}}{{.Name}} {{end}}')"
   if [[ -n "${attached// /}" ]]; then

@@ -1,0 +1,58 @@
+# Harbor 기반 설정 (시스템 수준, ADR 0007). Argo CD 가 설치한 Harbor 의 API 로 한다.
+- name: Harbor core 준비 대기
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    kind: Deployment
+    namespace: telos-harbor
+    name: harbor-core
+  register: container_registry_harbor_baseline_core
+  until: (container_registry_harbor_baseline_core.resources[0].status.readyReplicas | default(0)) >= 1
+  retries: 90
+  delay: 10
+
+- name: Harbor API 연결
+  ansible.builtin.include_role:
+    name: port_forward
+  vars:
+    port_forward_name: harbor
+    port_forward_namespace: telos-harbor
+    port_forward_target: svc/harbor-core
+    port_forward_remote_port: 80
+
+- name: Harbor 기반 설정
+  block:
+    - name: Harbor 관리자 계정
+      ansible.builtin.set_fact:
+        container_registry_harbor_baseline_api: "{{ port_forward_url }}/api/v2.0"
+        container_registry_harbor_baseline_password: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/harbor-admin') }}"
+      no_log: true
+
+    - name: Harbor 응답 확인
+      ansible.builtin.uri:
+        url: "{{ container_registry_harbor_baseline_api }}/ping"
+        return_content: true
+      register: container_registry_harbor_baseline_ping
+      until: container_registry_harbor_baseline_ping.status == 200
+      retries: 30
+      delay: 5
+
+    - name: 시스템 설정 (프로젝트 생성은 관리자만, 셀프 가입 끔, robot 토큰 기간)
+      ansible.builtin.uri:
+        url: "{{ container_registry_harbor_baseline_api }}/configurations"
+        method: PUT
+        body_format: json
+        body:
+          project_creation_restriction: adminonly
+          self_registration: false
+          robot_token_duration: 90
+        url_username: admin
+        url_password: "{{ container_registry_harbor_baseline_password }}"
+        force_basic_auth: true
+        status_code: [200]
+      changed_when: false
+  always:
+    - name: Port-forward 정리
+      ansible.builtin.command: kill {{ port_forward_pid }}
+      changed_when: false
+      failed_when: false

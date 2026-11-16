@@ -13,7 +13,7 @@
 - 구현체는 Envoy Gateway 다. 역할 `ingress-gateway` 의 구현체로 등록한다.
 - 클러스터마다 `public`·`ops` Gateway 두 개를 두고, `allowedRoutes` 와 Kyverno 호스트 이름 제한으로 테넌트·플랫폼 경계를 지킨다(design.md §6.1.1).
 - 구현체 고유 정책은 플랫폼 디렉토리 한 곳에만 둔다.
-- 로컬은 k3s ServiceLB + k3d 포트 매핑(mgmt 443·8443, alpha 9443)으로 3단계 재생성 때 넣는다.
+- 로컬은 고정 IP 엣지 프록시(SNI 라우팅)를 대상 환경 LB VIP 처럼 두고, 그 뒤에 k3s ServiceLB 와 Gateway 를 둔다(design.md §6.1.1). 처음 정한 포트 구분(443·8443·9443)은 같은 날 엣지 프록시로 바꿨다: 노드·Pod 가 고정 주소로 이름을 찾아야 했고, 브라우저 URL 에서 포트를 없앨 수 있었다.
 
 ## 검토한 대안
 
@@ -27,5 +27,5 @@
 ## 결과
 
 - 얻는 것: 구현체를 바꿔도 `HTTPRoute` 는 그대로다. Gateway 마다 프록시가 분리돼 운영자 경로와 사용자 경로가 섞이지 않는다. 데이터 평면이 Envoy 라 메시 도입 시 개념이 이어진다.
-- 잃는 것: Traefik 보다 메모리를 더 쓰고(Gateway 수만큼 프록시), 구현체 고유 정책을 쓰려면 Envoy Gateway CRD 를 익혀야 한다. 로컬은 Gateway 마다 호스트 포트가 달라 URL 에 포트가 붙는다.
+- 잃는 것: Traefik 보다 메모리를 더 쓰고(Gateway 수만큼 프록시), 구현체 고유 정책을 쓰려면 Envoy Gateway CRD 를 익혀야 한다. 로컬은 엣지 프록시 컨테이너가 하나 더 필요하다.
 - 다시 검토할 조건: 서비스 메시 도입이 확정될 때(Istio 로 GatewayClass 교체), 메모리 실측이 예산을 넘을 때(Traefik).

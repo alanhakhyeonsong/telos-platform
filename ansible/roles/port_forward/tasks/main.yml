@@ -1,0 +1,22 @@
+# kubectl port-forward 를 빈 로컬 포트로 띄우고 port_forward_url 을 만든다.
+# 호출하는 쪽이 끝에 port_forward_pid 를 정리한다 (block/always).
+- name: Port-forward 시작 {{ port_forward_namespace ~ '/' ~ port_forward_target }}
+  ansible.builtin.shell: >-
+    kubectl --kubeconfig {{ telos_kubeconfig | quote }} --context {{ telos_mgmt_context | quote }}
+    -n {{ port_forward_namespace | quote }} port-forward {{ port_forward_target | quote }} :{{ port_forward_remote_port }}
+    > {{ telos_state_dir }}/pf-{{ port_forward_name }}.log 2>&1 & echo $!
+  register: port_forward_started
+  changed_when: false
+
+- name: Port-forward 로컬 포트 확인
+  ansible.builtin.slurp:
+    src: "{{ telos_state_dir }}/pf-{{ port_forward_name }}.log"
+  register: port_forward_log
+  until: (port_forward_log.content | b64decode | regex_search('127\\.0\\.0\\.1:([0-9]+)', '\\1')) is not none
+  retries: 30
+  delay: 1
+
+- name: Port-forward 주소
+  ansible.builtin.set_fact:
+    port_forward_pid: "{{ port_forward_started.stdout }}"
+    port_forward_url: "http://127.0.0.1:{{ (port_forward_log.content | b64decode | regex_search('127\\.0\\.0\\.1:([0-9]+)', '\\1'))[0] }}"

@@ -1,12 +1,12 @@
 SHELL := /bin/bash
 # mise 로 설치한 shellcheck 는 전역 버전이 없을 수 있어 버전을 명시해 실행한다
 SHELLCHECK ?= mise x shellcheck@0.10.0 -- shellcheck
-SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/gitops-deploy-key.sh
+SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh
 VENV := .venv
 PROFILE ?= local
 ANSIBLE_PLAYBOOK := cd ansible && ../$(VENV)/bin/ansible-playbook -i localhost,
 
-.PHONY: help tools gitops-deploy-key preflight cluster bootstrap up status verify-stage1 verify-stage2 verify-tenancy down lint
+.PHONY: help tools gitops-deploy-key preflight cluster bootstrap configure up status verify-stage1 verify-stage2 verify-tenancy down lint
 
 help:
 	@echo "make tools              Ansible 실행 환경 (.venv, 컬렉션) 설치"
@@ -14,7 +14,8 @@ help:
 	@echo "make preflight          Docker 자원·도구 버전·kubeconfig 가드 점검"
 	@echo "make cluster            클러스터 생성 (프로필별, 로컬은 k3d)"
 	@echo "make bootstrap          공통 부트스트랩 (Ansible): CLUSTER_ID, 초기 비밀값, Argo CD"
-	@echo "make up                 cluster + bootstrap"
+	@echo "make configure          도구 기반 설정과 임시 팀 단위 설정 (Ansible, ADR 0007)"
+	@echo "make up                 cluster + bootstrap + configure"
 	@echo "make status             노드 역할·테인트, 자원 사용량"
 	@echo "make verify-stage1      1단계 완료 기준 검증 (design.md §7.1)"
 	@echo "make verify-stage2      2단계 완료 기준 검증 (design.md §7.1)"
@@ -43,7 +44,11 @@ bootstrap:
 	@test -x $(VENV)/bin/ansible-playbook || { echo "make tools 를 먼저 실행하세요"; exit 1; }
 	@source profiles/$(PROFILE)/env.sh && $(ANSIBLE_PLAYBOOK) playbooks/bootstrap.yml
 
-up: cluster bootstrap
+configure:
+	@test -x $(VENV)/bin/ansible-playbook || { echo "make tools 를 먼저 실행하세요"; exit 1; }
+	@source profiles/$(PROFILE)/env.sh && $(ANSIBLE_PLAYBOOK) playbooks/configure.yml
+
+up: cluster bootstrap configure
 
 status:
 	@scripts/status.sh

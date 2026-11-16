@@ -6,7 +6,7 @@
 |---|---|---|
 | [0001](0001-local-lab-on-k3d.md) | 로컬 검증 환경으로 k3d 사용 | 채택 |
 | [0002](0002-three-local-repositories.md) | 작업 공간을 세 저장소로 나누고 설계 원본은 telos-platform 에 둔다 | 채택 |
-| [0003](0003-harbor-placement-on-arm64-lab.md) | arm64 로컬 환경에서 Harbor는 클러스터 밖 별도 서버로 둔다 | 채택 |
+| [0003](0003-harbor-placement-on-arm64-lab.md) | arm64 로컬 환경에서 Harbor는 클러스터 밖 별도 서버로 둔다 | 대체됨 (→ 0011) |
 | [0004](0004-helm-as-default-packaging.md) | 클러스터 배포 정의는 Helm 차트를 기본으로 한다 | 채택 |
 | [0005](0005-single-credential-central-policy-iam.md) | 사용자는 자격 증명 하나로 Telos API만 쓰고, 권한은 중앙 정책으로 제어한다 | 채택 |
 | [0006](0006-terraform-ansible-gitops-layers.md) | 인프라는 Terraform, 호스트 구성과 공통 부트스트랩은 Ansible, 클러스터 안은 Argo CD | 채택 |
@@ -14,6 +14,8 @@
 | [0008](0008-tenant-isolation-and-namespace-convention.md) | 테넌트 단위 격리와 네임스페이스 규칙 | 채택 |
 | [0009](0009-capability-provider-model.md) | 플랫폼은 도구가 아니라 역할(capability)에 의존한다 | 채택 |
 | [0010](0010-gateway-api-with-envoy-gateway.md) | 외부 노출은 Gateway API, 구현체는 Envoy Gateway | 채택 |
+| [0011](0011-registry-placement-and-tenant-pull-secrets.md) | 레지스트리 배치는 프로필이 고르고, 대상 클러스터 pull 은 테넌트별 imagePullSecret 으로 한다 | 채택 |
+| [0012](0012-tenant-gitops-repositories-and-pipeline-standard.md) | 사용자 앱 GitOps 는 테넌트별 저장소, 파이프라인은 pull 방식 CD 표준 | 채택 |
 
 ## 형식
 

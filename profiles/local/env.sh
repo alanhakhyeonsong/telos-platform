@@ -10,6 +10,13 @@ export TELOS_STATE_DIR="${TELOS_STATE_DIR:-$HOME/.telos/$TELOS_PROFILE}"
 export KUBECONFIG="$TELOS_STATE_DIR/kubeconfig"
 
 export TELOS_NETWORK="telos-local"
+# 네트워크 대역과 엣지 프록시 주소를 고정한다. 노드·Pod 가 *.telos.internal 을 이 주소로 찾는다 (design.md §6.1.1)
+export TELOS_NETWORK_SUBNET="172.30.0.0/16"
+export TELOS_EDGE_IP="172.30.255.250"
+export TELOS_EDGE_CONTAINER="telos-local-edge"
+export TELOS_DOMAIN="telos.internal"
+# 노드·Pod 가 엣지로 찾을 이름 (k3d --host-alias). 브라우저용 이름은 Mac /etc/hosts 에 따로 넣는다
+export TELOS_HOST_ALIASES="harbor.telos.internal argocd.ops.telos.internal jenkins.ops.telos.internal sso.telos.internal portal.telos.internal"
 
 # Harbor 는 3단계에서 k3d 클러스터 밖 별도 서버로 띄운다 (ADR 0003)
 export TELOS_HARBOR_HOST="harbor.telos.internal"

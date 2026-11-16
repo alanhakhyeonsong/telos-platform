@@ -20,6 +20,8 @@
     telos_capabilities_file: "{{ playbook_dir }}/../../profiles/{{ telos_profile }}/capabilities.yaml"
     # 역할별로 지금 구현된 구현체 (design.md §3.16). 여기에 없는 구현체를 켜면 부트스트랩이 멈춘다
     telos_implemented_providers:
+      source-control: [github]
+      gitops-repository: [github]
       gitops-cd: [argocd]
       ci-engine: [jenkins]
   pre_tasks:

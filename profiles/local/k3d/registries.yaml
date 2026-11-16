@@ -1,0 +1,7 @@
+# 노드 containerd 가 레지스트리 CA 를 신뢰하게 한다 (design.md §3.12.3, ADR 0011).
+# 인증 정보는 넣지 않는다. pull 은 테넌트 앱 네임스페이스의 imagePullSecret 으로만 한다.
+# CA 파일은 up.sh 가 $TELOS_STATE_DIR/pki/ca.crt 를 /etc/telos/ca.crt 로 마운트한다.
+configs:
+  "harbor.telos.internal":
+    tls:
+      ca_file: /etc/telos/ca.crt

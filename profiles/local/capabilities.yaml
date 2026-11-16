@@ -1,10 +1,13 @@
 # 로컬 프로필의 역할(capability)별 구현체 선택 (design.md §3.16, ADR 0009).
+# placement: in-cluster(Argo CD 가 설치) | external(클러스터 밖 VM, 설치 생략·같은 API 로 설정).
 # 켜지 않은 선택 역할은 설치·설정·네트워크 경로가 생기지 않는다.
 # 부트스트랩은 구현되지 않은 구현체를 고르면 멈춘다 (ansible/playbooks/bootstrap.yml 의 telos_implemented_providers).
 capabilities:
+  source-control:     { provider: github,    enabled: true }
+  gitops-repository:  { provider: github,    enabled: true }
   gitops-cd:          { provider: argocd,    enabled: true }
   ci-engine:          { provider: jenkins,   enabled: true }
-  container-registry: { provider: harbor,    enabled: false }   # 3단계에서 켠다
-  ingress-gateway:    { provider: envoy-gateway, enabled: false }   # 3단계에서 켠다 (ADR 0010)
-  package-repository: { provider: nexus,     enabled: false }   # JVM 메모리 때문에 로컬 기본 끔
+  container-registry: { provider: harbor,    placement: in-cluster, enabled: true }    # ADR 0011
+  ingress-gateway:    { provider: envoy-gateway, enabled: true }    # ADR 0010
+  package-repository: { provider: nexus,     placement: in-cluster, enabled: false }   # JVM 메모리 때문에 로컬 기본 끔
   code-quality:       { provider: sonarqube, enabled: false }

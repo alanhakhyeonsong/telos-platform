@@ -1,0 +1,73 @@
+# robot 하나를 보장한다. 비밀값은 만들 때 한 번만 받으므로, 파일이 없으면 새 비밀값으로 갱신한다.
+- name: "Robot 조회: {{ tenant.id ~ '+' ~ robot.name }}"
+  ansible.builtin.uri:
+    # Harbor 2.16 은 /projects/<p>/robots 를 없앴다. /robots 는 q 없이 부르면 시스템 robot 만 주므로 프로젝트 ID 로 거른다
+    url: "{{ tenant_registry_harbor_api }}/robots?page_size=100&q=Level%3Dproject%2CProjectID%3D{{ tenant_registry_harbor_project.json.project_id }}"
+    url_username: admin
+    url_password: "{{ tenant_registry_harbor_password }}"
+    force_basic_auth: true
+  register: tenant_registry_harbor_robots
+
+- name: "비밀값 파일 확인: {{ tenant.id ~ '+' ~ robot.name }}"
+  ansible.builtin.stat:
+    path: "{{ telos_state_dir }}/secrets/harbor-robot-{{ tenant.id }}-{{ robot.name }}.json"
+  register: tenant_registry_harbor_robot_file
+
+- name: "기존 robot: {{ tenant.id ~ '+' ~ robot.name }}"
+  ansible.builtin.set_fact:
+    tenant_registry_harbor_existing: >-
+      {{ tenant_registry_harbor_robots.json | default([])
+         | selectattr('name', 'equalto', 'robot$' ~ tenant.id ~ '+' ~ robot.name) | list }}
+
+- name: "Robot 생성: {{ tenant.id ~ '+' ~ robot.name }}"
+  ansible.builtin.uri:
+    url: "{{ tenant_registry_harbor_api }}/robots"
+    method: POST
+    body_format: json
+    body:
+      name: "{{ robot.name }}"
+      description: "telos {{ tenant.id }} {{ robot.name }} (managed by ansible-tenant-temporary)"
+      duration: 90
+      level: project
+      permissions:
+        - kind: project
+          namespace: "{{ tenant.id }}"
+          access: "{{ robot.access }}"
+    url_username: admin
+    url_password: "{{ tenant_registry_harbor_password }}"
+    force_basic_auth: true
+    status_code: [201]
+  register: tenant_registry_harbor_created
+  when: tenant_registry_harbor_existing | length == 0
+  no_log: true
+
+- name: "새 비밀값 (기존 robot 인데 파일이 없을 때): {{ tenant.id ~ '+' ~ robot.name }}"
+  ansible.builtin.set_fact:
+    tenant_registry_harbor_new_secret: "{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}Aa1"
+  when: tenant_registry_harbor_existing | length > 0 and not tenant_registry_harbor_robot_file.stat.exists
+  no_log: true
+
+- name: "비밀값 갱신: {{ tenant.id ~ '+' ~ robot.name }}"
+  ansible.builtin.uri:
+    url: "{{ tenant_registry_harbor_api }}/robots/{{ tenant_registry_harbor_existing[0].id }}"
+    method: PATCH
+    body_format: json
+    body: { secret: "{{ tenant_registry_harbor_new_secret }}" }
+    url_username: admin
+    url_password: "{{ tenant_registry_harbor_password }}"
+    force_basic_auth: true
+    status_code: [200]
+  when: tenant_registry_harbor_existing | length > 0 and not tenant_registry_harbor_robot_file.stat.exists
+  no_log: true
+
+- name: "비밀값 저장 (0600): {{ tenant.id ~ '+' ~ robot.name }}"
+  ansible.builtin.copy:
+    dest: "{{ telos_state_dir }}/secrets/harbor-robot-{{ tenant.id }}-{{ robot.name }}.json"
+    mode: "0600"
+    content: >-
+      {{ {'username': 'robot$' ~ tenant.id ~ '+' ~ robot.name,
+          'secret': (tenant_registry_harbor_created.json.secret
+                     if (tenant_registry_harbor_created is defined and tenant_registry_harbor_created.json is defined)
+                     else tenant_registry_harbor_new_secret)} | to_nice_json }}
+  when: not tenant_registry_harbor_robot_file.stat.exists
+  no_log: true

@@ -1,0 +1,43 @@
+# 도구 설정 (ADR 0007): 기반 설정(시스템 수준)과 5단계 전 임시 팀 단위 설정.
+# Argo CD 가 도구를 설치한 뒤 실행한다. 모든 작업은 멱등이다.
+- name: Telos 도구 설정
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+    telos_profile: "{{ lookup('ansible.builtin.env', 'TELOS_PROFILE') }}"
+    telos_state_dir: "{{ lookup('ansible.builtin.env', 'TELOS_STATE_DIR') }}"
+    telos_kubeconfig: "{{ lookup('ansible.builtin.env', 'KUBECONFIG') }}"
+    telos_domain: "{{ lookup('ansible.builtin.env', 'TELOS_DOMAIN') }}"
+    telos_inventory_file: "{{ playbook_dir }}/../../profiles/{{ telos_profile }}/inventory.yaml"
+    telos_capabilities_file: "{{ playbook_dir }}/../../profiles/{{ telos_profile }}/capabilities.yaml"
+    telos_gitops_dir: "{{ lookup('ansible.builtin.env', 'TELOS_GITOPS_DIR') | default(playbook_dir ~ '/../../../telos-gitops', true) }}"
+    telos_gitops_repo_url: git@github.com:alanhakhyeonsong/telos-gitops.git
+    telos_registry_host: "harbor.{{ telos_domain }}"
+  pre_tasks:
+    - name: 인벤토리 읽기
+      ansible.builtin.set_fact:
+        telos_inventory: "{{ lookup('ansible.builtin.file', telos_inventory_file) | from_yaml }}"
+    - name: 컨텍스트 이름 계산
+      ansible.builtin.set_fact:
+        telos_clusters: >-
+          {{ telos_clusters | default([]) + [item | combine({'context': 'telos-' ~ telos_profile ~ '-' ~ item.id})] }}
+      loop: "{{ telos_inventory.clusters }}"
+    - name: Management 컨텍스트
+      ansible.builtin.set_fact:
+        telos_mgmt_context: "{{ (telos_clusters | selectattr('role', 'equalto', 'management') | first).context }}"
+    - name: 역할 선택
+      ansible.builtin.set_fact:
+        telos_capabilities: "{{ (lookup('ansible.builtin.file', telos_capabilities_file) | from_yaml).capabilities }}"
+    - name: 테넌트 목록 (telos-gitops tenants/*.yaml)
+      ansible.builtin.set_fact:
+        telos_tenants: "{{ telos_tenants | default([]) + [lookup('ansible.builtin.file', item) | from_yaml] }}"
+      loop: "{{ query('ansible.builtin.fileglob', telos_gitops_dir ~ '/tenants/*.yaml') | sort }}"
+  roles:
+    - guard
+    - role: container_registry_harbor_baseline
+      when: telos_capabilities['container-registry'].enabled and telos_capabilities['container-registry'].provider == 'harbor'
+    - role: tenant_registry_harbor
+      when: telos_capabilities['container-registry'].enabled and telos_capabilities['container-registry'].provider == 'harbor'
+    - role: tenant_scm_github
