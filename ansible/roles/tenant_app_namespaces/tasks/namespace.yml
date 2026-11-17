@@ -49,21 +49,20 @@
                     matchLabels: { kubernetes.io/metadata.name: telos-envoy-gateway }
 
 - name: "Pull secret telos-registry-pull: {{ app_target.namespace }}"
-  kubernetes.core.k8s:
-    kubeconfig: "{{ telos_kubeconfig }}"
-    context: "{{ (telos_target_clusters | selectattr('id', 'equalto', app_target.clusterId) | first).context }}"
-    state: present
-    definition:
-      apiVersion: v1
-      kind: Secret
-      metadata:
-        name: telos-registry-pull
-        namespace: "{{ app_target.namespace }}"
-        labels: { telos.io/tenant: "{{ app_target.tenant }}", telos.io/managed-by: ansible-tenant-temporary }
-      type: kubernetes.io/dockerconfigjson
-      stringData:
-        .dockerconfigjson: >-
-          {{ {'auths': {telos_registry_host: {'auth': (pull.username ~ ':' ~ pull.secret) | b64encode}}} | to_json }}
+  ansible.builtin.include_role:
+    name: secrets_handoff
+    tasks_from: register.yml
   vars:
-    pull: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/harbor-robot-' ~ app_target.tenant ~ '-pull.json') | from_json }}"
-  no_log: true
+    secrets_handoff_pull: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/harbor-robot-' ~ app_target.tenant ~ '-pull.json') | from_json }}"
+    secrets_handoff_secret:
+      name: telos-registry-pull
+      namespace: "{{ app_target.namespace }}"
+      context: "{{ (telos_target_clusters | selectattr('id', 'equalto', app_target.clusterId) | first).context }}"
+      type: kubernetes.io/dockerconfigjson
+      labels: { telos.io/tenant: "{{ app_target.tenant }}", telos.io/managed-by: ansible-tenant-temporary }
+      # 테넌트 스토어(openbao-<tenant>)만 이 경로를 읽는다
+      store: "openbao-{{ app_target.tenant }}"
+      kvPath: "tenants/{{ app_target.tenant }}/container-registry/pull"
+      data:
+        .dockerconfigjson: >-
+          {{ {'auths': {telos_registry_host: {'auth': (secrets_handoff_pull.username ~ ':' ~ secrets_handoff_pull.secret) | b64encode}}} | to_json }}

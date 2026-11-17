@@ -99,3 +99,6 @@
     - role: target_platform_addons
     - role: target_cluster_registration
     - role: tenant_app_namespaces
+    # 앞 역할들이 쌓은 비밀값을 OpenBao KV 와 ExternalSecret 으로 넘긴다 (5-1). 마지막에 둔다
+    - role: secrets_handoff
+      when: telos_capabilities['secrets'].enabled | default(false) and telos_capabilities['secrets'].provider == 'openbao'

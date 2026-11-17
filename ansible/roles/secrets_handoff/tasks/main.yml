@@ -1,0 +1,86 @@
+- name: 플랫폼 비밀값
+  ansible.builtin.include_tasks: platform.yml
+
+- name: 이관 항목
+  ansible.builtin.set_fact:
+    secrets_handoff_items: "{{ secrets_handoff_queue | default([]) }}"
+  no_log: true
+
+- name: 이관 항목 수
+  ansible.builtin.debug:
+    msg: >-
+      {{ secrets_handoff_items | map(attribute='kvPath') | unique | list | length }}개 KV 경로,
+      ExternalSecret {{ secrets_handoff_items | rejectattr('kvOnly', 'defined') | list | length }}개
+
+- name: KV 경로별 데이터 (같은 경로는 데이터가 같아야 한다)
+  ansible.builtin.set_fact:
+    secrets_handoff_kv: >-
+      {%- set kv = {} -%}
+      {%- for i in secrets_handoff_items -%}
+      {%- set _ = kv.update({i.kvPath: i.data}) -%}
+      {%- endfor -%}
+      {{ kv }}
+  no_log: true
+
+- name: 같은 KV 경로를 쓰는 항목은 데이터가 같다
+  ansible.builtin.assert:
+    that: secrets_handoff_kv[item.kvPath] == item.data
+    fail_msg: "{{ item.kvPath }} 를 쓰는 항목끼리 데이터가 다르다"
+    quiet: true
+  loop: "{{ secrets_handoff_items }}"
+  loop_control: { label: "{{ item.kvPath }}" }
+  no_log: true
+
+- name: 기반 설정 토큰 읽기
+  ansible.builtin.slurp:
+    src: "{{ secrets_handoff_state_dir }}/bootstrap-token"
+  register: secrets_handoff_token
+  no_log: true
+
+- name: OpenBao API 연결
+  ansible.builtin.include_role:
+    name: port_forward
+  vars:
+    port_forward_name: openbao-handoff
+    port_forward_namespace: telos-openbao
+    port_forward_target: svc/openbao
+    port_forward_remote_port: 8200
+
+- name: KV 쓰기
+  block:
+    - name: 현재 KV 값
+      ansible.builtin.uri:
+        url: "{{ port_forward_url }}/v1/kv/data/{{ item.key }}"
+        headers: { X-Vault-Token: "{{ secrets_handoff_token.content | b64decode | trim }}" }
+        status_code: [200, 404]
+        return_content: true
+      loop: "{{ secrets_handoff_kv | dict2items }}"
+      loop_control: { label: "{{ item.key }}" }
+      register: secrets_handoff_kv_current
+      no_log: true
+
+    - name: KV 쓰기 (다를 때만)
+      ansible.builtin.uri:
+        url: "{{ port_forward_url }}/v1/kv/data/{{ item.item.key }}"
+        method: POST
+        headers: { X-Vault-Token: "{{ secrets_handoff_token.content | b64decode | trim }}" }
+        body_format: json
+        body: { data: "{{ item.item.value }}" }
+        status_code: [200, 204]
+      loop: "{{ secrets_handoff_kv_current.results }}"
+      loop_control: { label: "{{ item.item.key }}" }
+      when: item.status == 404 or item.json.data.data != item.item.value
+      changed_when: true
+      no_log: true
+  always:
+    - name: Port-forward 정리
+      ansible.builtin.command: kill {{ port_forward_pid }}
+      changed_when: false
+      failed_when: false
+
+- name: ExternalSecret 로 넘겨받기
+  ansible.builtin.include_tasks: externalsecret.yml
+  loop: "{{ secrets_handoff_items | rejectattr('kvOnly', 'defined') | list }}"
+  loop_control:
+    loop_var: secrets_handoff_item
+    label: "{{ secrets_handoff_item.namespace ~ '/' ~ secrets_handoff_item.name }}"

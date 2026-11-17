@@ -39,30 +39,28 @@
       failed_when: false
 
 - name: Argo CD 차트 저장소 자격 증명
-  kubernetes.core.k8s:
-    kubeconfig: "{{ telos_kubeconfig }}"
-    context: "{{ telos_mgmt_context }}"
-    state: present
-    definition:
-      apiVersion: v1
-      kind: Secret
-      metadata:
-        name: repo-telos-charts
-        namespace: telos-argocd
-        labels:
-          argocd.argoproj.io/secret-type: repository
-          telos.io/managed-by: ansible
+  ansible.builtin.include_role:
+    name: secrets_handoff
+    tasks_from: register.yml
+  vars:
+    secrets_handoff_robot: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/harbor-robot-' ~ telos_chart_project ~ '-argocd.json') | from_json }}"
+    secrets_handoff_secret:
+      name: repo-telos-charts
+      namespace: telos-argocd
+      context: "{{ telos_mgmt_context }}"
       type: Opaque
-      stringData:
+      labels:
+        argocd.argoproj.io/secret-type: repository
+        telos.io/managed-by: ansible
+      store: openbao-platform
+      kvPath: platform/container-registry/charts-argocd
+      data:
         name: telos-charts
         type: helm
         enableOCI: "true"
         url: "{{ telos_registry_host }}/{{ telos_chart_project }}"
-        username: "{{ robot.username }}"
-        password: "{{ robot.secret }}"
-  vars:
-    robot: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/harbor-robot-' ~ telos_chart_project ~ '-argocd.json') | from_json }}"
-  no_log: true
+        username: "{{ secrets_handoff_robot.username }}"
+        password: "{{ secrets_handoff_robot.secret }}"
 
 # Argo CD 차트가 만든 ConfigMap 에 레지스트리 CA 키만 더한다 (공개 인증서, 프로필마다 다르므로 Git 에 두지 않는다)
 - name: Argo CD 레지스트리 CA

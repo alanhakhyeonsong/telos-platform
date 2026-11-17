@@ -1,0 +1,16 @@
+# 부트스트랩이 만든 플랫폼 비밀값. Jenkins 설치 전에 Secret 이 있어야 해서 부트스트랩(bootstrap_secrets)이 먼저 만들고,
+# OpenBao 이후에는 ESO 가 같은 이름·키로 넘겨받는다. 원본은 KV 의 break-glass 경로다 (design.md §3.13.8)
+# Argo CD 루트 저장소 키(repo-telos-gitops)는 Argo CD 가 OpenBao 를 설치하므로 부트스트랩 Secret 으로 남긴다 (순환 의존)
+- name: 플랫폼 비밀값 이관 등록
+  ansible.builtin.set_fact:
+    secrets_handoff_queue: >-
+      {{ secrets_handoff_queue | default([]) + [
+           {'name': 'jenkins-admin', 'namespace': 'telos-jenkins', 'context': telos_mgmt_context, 'type': 'Opaque',
+            'labels': {'telos.io/tenant': 'platform'}, 'store': 'openbao-platform',
+            'kvPath': 'platform/ci-engine/break-glass',
+            'data': {'jenkins-admin-user': 'admin',
+                     'jenkins-admin-password': lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/jenkins-admin')}},
+           {'name': 'harbor-admin', 'kvOnly': true, 'kvPath': 'platform/container-registry/break-glass',
+            'data': {'username': 'admin', 'password': lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/harbor-admin')}}
+         ] }}
+  no_log: true

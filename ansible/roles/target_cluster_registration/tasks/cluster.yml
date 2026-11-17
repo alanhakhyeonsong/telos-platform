@@ -71,25 +71,26 @@
       {{ (telos_app_targets | selectattr('clusterId', 'equalto', target.id) | map(attribute='namespace') | list) or ['telos-argocd'] }}
 
 - name: "Argo CD 클러스터 Secret: {{ target.id }}"
-  kubernetes.core.k8s:
-    kubeconfig: "{{ telos_kubeconfig }}"
-    context: "{{ telos_mgmt_context }}"
-    state: present
-    definition:
-      apiVersion: v1
-      kind: Secret
-      metadata:
-        name: "cluster-{{ target.id }}"
-        namespace: telos-argocd
-        labels:
-          argocd.argoproj.io/secret-type: cluster
-          telos.io/cluster-id: "{{ target.id }}"
-          telos.io/role: target
-          telos.io/environment: "{{ target.environment }}"
-          telos.io/state: active
-          telos.io/managed-by: ansible
+  ansible.builtin.include_role:
+    name: secrets_handoff
+    tasks_from: register.yml
+  vars:
+    secrets_handoff_secret:
+      name: "cluster-{{ target.id }}"
+      namespace: telos-argocd
+      context: "{{ telos_mgmt_context }}"
       type: Opaque
-      stringData:
+      labels:
+        argocd.argoproj.io/secret-type: cluster
+        telos.io/cluster-id: "{{ target.id }}"
+        telos.io/role: target
+        telos.io/environment: "{{ target.environment }}"
+        telos.io/state: active
+        telos.io/managed-by: ansible
+      store: openbao-platform
+      # 토큰 회전(Runbook R3)은 이 경로의 config 를 바꾼다
+      kvPath: "clusters/{{ target.id }}/argocd"
+      data:
         name: "{{ target.id }}"
         # 로컬 프로필: Management Pod 가 Docker 네트워크 이름으로 대상 API 에 닿는다 (API 인증서 SAN 에 포함)
         server: "https://k3d-{{ target.k3d }}-server-0:6443"
@@ -98,4 +99,3 @@
         config: >-
           {{ {'bearerToken': lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/argocd-cluster-' ~ target.id ~ '.token'),
               'tlsClientConfig': {'caData': target_cluster_registration_ca.stdout}} | to_json }}
-  no_log: true
