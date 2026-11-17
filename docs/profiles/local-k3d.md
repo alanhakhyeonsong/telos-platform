@@ -211,3 +211,6 @@ GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원�
 | 2026-11-17 | 4단계 차트·버전 | 표준 앱 차트 telos-app 0.1.0 (OCI telos-charts), alpha cert-manager v1.21.3, Envoy Gateway v1.10.0 |
 | 2026-11-17 | 게시 → 응답 변경 | 빌드 성공 후 게시 커밋까지 약 4초, 커밋 후 Alpha 반영 60초 안 (폴링 60초) |
 | 2026-11-17 | `make verify-stage4` | PASS 27, FAIL 0, 약 9분 (첫 실행 FAIL 4 는 판정 오류: 거부 문구, 롤링 업데이트 중 옛 Pod) |
+| 2026-11-17 | 5-1 차트·버전 | OpenBao 차트 0.30.6 (OpenBao 2.7.2, pebbledb), External Secrets 2.14.0 (mgmt Argo CD, alpha 부트스트랩), Jenkins 플러그인 mask-passwords 220 |
+| 2026-11-17 | 5-1 k3d 컨테이너 메모리 (빌드 없음) | 합계 약 7.8 GiB (4단계 대비 +0.6 GiB): mgmt-agent-0 3.35 GiB (+0.37, OpenBao·ESO), alpha-server-0 2.09 GiB (ESO), mgmt-server-0 2.03 GiB, mgmt-agent-1 0.26 GiB |
+| 2026-11-17 | 5-1 회귀 (게시 자격 증명 OpenBao 경로) | `verify-stage3` PASS 26, `verify-stage4` PASS 27. 빌드 기록 9건에서 push 비밀번호·auth·GitOps 키 0건, Agent Pod 에 게시 Secret 마운트 없음 |
