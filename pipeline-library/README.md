@@ -51,16 +51,28 @@ pipeline-library/
 | `GITOPS_BRANCH` | 아니오 | jnlp env | 기본 `main` |
 | `ssh_known_hosts` | 게시 시 | jnlp `/home/jenkins/.telos/gitops/known_hosts` (0444) | GitOps 호스트 키 |
 
-### Secret
+### 게시 자격 증명 (OpenBao, ADR 0016)
 
-| 이름 | type | key | 마운트 | 필수 |
-|---|---|---|---|---|
-| `telos-registry-push` | `kubernetes.io/dockerconfigjson` | `.dockerconfigjson` | buildkit `/home/user/.docker/config.json`, jnlp `/home/jenkins/.telos/registry/config.json` | 예 (Pod 시작 조건) |
-| `telos-gitops-push` | `kubernetes.io/ssh-auth` 권장 | `ssh-privatekey` | jnlp `/home/jenkins/.telos/gitops/id` (0444, jnlp 컨테이너에만 마운트) | 아니오 (`optional`, 없으면 게시 단계만 실패) |
+빌드 네임스페이스에 게시 자격 증명 Secret 을 두지 않는다. Jenkins Controller 가 OpenBao 에서 받아 **보호 브랜치 빌드의 Image·Publish 단계에만** 파일로 넘긴다 (`src/io/telos/PublishCredentials.groovy`).
 
-- `telos-gitops-push` 는 테넌트 GitOps 저장소에만 쓰기 권한이 있는 키다(deploy key 또는 GitHub App 전 단계). 빌드 컨테이너(사용자 코드가 도는 곳)에는 마운트하지 않는다.
-- `telos-registry-push` 의 robot 은 같은 digest 에 태그를 붙이려면 `push`(매니페스트 쓰기) 권한이 있어야 한다(ADR 0013).
-- 키는 0444 로 jnlp 컨테이너에만 마운트한다. Pod 수준 `securityContext`(fsGroup)는 kubernetes 플러그인이 상속 템플릿과 합칠 때 버리므로 쓰지 않는다. 사용자 빌드·테스트 코드는 build 컨테이너에서 돌아 이 키를 보지 못한다.
+| 용도 | OpenBao 경로 | 넘기는 곳 |
+|---|---|---|
+| 레지스트리 push robot | `kv/tenants/<tenant>/container-registry/ci-push` (username, password) | docker config 로 만들어 Image 단계 `DOCKER_CONFIG`, Publish 단계 `REGISTRY_AUTH_FILE` |
+| 테넌트 GitOps 쓰기 키 | `kv/tenants/<tenant>/gitops-repository/ci` (ssh-privatekey) | Publish 단계 `GITOPS_SSH_KEY` |
+
+| 규칙 | 내용 |
+|---|---|
+| 인증 | Controller ServiceAccount 의 projected 토큰(audience `openbao`, `/var/run/secrets/telos/openbao/token`)으로 `auth/jwt-telos-mgmt` 역할 `jenkins-controller` 로그인. 읽은 뒤 토큰을 폐기한다 |
+| 판정 | 자격 증명에 닿는 모든 메서드가 첫 줄에서 `Gate.allowed()` 를 확인한다 |
+| 신뢰 입력 | 테넌트는 실행 중인 빌드의 job 경로 첫 폴더, 레지스트리 호스트·OpenBao 주소는 Controller 프로세스 환경(`TELOS_REGISTRY_HOST`, `TELOS_OPENBAO_ADDR`). Pipeline 환경 변수(`JOB_NAME`, `REGISTRY_HOST`)는 `withEnv` 로 바뀌므로 쓰지 않는다 |
+| 전달 | 값은 `hudson.util.Secret` 으로만 다루고 0600 파일로 쓴다. 위치는 작업 공간(= 이미지 빌드 컨텍스트) **밖**의 형제 디렉토리 `.telos-secret-<작업 공간 이름>`. 작업 공간 안에 두면 Dockerfile 의 `COPY . .` 이 이미지에 넣는다 |
+| 마스킹 | `mask-passwords` 에 `Secret` 으로 넘긴다(비밀번호, base64 auth). 문자열 step 인자(`withEnv`, `writeFile`)는 빌드 기록에 평문이 남아 쓰지 않는다(2026-11-17 실측) |
+| 정리 | 단계 `finally` 에서 자격 증명 디렉토리를 지운다. Agent Pod 는 빌드 뒤 삭제된다 |
+| 남는 위험 | 빌드 실행 중 CPS 상태(`program.dat`, 빌드 종료 시 삭제)에 `Secret` 객체가 직렬화될 수 있다. Credentials Binding 과 같은 수준이다 |
+
+- push robot 은 같은 digest 에 태그를 붙이려면 `push`(매니페스트 쓰기) 권한이 있어야 한다(ADR 0013).
+- GitOps 호스트 키(`known_hosts`)는 공개 정보라 ConfigMap `telos-build-sources` 에서 jnlp `/home/jenkins/.telos/gitops/known_hosts` 로 마운트한다.
+- OpenBao 를 쓰지 않는 프로필(역할 `secrets` 꺼짐)은 Ansible 이 예전처럼 빌드 네임스페이스 Secret 을 만들지만, 이 라이브러리는 OpenBao 경로만 구현한다 (라이브 미검증).
 
 ## 3. 단계
 

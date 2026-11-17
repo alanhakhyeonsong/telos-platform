@@ -930,7 +930,7 @@ policies: ["team-developer"]
 
 | 용도 | 엔진 | 사용 주체 | 경로 예 |
 |---|---|---|---|
-| 정적 도구 자격 증명 (포털용 Jenkins API 토큰, Harbor robot) | KV v2 | ESO, 포털 API | `kv/platform/<tool>/<consumer>` |
+| 정적 도구 자격 증명 (포털용 Jenkins API 토큰, Harbor robot) | KV v2 | ESO, 포털 API, Jenkins Controller | `kv/platform/<역할>/<용도>`, `kv/tenants/<tenant>/<역할>/<용도>` (도구 이름을 쓰지 않는다, §3.16) |
 | Argo CD 대상 클러스터 토큰 | Kubernetes secrets engine (기한 있는 SA 토큰 발급) | 클러스터 등록 스크립트 | `k8s/<CLUSTER_ID>/argocd-deployer` |
 | PostgreSQL 계정 (Keycloak, 포털) | Database secrets engine (동적 계정) | 각 앱 | `database/creds/<app>` |
 | 이미지 서명 | Transit (cosign) | Jenkins 게시 단계 | `transit/keys/cosign-<team>` |
@@ -947,6 +947,44 @@ policies: ["team-developer"]
 | 5-1 ~ 5-3 | 기한 있는 관리자 정책 토큰 `telos-bootstrap` (로컬 0600 보관) | Keycloak OIDC auth 활성화, `telos-operators` 로그인 확인 |
 | 5-3 이후 | 운영자는 OIDC 로그인(`operate`). Ansible 기반 설정은 AppRole `telos-ansible` 로 하고, secret_id 는 운영자가 실행 직전에 발급한다(TTL 15분, 1회 사용) [확정] ([ADR 0020](adr/0020-ansible-openbao-approle.md)) | `telos-bootstrap` 토큰 revoke. root 가 필요하면 `generate-root` 로 재생성(break-glass) |
 - Kubernetes secrets engine을 쓰면 §3.3.3의 Argo CD 토큰 수동 회전을 OpenBao 발급·만료로 바꿀 수 있다. (라이브 미검증)
+
+**구현 (5-1, 2026-11-17)**
+
+| 항목 | 내용 |
+|---|---|
+| 설치 | Management `telos-openbao`, 공식 차트 0.30.6(OpenBao 2.7.2), standalone, 내장 저장소 pebbledb, injector·authDelegator 끔. 기반 설정은 Ansible `secrets_openbao_baseline` |
+| audit | 설정 파일에 선언한 파일 장치(`/openbao/audit/audit.log`). OpenBao 2.x 는 API 로 audit 장치를 만들 수 없다(실측). 바꾸면 Pod 재시작이 필요하다 |
+| 봉인 | 재시작하면 봉인된다. 로컬 프로필은 `make configure` 가 `$HOME/.telos/local/openbao/init.json`(0600)의 unseal 키로 푼다 (Runbook R5) |
+| 네트워크 | 8200 은 `telos-external-secrets`, `telos-jenkins`, ops Gateway 프록시에서만 (NetworkPolicy). alpha ESO 는 `openbao.ops.<도메인>`(ops Gateway, 프로필 CA 검증)으로 들어온다 |
+| 머신 토큰 | audience `openbao`, 로그인 토큰 10분. API 서버 기본 audience 토큰은 거부된다(실측) |
+
+KV 경로:
+
+| 경로 | 내용 | 소비자 |
+|---|---|---|
+| `kv/platform/ci-engine/break-glass` | Jenkins 관리자 (`jenkins-admin` Secret) | ESO `openbao-platform` |
+| `kv/platform/container-registry/break-glass` | Harbor 관리자 (KV 만) | Ansible (5-3 부터 AppRole) |
+| `kv/platform/container-registry/charts-argocd` | 차트 저장소 robot (`repo-telos-charts`) | ESO `openbao-platform` |
+| `kv/platform/source-control/pipeline-library` | 공유 라이브러리 읽기 키 (`scm-telos-platform`) | ESO `openbao-platform` |
+| `kv/clusters/<CLUSTER_ID>/argocd` | Argo CD 클러스터 Secret (`cluster-<id>`). 토큰 회전(R3)은 이 경로의 `config` 를 바꾼다 | ESO `openbao-platform` |
+| `kv/tenants/<tenant>/source-control/<app>` | 소스 저장소 읽기 키 (`scm-<tenant>-<app>`) | ESO `openbao-platform` |
+| `kv/tenants/<tenant>/gitops-repository/argocd-read` | 테넌트 GitOps 읽기 키 (`repo-gitops-<tenant>`) | ESO `openbao-platform` |
+| `kv/tenants/<tenant>/container-registry/pull` | 대상 클러스터 pull (`telos-registry-pull`) | ESO `openbao-<tenant>` (대상 클러스터) |
+| `kv/tenants/<tenant>/container-registry/ci-push` | 게시 push robot (username, password) | Jenkins Controller (`jenkins-publish`) |
+| `kv/tenants/<tenant>/gitops-repository/ci` | 테넌트 GitOps 쓰기 키 | Jenkins Controller (`jenkins-publish`) |
+
+- 5-1 이관은 KV 에 이관 전 Secret 의 최종 데이터를 그대로 넣었다(같은 이름·키·값을 증명하기 위해). 원시 자격 증명 단위로 다시 정리하는 것은 프로비저너(5-4)가 넘겨받을 때 한다. 게시 자격 증명은 처음부터 원시 값이다.
+- Argo CD 루트 저장소 키(`repo-telos-gitops`)는 Argo CD 가 OpenBao 를 설치하므로 부트스트랩 Secret 으로 남는다(순환 의존). 프로필 CA(`telos-ca`)는 PKI 엔진 도입 때 다룬다.
+
+ESO 스토어 (테넌트 격리):
+
+| 스토어 | 클러스터 | 쓸 수 있는 네임스페이스 | OpenBao 역할 · 정책 |
+|---|---|---|---|
+| `openbao-platform` | Management | `telos-jenkins`, `telos-argocd` | `jwt-telos-mgmt/eso-platform` · 플랫폼·클러스터 경로, 테넌트 소스·GitOps 읽기 키 |
+| `openbao-<tenant>` | 대상 클러스터 | 라벨 `telos.io/tenant=<tenant>`, `telos.io/purpose=app` | `jwt-telos-<CLUSTER_ID>/eso-<tenant>` · `kv/tenants/<tenant>/container-registry/pull`, `kv/tenants/<tenant>/apps/*` |
+
+- 테넌트 앱도 `ExternalSecret` 을 만들 수 있으므로(§3.5.1), 스토어를 테넌트마다 나누고 네임스페이스 라벨 조건과 OpenBao 정책 두 겹으로 막는다. 실측(2026-11-17): 다른 테넌트 스토어 참조는 ESO 조건에서, 같은 스토어로 다른 테넌트 경로 읽기는 OpenBao 403 으로 거부됐다.
+- 대상 클러스터의 테넌트 `platform` 스토어 이름도 `openbao-platform` 이다. Management 의 플랫폼 소비자 스토어와 클러스터가 달라 충돌하지 않지만, 문서·명령에서는 클러스터를 함께 적는다.
 
 #### 3.13.8 OSS 도구 접근 (공통 권한 체계)
 
@@ -1616,8 +1654,8 @@ kubectl --context telos-<profile>-alpha -n app-<tenant>-<app> get pods \
 **R3. 대상 클러스터 토큰 회전**
 
 1. 대상 클러스터에서 같은 SA로 새 토큰을 만든다. 기존 토큰은 아직 지우지 않는다.
-2. OpenBao의 `kv/clusters/<CLUSTER_ID>/argocd` 값을 새 토큰으로 바꾼다.
-3. Management의 클러스터 Secret을 갱신한다(ESO 동기화 또는 등록 스크립트).
+2. OpenBao `kv/clusters/<CLUSTER_ID>/argocd` 의 `config`(bearerToken)를 새 토큰으로 바꾼다. 로컬 프로필은 새 토큰 파일을 두고 `make configure` 를 돌리면 이관 역할이 KV 를 갱신한다.
+3. Management 의 클러스터 Secret 은 ESO 가 갱신한다(`ExternalSecret cluster-<id>`, 기본 1시간 주기. 즉시 반영은 `force-sync` 주석).
 4. Argo CD에서 클러스터 연결 상태와 시험 동기화를 확인한다.
 5. 확인이 끝난 뒤에만 이전 토큰을 폐기한다. 유출이 의심되면 순서를 바꿔 **먼저 폐기**하고 클러스터를 `quarantined`로 둔다.
 

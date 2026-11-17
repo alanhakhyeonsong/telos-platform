@@ -153,11 +153,11 @@ def call(Map cfg = [:]) {
               if (io.telos.Gate.allowed()) {
                 Map reg = io.telos.PublishCredentials.registry()
                 def ws = getContext(hudson.FilePath)
-                String cfg = io.telos.PublishCredentials.writeFile(ws, 'docker/config.json', reg.config)
+                String dockerConfigPath = io.telos.PublishCredentials.writeFile(ws, 'docker/config.json', reg.config)
                 try {
                   // 값은 Secret 으로만 넘긴다. 환경 변수에는 경로만 둔다 (design.md §3.13.10 E8)
                   wrap([$class: 'MaskPasswordsBuildWrapper', varPasswordPairs: [[password: reg.password], [password: reg.auth]]]) {
-                    withEnv(['TELOS_PUSH=true', "DOCKER_CONFIG=${cfg.substring(0, cfg.lastIndexOf('/'))}"]) {
+                    withEnv(['TELOS_PUSH=true', "DOCKER_CONFIG=${dockerConfigPath.substring(0, dockerConfigPath.lastIndexOf('/'))}"]) {
                       sh IMAGE_BUILD_SCRIPT
                     }
                   }
