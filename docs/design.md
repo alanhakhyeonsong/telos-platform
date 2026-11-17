@@ -61,7 +61,7 @@
 | **[확정]** | 인증은 **Keycloak(사람 ID) + OpenBao(머신 자격 증명·비밀값)** 이다. 사람과 머신 ID를 분리하고, 사용자에게 OSS 도구별 계정·토큰·kubeconfig를 발급하지 않는다. 사용자는 Keycloak 자격 증명 하나로 Telos API만 쓰고, 권한은 제품·액션·리소스 정책으로 제어한다(§3.13, [ADR 0005](adr/0005-single-credential-central-policy-iam.md)). |
 | **[확정]** | 플랫폼 네임스페이스는 `telos-<도구·역할>`, 테넌트별 플랫폼 영역은 `telos-<역할>-<tenant>`, 사용자 앱은 `app-<tenant>-<app>` 이다. 테넌트는 모든 영역에서 같은 ID로 격리한다(§3.15, ADR 0008). |
 | **[확정]** | 비밀값 배포는 **ESO(External Secrets Operator)** 로 한다. 플랫폼·테넌트 네임스페이스의 Secret 은 OpenBao 를 원본으로 ESO 가 만든다. OpenBao(5단계) 전에는 부트스트랩·임시 역할이 같은 이름·키로 Secret 을 만들고, 5단계에서 ESO 가 그대로 넘겨받는다(§3.13.7). |
-| **[확정]** | 머신의 OpenBao 인증은 **JWT auth** 다. 클러스터마다 `auth/jwt-<CLUSTER_ID>` 마운트를 두고 역할을 `<namespace>/<serviceaccount>` 에 묶는다. Kubernetes auth 와 AppRole 은 기본값으로 쓰지 않는다(§3.6, §3.13.7, [ADR 0016](adr/0016-machine-auth-and-publish-credential-path.md)). |
+| **[확정]** | 머신의 OpenBao 인증은 **JWT auth** 다. 클러스터마다 `auth/jwt-<CLUSTER_ID>` 마운트를 두고 역할을 `<namespace>/<serviceaccount>` 에 묶는다. Kubernetes auth 는 쓰지 않고, AppRole 은 클러스터 밖 Ansible 기반 설정에만 쓴다([ADR 0020](adr/0020-ansible-openbao-approle.md)) (§3.6, §3.13.7, [ADR 0016](adr/0016-machine-auth-and-publish-credential-path.md)). |
 | **[확정]** | 빌드 게시 단계의 자격 증명은 **Jenkins Controller 가 OpenBao 에서 받아** 보호 브랜치 빌드의 게시 단계에만 넘긴다. Agent Pod 는 OpenBao 인증 수단을 갖지 않는다. 판정은 SCM head 로 하고, 발급 함수마다 판정한다(§3.13.10, [ADR 0016](adr/0016-machine-auth-and-publish-credential-path.md)). |
 | **[확정]** | Keycloak 기반 설정(realm, 도구별 client, 기본 그룹)은 Ansible `community.general.keycloak_*` 모듈이, 팀 그룹과 구성원은 프로비저너가 Admin API 로 만든다(§3.14). |
 | **[확정]** | 이미지 서명은 **cosign 키 기반**이고 개인키는 OpenBao Transit 에 둔다(§3.8). keyless 는 CI 가 OIDC 신원을 발급하는 환경으로 옮길 때 다시 본다(§8.1). |
@@ -78,7 +78,7 @@
 | **[확정]** | 로그·트레이스·메트릭 보관 주기는 **30일**이다(§6.5). 감사 기록은 이 정책과 분리한다. |
 | **[확정]** | 클러스터 안 도구와 사용자 앱의 배포 정의는 **Helm 차트 + Git의 values** 로 둔다. 플랫폼 도구는 upstream 차트, 사용자 앱은 Telos 표준 앱 차트를 쓴다(§3.5, [ADR 0004](adr/0004-helm-as-default-packaging.md)). |
 | **[제안]** | 참조 VM 구성(§3.9), 단일 Jenkins Controller, BuildKit rootless, Kyverno 이미지 검증, ESO, 정책 기반 인가 모델(§3.13.4), 관측 스택 Prometheus·Grafana·Loki·Alloy (Tempo는 5단계, §6.5). |
-| **[미결정]** | 호스트와 Kubernetes 배포판, cosign 서명 호출 경로(§3.13.10 E7), 운영자 kubectl 직접 접근 규칙(§3.13.6), 감사 기록 보관 기간, Beta·Prod 승인 규칙과 RTO·RPO 수치, 서비스 메시(Istio) 도입 여부(§8.2). |
+| **[미결정]** | 호스트와 Kubernetes 배포판, 운영자 kubectl 직접 접근 규칙(§3.13.6), Beta·Prod 승인 규칙·취약점 차단 수치와 RTO·RPO 수치, 서비스 메시(Istio) 도입 여부(§8.2). |
 
 ---
 
@@ -188,7 +188,7 @@ stringData:
 | 항목 | 1차 구축 [제안] | 이후 [제안] |
 |---|---|---|
 | 토큰 종류 | `kubectl create token --duration` 으로 만든 기한 있는 토큰 (API 서버의 최대 만료 설정을 먼저 확인) | 회전을 자동화한 짧은 수명 토큰, 또는 exec 기반 인증 |
-| 회전 주기 | [미결정]. 만료 전에 수동 회전 (§7 Runbook R3) | 자동 회전과 만료 알림 |
+| 회전 주기 | 720시간 토큰을 20일마다 수동 회전 (§7 Runbook R3). 원본은 5-1 부터 OpenBao [확정] | 6-1 에서 OpenBao Kubernetes secrets engine + ESO 갱신으로 자동화, TTL 24시간 [확정] |
 | 저장 위치 | OpenBao `kv/clusters/<CLUSTER_ID>/argocd` | 동일 |
 | 금지 | Git, CI 로그, 채팅, 티켓 첨부에 토큰·kubeconfig를 남기지 않는다. 내보낸 파일은 디렉터리 0700, 파일 0600 | 동일 |
 
@@ -371,7 +371,7 @@ flowchart LR
 |---|---|---|---|---|
 | JWT auth | Alpha SA 토큰 서명을 OpenBao가 공개키로 직접 확인. 공개키는 `jwt_validation_pubkeys`로 등록 | 역방향 네트워크 경로가 없음 | Alpha SA 서명키를 바꾸면 OpenBao 설정도 갱신. 토큰 폐기는 만료까지 유효 | **채택** |
 | Kubernetes auth | ESO가 낸 SA 토큰을 OpenBao가 Alpha API의 TokenReview로 확인 | 토큰 폐기가 즉시 반영됨 | Management → Alpha API 경로와 TokenReview 계정이 하나 더 필요 | 대안 (§8.1) |
-| AppRole | role_id·secret_id 로 로그인 | Kubernetes 밖 클라이언트도 쓸 수 있음 | secret_id 라는 장기 비밀을 따로 전달해야 함(secret zero). SA 라는 신원이 이미 있는 클러스터 워크로드에는 불필요 | 기본값으로 쓰지 않음. 클러스터 밖 자동화가 생길 때 검토 |
+| AppRole | role_id·secret_id 로 로그인 | Kubernetes 밖 클라이언트도 쓸 수 있음 | secret_id 를 따로 전달해야 함(secret zero). SA 라는 신원이 이미 있는 클러스터 워크로드에는 불필요 | 클러스터 워크로드에는 쓰지 않음. 클러스터 밖 Ansible 기반 설정에만 실행마다 발급하는 secret_id 로 쓴다 ([ADR 0020](adr/0020-ansible-openbao-approle.md)) |
 
 JWT auth 운영 규칙 [제안]:
 
@@ -477,7 +477,7 @@ spec:
 | 기반 이미지 | 빌드 이미지·기반 이미지 모두 `tag@sha256:digest`로 고정 | [제안] |
 | 게시 | push 결과로 받은 **index digest**(멀티 아키텍처 매니페스트 목록의 digest)를 기록한다. 플랫폼별 digest를 기록하면 다른 아키텍처 노드에서 pull이 깨진다 | [확정] |
 | 서명 | 게시 단계에서 cosign으로 digest에 서명한다. **키 기반 서명**이고 개인키는 OpenBao Transit(대상 환경은 KMS 선택 가능)에 둔다. 테넌트별 키 `transit/keys/cosign-<tenant>`. 서명 호출 경로(Controller 대행 vs 단기 child token)는 5-2 에서 정한다(§3.13.10 E7) | [확정] |
-| SBOM | 빌드 시 SBOM을 만들어 이미지에 attestation으로 붙인다. 형식은 [미결정] | [제안] |
+| SBOM | 빌드 시 **CycloneDX JSON** SBOM 을 만들어 cosign attestation(`--type cyclonedx`)으로 이미지 digest 에 붙인다. 생성 도구는 5-2 에서 빌드 시간·메모리로 고르되, 취약점 스캐너 구축 여부와 독립적으로 동작해야 한다 | [확정] |
 | 배포 시 검증 | Alpha Kyverno가 `app-*` 네임스페이스에서 서명 검증과 digest 사용을 강제한다 | [제안] |
 
 ```yaml
@@ -726,7 +726,7 @@ flowchart LR
 | 적용 범위 | 아래 정책(태그 불변, 서명, 스캔, 보존)은 앱 이미지 프로젝트 `<tenant>` 에 건다. 캐시 프로젝트 `<tenant>-cache` 는 태그 불변·서명 강제·스캔 차단을 걸지 않고 저장 쿼터, 최근 사용 기준 보존, GC 만 둔다 | [확정] |
 | 태그 불변 | 빌드 태그·배포 태그(`*-*-*`, §4.4.1)를 덮어쓰거나 지우지 못하게 한다. `make configure` 가 테넌트 프로젝트에 규칙을 만든다 | [확정] |
 | 서명 | cosign 서명을 Harbor에 함께 저장한다. 서명 없는 이미지의 pull을 막는 프로젝트 설정을 켜서 Kyverno 검증과 이중으로 막는다 | [제안] |
-| 취약점 스캔 | push 시 스캔. 차단 기준(심각도)은 [미결정] | [제안] |
+| 취약점 스캔 | 스캐너(Trivy)는 **별도로 구축한다**(시점 미정). 구축 전에는 스캔·차단이 없다. 구축 후 기준: Alpha 는 차단 없이 표시만, Beta·Prod 는 Critical 차단 + 프로젝트별 CVE 허용 목록(만료일 필수, PR 로만 변경). Beta·Prod 수치 확정은 6-5 | [확정] (수치 제외) |
 | 보존 | 최근 N개를 남기는 보존 규칙. 현재 배포 중인 digest와 직전 정상 digest가 지워지지 않는지 6단계에서 시험한다 | [제안] |
 
 #### 3.12.3 배치
@@ -945,7 +945,7 @@ policies: ["team-developer"]
 |---|---|---|
 | init 직후 | root 토큰 (관리자 정책 토큰 발급에만 사용) | 관리자 정책 토큰 발급 후 root revoke |
 | 5-1 ~ 5-3 | 기한 있는 관리자 정책 토큰 `telos-bootstrap` (로컬 0600 보관) | Keycloak OIDC auth 활성화, `telos-operators` 로그인 확인 |
-| 5-3 이후 | 운영자 OIDC 로그인. 자동 실행은 별도 머신 신원 [미결정] | `telos-bootstrap` 토큰 revoke. root 가 필요하면 `generate-root` 로 재생성(break-glass) |
+| 5-3 이후 | 운영자는 OIDC 로그인(`operate`). Ansible 기반 설정은 AppRole `telos-ansible` 로 하고, secret_id 는 운영자가 실행 직전에 발급한다(TTL 15분, 1회 사용) [확정] ([ADR 0020](adr/0020-ansible-openbao-approle.md)) | `telos-bootstrap` 토큰 revoke. root 가 필요하면 `generate-root` 로 재생성(break-glass) |
 - Kubernetes secrets engine을 쓰면 §3.3.3의 Argo CD 토큰 수동 회전을 OpenBao 발급·만료로 바꿀 수 있다. (라이브 미검증)
 
 #### 3.13.8 OSS 도구 접근 (공통 권한 체계)
@@ -972,7 +972,7 @@ policies: ["team-developer"]
 | 개발자 | Keycloak 팀 그룹 | 기본 `none`. `developer-viewer` 를 연 도구만 팀 범위 `read` |
 | 포털 API | 도구별 머신 계정, 조회용·실행용 분리, 전 테넌트 공유 | `operate` (도구별로 다름, §3.11.4) |
 | 프로비저너 | 도구별 머신 계정 | `configure` (팀 단위 오브젝트만) |
-| Ansible 기반 설정 | 도구 관리자 자격 증명 | `admin` (실행 시점에만) |
+| Ansible 기반 설정 | AppRole `telos-ansible`(실행마다 secret_id, [ADR 0020](adr/0020-ansible-openbao-approle.md))로 OpenBao 에서 도구 관리자 자격 증명을 읽는다 | `admin` (실행 시점에만) |
 | CI·CD 머신, 테넌트 robot | 클러스터 SA (ADR 0016), 테넌트 robot (ADR 0011·0015) | 하는 일 단위, 테넌트 범위 |
 
 **규칙**
@@ -980,6 +980,7 @@ policies: ["team-developer"]
 - 사람의 최대 수준은 `operate` 다. `configure` 와 `admin` 은 사람 계정에 매핑하지 않는다.
 - 운영자 그룹은 두 단계(`telos-viewers`, `telos-operators`)로 모든 도구에 같은 모양으로 매핑한다. 매핑 값은 Ansible 기반 설정의 변수로 고정한다.
 - 포털 도구 계정은 도구마다 조회용·실행용 하나씩이고 전 테넌트가 공유한다. 테넌트 구분은 포털 평가기(§3.13.4)가 한다. 테넌트 범위가 여러 조직으로 정해지면 테넌트별 계정을 다시 검토한다.
+- break-glass 자격 증명은 꺼낼 때마다 사용 후 회전하고, 쓰지 않아도 180일마다 회전한다.
 - 도구 로컬 관리자는 break-glass 계정 하나만 남긴다. 끌 수 있는 도구는 평시에 끈다(Argo CD `admin.enabled: false`, Jenkins 는 OIDC 전환 후 escape hatch). 끌 수 없는 도구(Harbor, Grafana)는 로그인 폼을 숨기거나 비밀번호를 OpenBao 에 두고 회전한다.
 - Harbor 운영자 조회는 시스템 관리자 지정이 아니라, 프로비저너가 테넌트 프로젝트마다 운영자 그룹을 멤버(`limitedGuest`·`guest`)로 추가해 구현한다.
 
@@ -1000,7 +1001,7 @@ policies: ["team-developer"]
 
 | 기록 | 출처 | 보관 |
 |---|---|---|
-| 포털 요청 (사용자, 액션, TRN, 판정, 일치 정책, 요청 ID, 하위 호출) | 포털 DB | 관측 데이터 보관 주기(30일)와 분리. 기간은 [미결정], 1년 제안 |
+| 포털 요청 (사용자, 액션, TRN, 판정, 일치 정책, 요청 ID, 하위 호출) | 포털 DB | 관측 데이터 보관 주기(30일)와 분리. **1년** [확정] |
 | 로그인·토큰 발급 | Keycloak 이벤트 | 위와 같음 |
 | 비밀값 접근 | OpenBao audit device | 위와 같음 |
 | Kubernetes API 요청 | k3s 감사 로그 | 위와 같음 |
@@ -1061,7 +1062,7 @@ sequenceDiagram
 | E4 | 태그, release·hotfix 브랜치 | 1차는 `main` 만. 확장은 프로비저너 설정으로 |
 | E5 | 포털 빌드 요청, 파라미터 빌드 | 브랜치·SHA 파라미터를 받지 않는다 |
 | E6 | Controller 권한 크기 | 단일 Controller 유지. 사용자 코드 → Controller 경로는 샌드박스가 막는다(실측). 남는 위험(라이브러리 결함, Replay, 스크립트 콘솔)은 라이브러리 PR 리뷰와 E3 로 줄인다. 테넌트 범위가 여러 조직이면 다시 검토 |
-| E7 | cosign 서명 경로 | Controller 대행 vs Transit 서명 전용 단기 child token. 5-2 에서 정한다 [미결정] |
+| E7 | cosign 서명 경로 | 방향 [확정]: **Controller 대행 서명**. trusted 라이브러리가 페이로드를 만들고 Controller 신원으로 Transit `sign` 을 호출해, 게시 컨테이너는 `cosign attach signature` 만 한다. Agent 에는 OpenBao 자격 증명이 가지 않는다. 페이로드·서명 형식·attach 흐름은 5-2 실측으로 확정하고, 실패하면 Transit 서명 전용 단기 child token(TTL 5분, 사용 횟수 제한)으로 내려간다 (라이브 미검증) |
 | E8 | 전달, 실패·중단 | 0600 임시 파일로 전달하고 단계 끝에 지운다. 게시 컨테이너는 플랫폼 스크립트만 실행한다(`withEnv` 값은 그 컨테이너 모든 프로세스가 읽음, 실측). 로그 마스킹은 `mask-passwords` 플러그인에 `Secret` 객체로 넘긴다. 값은 trusted 라이브러리의 NonCPS OpenBao 클라이언트가 받아 `Secret` 으로만 보관하고, `getContext(hudson.FilePath)` 원격 쓰기로 0600 파일을 만든다. `withEnv`·`writeFile`·문자열 인자는 빌드 기록에 값이 남으므로 쓰지 않는다. `hashicorp-vault-plugin` 은 쓰지 않는다(스토어 자격 증명이 모든 빌드에 열림) [확정] (2026-11-17 실측, [reviews/publish-credential-gate.md](reviews/publish-credential-gate.md) §4.1) |
 
 ### 3.14 플랫폼 도구 수명과 내부 설정 소유
@@ -1633,7 +1634,7 @@ kubectl --context telos-<profile>-alpha -n app-<tenant>-<app> get pods \
 1. **초기화**: `bao operator init` 으로 unseal 키와 root 토큰을 받는다. 로컬 프로필은 `$HOME/.telos/local/openbao/` (0700, 파일 0600)에 둔다. 대상 환경은 unseal 키를 여러 보관자에게 나누고 root 토큰과 다른 곳에 둔다. 화면·로그·셸 기록에 남기지 않는다.
 2. **관리자 정책 토큰 발급**: root 로 정책 `telos-bootstrap`(인증 마운트·엔진·플랫폼 정책 관리)과 그 정책의 기한 있는 토큰을 만든다. 이후 Ansible 기반 설정은 이 토큰만 쓴다.
 3. **root 폐기**: `bao token revoke` 로 root 토큰을 폐기하고 로컬 사본을 지운다.
-4. **Keycloak 이후 전환 (5-3)**: OIDC auth 마운트를 켜고 `telos-operators` 그룹에 운영 정책을 묶는다. 운영자 OIDC 로그인을 확인한 뒤 `telos-bootstrap` 토큰을 폐기한다.
+4. **Keycloak 이후 전환 (5-3)**: OIDC auth 마운트를 켜고 `telos-viewers`·`telos-operators` 그룹에 정책을 묶는다. AppRole `telos-ansible` 을 만들고 secret_id 발급 권한만 `telos-operators` 에 준다(ADR 0020). 운영자 OIDC 로그인과 AppRole 로 Ansible 재실행(`changed=0`)을 확인한 뒤 `telos-bootstrap` 토큰을 폐기한다.
 5. **root 가 다시 필요할 때**: `bao operator generate-root` 로 unseal 키 보관자 정족수를 모아 재생성한다. break-glass(R2)처럼 기록을 먼저 열고, 작업 후 즉시 폐기한다.
 
 ---
@@ -1667,15 +1668,9 @@ kubectl --context telos-<profile>-alpha -n app-<tenant>-<app> get pods \
 | 대상 환경(`target` 프로필) 호스트·배포판 | 빠른 로컬 검증은 k3d·kind, VM 참조 구성은 k3s, 노드·CNI 운영까지 직접 맡으면 kubeadm, 클라우드는 관리형(EKS 등). 실제 배포 대상이 정해지면 그 환경의 운영 주체·네트워크·스토리지에 맞춘다 |
 | Terraform 원격 백엔드 | 대상 클라우드가 정해지면 그 클라우드의 Object Storage + 잠금. 상태 접근 권한과 암호화를 먼저 정한다 |
 | Harbor 저장소와 볼륨 | 저장 이미지 수, 백업 공간, 노드 이동 필요성으로 StorageClass와 이미지 저장소(볼륨 또는 S3 호환 저장소)를 정한다 |
-| Harbor 취약점 차단 기준 | 차단 심각도와 예외 절차. 너무 엄격하면 기반 이미지 때문에 배포가 계속 막힌다 |
-| 플랫폼 애드온 설치 주체 | §3.3.2 1안(부트스트랩 스크립트)과 2안(Argo CD 플랫폼 SA) 중 선택. 드리프트 가시성과 권한 크기를 비교 |
-| 토큰 회전 주기 | 수동 회전 부담과 유출 시 노출 기간을 비교. 자동화 전까지는 짧게 잡지 않는다 |
-| cosign 서명 경로 (§3.13.10 E7) | Controller 대행 서명 vs 게시 컨테이너에 Transit 서명 전용 단기 child token. Agent → OpenBao 경로 필요 여부. 5-2 |
+| Beta·Prod 취약점 차단 수치 | 스캐너(Trivy) 별도 구축 후, 6-5. 차단 심각도 Critical 을 출발점으로 기반 이미지 CVE 로 배포가 막히는 빈도와 허용 목록 운영 부담을 본다 |
 | 운영자 kubectl 직접 접근 규칙 | §3.13.6 표. 기본 조회 전용, 권한 상승은 break-glass, 사람별 신원과 감사. kubectl OIDC 도입(6단계 이후)과 Beta·Prod 등록 전에 정한다 |
-| OpenBao 자동 실행 신원 (5-3 이후) | Keycloak 이후 Ansible 기반 설정을 사람 OIDC 로 돌릴지, 별도 머신 신원(클러스터 안 Job 의 JWT 역할 등)을 둘지. 무인 재실행 필요성으로 정한다 |
 | 선택 역할의 구현체 | `package-repository`(Nexus 에디션 상한), `code-quality`(SonarQube 에디션) 채택 여부와 시점 (§3.16.4) |
 | 환경별 승인 | Beta·Prod 보호 브랜치 승인자, Prod 자동 동기화·prune 허용 여부. 기준은 배포 속도, 변경 감사, 장애 영향 범위 |
 | 동시 빌드·가용성 | 대표 프로젝트의 빌드 시간과 자원 피크로 동시 실행 한도 결정. Beta·Prod는 RTO·RPO 수치부터 정하고 제어 평면·워커·저장소 중복성을 산정 |
-| SBOM 형식 | 사용할 취약점 스캐너와 어드미션 도구가 읽는 형식으로 결정 |
 | 서비스 메시 (Istio) | 지금은 도입하지 않는다. 첫 워크로드가 상태 없는 서비스 하나이고, 서비스 간 통신 제한은 NetworkPolicy로 이미 집행된다(1단계 검증). 도입 조건: Beta·Prod 등록 시 서비스 간 mTLS 의무화나 트래픽 비율 카나리가 요구사항이 될 때. 도입한다면 대상 클러스터에만 ambient 모드로 넣고, Management(CI)에는 넣지 않는다(sidecar가 Agent Pod 종료를 막을 위험). 대비로 Ingress는 Gateway API 구현체로 고르고, 카나리만 필요하면 Argo Rollouts를 먼저 검토한다 |
-| 감사 기록 보관 기간 | 1년 제안. 저장 용량과 사고 조사 소급 기간으로 정한다 |

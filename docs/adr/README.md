@@ -19,10 +19,11 @@
 | [0013](0013-image-tag-policy.md) | 이미지 태그는 빌드 태그와 배포 태그(불변), 배포 기준은 digest | 채택 |
 | [0014](0014-standard-app-chart-contract.md) | 표준 앱 차트 계약: 유형 하나의 차트, 플랫폼 주입 값, 고정된 보안 기본값 | 채택 |
 | [0015](0015-build-cache-layers.md) | 빌드 캐시: 의존성은 PVC 와 프록시 둘 다, 레이어 캐시는 테넌트 캐시 전용 프로젝트 | 채택 |
-| [0016](0016-machine-auth-and-publish-credential-path.md) | 머신의 OpenBao 인증은 JWT auth, 게시 자격 증명은 Jenkins Controller 가 SCM head 로 판정해 넘긴다 | 채택 |
+| [0016](0016-machine-auth-and-publish-credential-path.md) | 머신의 OpenBao 인증은 JWT auth, 게시 자격 증명은 Jenkins Controller 가 SCM head 로 판정해 넘긴다 | 채택 (0020 이 AppRole 예외) |
 | [0017](0017-tool-access-model.md) | OSS 도구 권한은 공통 권한 수준과 주체 분류로 맞추고, 개발자 조회는 정책에서 파생한 확장 슬롯으로만 연다 | 채택 |
 | [0018](0018-portal-stack-and-scm-ports.md) | 포털은 React·TypeScript, Kotlin·Spring Boot 4.1, 헥사고날 Port & Adapter 로 만들고 Git 벤더 중립을 지킨다 | 채택 |
 | [0019](0019-single-organization-tenancy.md) | 테넌트 범위는 단일 조직이고, 여러 조직 전환 여지는 테넌트 정의 필드와 Port 로 남긴다 | 채택 |
+| [0020](0020-ansible-openbao-approle.md) | Ansible 기반 설정은 OpenBao AppRole 로 하고, secret_id 는 운영자가 실행마다 발급한다 | 채택 |
 
 ## 형식
 

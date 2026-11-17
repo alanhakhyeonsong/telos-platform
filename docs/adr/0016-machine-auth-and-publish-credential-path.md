@@ -22,7 +22,7 @@ ADR 0005 는 사람(Keycloak)과 머신(OpenBao)의 신원을 나눴지만, 머�
 | 방식 | JWT auth. 클러스터마다 마운트 `auth/jwt-<CLUSTER_ID>`, 공개키는 `jwt_validation_pubkeys` |
 | 역할 단위 | `<namespace>/<serviceaccount>` |
 | 토큰 | OpenBao 전용 `audience`, projected 토큰 수명 10분 수준 |
-| 쓰지 않는 것 | Kubernetes auth(OpenBao → 대상 API 경로가 생김), AppRole(secret_id 라는 장기 비밀이 생김) |
+| 쓰지 않는 것 | Kubernetes auth(OpenBao → 대상 API 경로가 생김), 클러스터 워크로드의 AppRole(secret_id 라는 장기 비밀이 생김). 클러스터 밖 Ansible 기반 설정은 예외로 실행마다 발급하는 secret_id 를 쓴다(ADR 0020) |
 | 부트스트랩 | init 직후 root 로 기한 있는 `telos-bootstrap` 토큰을 만들고 root 를 폐기한다. Keycloak 이후 운영자 OIDC 로 넘기고 `telos-bootstrap` 도 폐기한다 (design.md Runbook R5) |
 
 **게시 자격 증명 경로**
