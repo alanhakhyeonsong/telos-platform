@@ -74,7 +74,7 @@ case "$GITOPS_REPO" in
     log "로컬 저장소 모드: SSH 설정을 건너뛴다"
     ;;
   *)
-    [ -s "$GITOPS_SSH_KEY" ] || die "GitOps 쓰기 키가 없다 (Secret telos-gitops-push, key ssh-privatekey)"
+    [ -s "$GITOPS_SSH_KEY" ] || die "GitOps 쓰기 키가 없다 (OpenBao kv/tenants/<tenant>/gitops-repository/ci, 라이브러리가 GITOPS_SSH_KEY 로 넘긴다)"
     [ -s "$GITOPS_KNOWN_HOSTS" ] || die "known_hosts 가 없다 (ConfigMap telos-build-sources, key ssh_known_hosts)"
     # 끝 줄바꿈이 없는 키는 OpenSSH 가 읽지 못한다(Secret 을 만든 도구에 따라 빠진다). 사본에 줄바꿈을 보장한다
     ( umask 077 && cp "$GITOPS_SSH_KEY" "$WORK/id" && { [ -z "$(tail -c 1 "$WORK/id")" ] || echo >> "$WORK/id"; } )

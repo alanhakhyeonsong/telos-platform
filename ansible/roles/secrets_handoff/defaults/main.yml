@@ -1,5 +1,5 @@
 # 비밀값 이관 (5-1, design.md §3.13.7): 다른 역할이 secrets_handoff_queue 에 항목을 쌓고, 이 역할이 마지막에 처리한다.
-# 항목: {name, namespace, context, store, kvPath, data(최종 Secret 데이터), type, labels, kvOnly(선택)}
+# 항목: {name, namespace, context, store, kvPath, data(최종 Secret 데이터), type, labels, kvOnly·kvData·removeWhenHandedOff(선택)}
 # - KV(kv/<kvPath>)에 data 를 그대로 쓴다(다를 때만). 키·값이 이관 전 Secret 과 같게 하기 위해서다
 # - ExternalSecret 이 같은 이름·키로 Secret 을 넘겨받는다. 이관 전후 데이터를 비교해 같음을 확인한다
 # - kvOnly 항목은 KV 에만 쓴다 (break-glass 비밀번호처럼 Kubernetes Secret 이 없는 것)

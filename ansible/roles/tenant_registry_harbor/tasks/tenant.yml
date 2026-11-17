@@ -34,22 +34,25 @@
           [registry."{{ telos_registry_host }}"]
             ca = ["/etc/telos/ca.crt"]
 
+# 게시 자격 증명. OpenBao 를 쓰면 빌드 네임스페이스 Secret 을 두지 않고 Jenkins Controller 가 게시 단계에만 넘긴다 (ADR 0016)
 - name: "빌드 네임스페이스 push 자격 증명 telos-registry-push: {{ tenant.id }}"
-  kubernetes.core.k8s:
-    kubeconfig: "{{ telos_kubeconfig }}"
-    context: "{{ telos_mgmt_context }}"
-    state: present
-    definition:
-      apiVersion: v1
-      kind: Secret
-      metadata:
-        name: telos-registry-push
-        namespace: "telos-build-{{ tenant.id }}"
-        labels: { telos.io/tenant: "{{ tenant.id }}", telos.io/managed-by: ansible-tenant-temporary }
-      type: kubernetes.io/dockerconfigjson
-      stringData:
-        .dockerconfigjson: >-
-          {{ {'auths': {telos_registry_host: {'auth': (push.username ~ ':' ~ push.secret) | b64encode}}} | to_json }}
+  ansible.builtin.include_role:
+    name: secrets_handoff
+    tasks_from: register.yml
   vars:
-    push: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/harbor-robot-' ~ tenant.id ~ '-ci-push.json') | from_json }}"
-  no_log: true
+    secrets_handoff_push: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/harbor-robot-' ~ tenant.id ~ '-ci-push.json') | from_json }}"
+    secrets_handoff_secret:
+      name: telos-registry-push
+      namespace: "telos-build-{{ tenant.id }}"
+      context: "{{ telos_mgmt_context }}"
+      type: kubernetes.io/dockerconfigjson
+      labels: { telos.io/tenant: "{{ tenant.id }}", telos.io/managed-by: ansible-tenant-temporary }
+      kvOnly: true
+      removeWhenHandedOff: true
+      kvPath: "tenants/{{ tenant.id }}/container-registry/ci-push"
+      kvData:
+        username: "{{ secrets_handoff_push.username }}"
+        password: "{{ secrets_handoff_push.secret }}"
+      data:
+        .dockerconfigjson: >-
+          {{ {'auths': {telos_registry_host: {'auth': (secrets_handoff_push.username ~ ':' ~ secrets_handoff_push.secret) | b64encode}}} | to_json }}

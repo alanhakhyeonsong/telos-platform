@@ -8,9 +8,9 @@ spec:
       # 게시 단계(publish.sh, oci-tag.sh)만 쓴다: GITOPS_REPO, DEPLOY_ENV, GITOPS_BRANCH, REGISTRY_HOST
       envFrom:
         - configMapRef: { name: telos-build-sources }
+      # 게시 자격 증명은 마운트하지 않는다. Jenkins Controller 가 OpenBao 에서 받아 게시 단계에만 파일로 넘긴다 (ADR 0016)
       volumeMounts:
-        - { name: gitops-push, mountPath: /home/jenkins/.telos/gitops, readOnly: true }
-        - { name: registry-push, mountPath: /home/jenkins/.telos/registry, readOnly: true }
+        - { name: gitops-known-hosts, mountPath: /home/jenkins/.telos/gitops, readOnly: true }
         - { name: build-sources, mountPath: /home/jenkins/.telos/ca.crt, subPath: ca.crt, readOnly: true }
     # @@BUILD_CONTAINER@@
     - name: buildkit
@@ -19,7 +19,7 @@ spec:
       args: ["infinity"]
       env:
         - { name: BUILDKITD_FLAGS, value: "--oci-worker-no-process-sandbox --config /etc/buildkit/buildkitd.toml" }
-        - { name: DOCKER_CONFIG, value: /home/user/.docker }
+        # DOCKER_CONFIG 는 보호 브랜치 빌드의 Image 단계에서만 라이브러리가 지정한다 (자격 증명 파일 경로)
         # 레지스트리 토큰은 buildctl 클라이언트가 받는다. buildkitd.toml 의 ca 는 클라이언트에 적용되지 않으므로 SSL_CERT_DIR 로 같은 CA 를 준다
         - { name: SSL_CERT_DIR, value: /etc/telos }
       envFrom:
@@ -35,29 +35,15 @@ spec:
       volumeMounts:
         - { name: build-sources, mountPath: /etc/buildkit/buildkitd.toml, subPath: buildkitd.toml }
         - { name: build-sources, mountPath: /etc/telos/ca.crt, subPath: ca.crt }
-        - { name: registry-push, mountPath: /home/user/.docker }
         - { name: buildkit-state, mountPath: /home/user/.local/share/buildkit }
   volumes:
     - name: build-sources
       configMap: { name: telos-build-sources }
-    - name: registry-push
-      secret:
-        secretName: telos-registry-push
-        items: [{ key: .dockerconfigjson, path: config.json }]
-    # GitOps 쓰기 키와 known_hosts. 둘 다 optional 이라 없어도 Pod 는 뜨고, 게시 단계에서만 실패한다
-    - name: gitops-push
-      projected:
-        # 0444. Pod 수준 securityContext(fsGroup)는 kubernetes 플러그인이 템플릿을 합칠 때 버린다(실측).
-        # 이 볼륨은 jnlp 컨테이너에만 마운트되고, 사용자 빌드·테스트 코드는 build 컨테이너에서 돌아 보지 못한다
-        defaultMode: 292
-        sources:
-          - secret:
-              name: telos-gitops-push
-              optional: true
-              items: [{ key: ssh-privatekey, path: id, mode: 292 }]          # 0444, jnlp 컨테이너 전용
-          - configMap:
-              name: telos-build-sources
-              optional: true
-              items: [{ key: ssh_known_hosts, path: known_hosts, mode: 292 }] # 0444
+    # GitOps 호스트 키 (공개 정보)
+    - name: gitops-known-hosts
+      configMap:
+        name: telos-build-sources
+        optional: true
+        items: [{ key: ssh_known_hosts, path: known_hosts }]
     - name: buildkit-state
       emptyDir: {}

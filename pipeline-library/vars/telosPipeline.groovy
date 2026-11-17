@@ -7,6 +7,22 @@
 
 // 툴체인별 Pod 조각, 테스트·패키지 명령, 테스트 결과 경로 (design.md §3.7.1)
 // FORCE_TEST_FAILURE 는 gradle 만 받는다 (샘플 앱의 telos.failTest 속성). 다른 툴체인은 무시한다
+// 이미지 빌드 (BuildKit, 멀티 아키텍처). push 여부는 TELOS_PUSH, 레지스트리 자격 증명은 DOCKER_CONFIG(판정 통과 시에만)
+@groovy.transform.Field
+final String IMAGE_BUILD_SCRIPT = '''
+  set -eu
+  IMAGE="${REGISTRY_HOST}/${REGISTRY_PROJECT}/${APP}"
+  buildctl-daemonless.sh build \\
+    --frontend dockerfile.v0 \\
+    --local context=. --local dockerfile=. \\
+    --opt platform=linux/amd64,linux/arm64 \\
+    --opt build-arg:TELOS_SOURCE_SHA="${SOURCE_SHA}" \\
+    --opt build-arg:TELOS_BUILD_ID="${BUILD_TAG}" \\
+    --opt build-arg:TELOS_BUILD_TIME="${BUILD_TIME}" \\
+    --output type=image,name="${IMAGE}:${IMAGE_TAG}",push="${TELOS_PUSH}",oci-mediatypes=true \\
+    --metadata-file image-metadata.json
+'''
+
 @groovy.transform.Field
 final Map TOOLCHAINS = [
   gradle: [
@@ -132,21 +148,27 @@ def call(Map cfg = [:]) {
       stage('Image') {
         steps {
           container('buildkit') {
-            // push 여부는 쓰는 시점에 다시 판정한다. 값은 true/false 뿐이라 기록에 남아도 된다
-            withEnv(["TELOS_PUSH=${io.telos.Gate.allowed()}"]) {
-            sh '''
-              set -eu
-              IMAGE="${REGISTRY_HOST}/${REGISTRY_PROJECT}/${APP}"
-              buildctl-daemonless.sh build \
-                --frontend dockerfile.v0 \
-                --local context=. --local dockerfile=. \
-                --opt platform=linux/amd64,linux/arm64 \
-                --opt build-arg:TELOS_SOURCE_SHA="${SOURCE_SHA}" \
-                --opt build-arg:TELOS_BUILD_ID="${BUILD_TAG}" \
-                --opt build-arg:TELOS_BUILD_TIME="${BUILD_TIME}" \
-                --output type=image,name="${IMAGE}:${IMAGE_TAG}",push="${TELOS_PUSH}",oci-mediatypes=true \
-                --metadata-file image-metadata.json
-            '''
+            script {
+              // push 와 자격 증명은 쓰는 시점에 다시 판정한다 (io.telos.Gate, ADR 0016)
+              if (io.telos.Gate.allowed()) {
+                Map reg = io.telos.PublishCredentials.registry()
+                def ws = getContext(hudson.FilePath)
+                String cfg = io.telos.PublishCredentials.writeFile(ws, 'docker/config.json', reg.config)
+                try {
+                  // 값은 Secret 으로만 넘긴다. 환경 변수에는 경로만 둔다 (design.md §3.13.10 E8)
+                  wrap([$class: 'MaskPasswordsBuildWrapper', varPasswordPairs: [[password: reg.password], [password: reg.auth]]]) {
+                    withEnv(['TELOS_PUSH=true', "DOCKER_CONFIG=${cfg.substring(0, cfg.lastIndexOf('/'))}"]) {
+                      sh IMAGE_BUILD_SCRIPT
+                    }
+                  }
+                } finally {
+                  io.telos.PublishCredentials.cleanup(ws)
+                }
+              } else {
+                withEnv(['TELOS_PUSH=false']) {
+                  sh IMAGE_BUILD_SCRIPT
+                }
+              }
             }
           }
         }
@@ -176,15 +198,28 @@ def call(Map cfg = [:]) {
               writeFile file: '.telos/publish.sh', text: libraryResource('io/telos/publish.sh')
               writeFile file: '.telos/oci-tag.sh', text: libraryResource('io/telos/oci-tag.sh')
               sh 'chmod 0755 .telos/publish.sh .telos/oci-tag.sh && rm -f deploy.json'
-              withEnv([
-                "IMAGE=${env.IMAGE_REPO}",
-                "DIGEST=${env.IMAGE_DIGEST}",
-                "BUILD_ID_TEXT=${env.BUILD_TAG}",
-                'REGISTRY_AUTH_FILE=/home/jenkins/.telos/registry/config.json',
-                'REGISTRY_CA_FILE=/home/jenkins/.telos/ca.crt',
-              ]) {
-                // GITOPS_REPO, GITOPS_BRANCH, DEPLOY_ENV 는 telos-build-sources 에서 jnlp 환경으로 들어온다
-                sh '.telos/publish.sh'
+              Map reg = io.telos.PublishCredentials.registry()
+              def key = io.telos.PublishCredentials.gitopsKey()
+              def ws = getContext(hudson.FilePath)
+              String authFile = io.telos.PublishCredentials.writeFile(ws, 'registry/config.json', reg.config)
+              String keyFile = io.telos.PublishCredentials.writeFile(ws, 'gitops/id', key)
+              try {
+                wrap([$class: 'MaskPasswordsBuildWrapper', varPasswordPairs: [[password: reg.password], [password: reg.auth]]]) {
+                  withEnv([
+                    "IMAGE=${env.IMAGE_REPO}",
+                    "DIGEST=${env.IMAGE_DIGEST}",
+                    "BUILD_ID_TEXT=${env.BUILD_TAG}",
+                    "REGISTRY_AUTH_FILE=${authFile}",
+                    'REGISTRY_CA_FILE=/home/jenkins/.telos/ca.crt',
+                    "GITOPS_SSH_KEY=${keyFile}",
+                    'GITOPS_KNOWN_HOSTS=/home/jenkins/.telos/gitops/known_hosts',
+                  ]) {
+                    // GITOPS_REPO, GITOPS_BRANCH, DEPLOY_ENV 는 telos-build-sources 에서 jnlp 환경으로 들어온다
+                    sh '.telos/publish.sh'
+                  }
+                }
+              } finally {
+                io.telos.PublishCredentials.cleanup(ws)
               }
               if (fileExists('deploy.json')) {
                 archiveArtifacts artifacts: 'deploy.json', fingerprint: true

@@ -1,5 +1,7 @@
 # 다른 역할이 include_role(tasks_from: register.yml)로 부른다. 비밀값 Secret 하나를 정의하는 곳이 한 군데가 되게 한다.
 # secrets_handoff_secret: {name, namespace, context, type, labels, data, store, kvPath}
+#   kvOnly: true 이면 ESO 로 넘기지 않고 KV 에만 쓴다. kvData 가 있으면 KV 에는 그 값을 쓴다 (예: 원시 username·password)
+#   removeWhenHandedOff: true 이면 KV 에 넘긴 뒤 기존 Secret 을 지운다 (게시 자격 증명, ADR 0016)
 # - 역할 secrets 가 켜져 있으면: 이관 항목으로 쌓는다. 마지막에 secrets_handoff 역할이 KV 와 ExternalSecret 으로 처리한다
 # - 꺼져 있으면: 지금까지처럼 Secret 을 직접 만든다
 - name: "이관 등록: {{ secrets_handoff_secret.namespace ~ '/' ~ secrets_handoff_secret.name }}"
@@ -7,6 +9,17 @@
     secrets_handoff_queue: "{{ secrets_handoff_queue | default([]) + [secrets_handoff_secret] }}"
   when: telos_capabilities['secrets'].enabled | default(false)
   no_log: true
+
+- name: "기존 Secret 제거 (OpenBao 로 넘긴 게시 자격 증명): {{ secrets_handoff_secret.namespace ~ '/' ~ secrets_handoff_secret.name }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ secrets_handoff_secret.context }}"
+    state: absent
+    api_version: v1
+    kind: Secret
+    namespace: "{{ secrets_handoff_secret.namespace }}"
+    name: "{{ secrets_handoff_secret.name }}"
+  when: (telos_capabilities['secrets'].enabled | default(false)) and (secrets_handoff_secret.removeWhenHandedOff | default(false))
 
 - name: "Secret 직접 생성 (secrets 역할 꺼짐): {{ secrets_handoff_secret.namespace ~ '/' ~ secrets_handoff_secret.name }}"
   kubernetes.core.k8s:

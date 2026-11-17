@@ -17,14 +17,14 @@
     secrets_handoff_kv: >-
       {%- set kv = {} -%}
       {%- for i in secrets_handoff_items -%}
-      {%- set _ = kv.update({i.kvPath: i.data}) -%}
+      {%- set _ = kv.update({i.kvPath: i.kvData | default(i.data)}) -%}
       {%- endfor -%}
       {{ kv }}
   no_log: true
 
 - name: 같은 KV 경로를 쓰는 항목은 데이터가 같다
   ansible.builtin.assert:
-    that: secrets_handoff_kv[item.kvPath] == item.data
+    that: secrets_handoff_kv[item.kvPath] == (item.kvData | default(item.data))
     fail_msg: "{{ item.kvPath }} 를 쓰는 항목끼리 데이터가 다르다"
     quiet: true
   loop: "{{ secrets_handoff_items }}"
