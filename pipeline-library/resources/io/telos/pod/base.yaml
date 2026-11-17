@@ -21,6 +21,9 @@ spec:
       env:
         - { name: SSL_CERT_FILE, value: /etc/telos/ca.crt }
         - { name: XDG_CACHE_HOME, value: /tmp/syft-cache }
+        # 파일 목록(component type file)을 빼고 패키지만 남긴다. 샘플 앱 기준 2.2MB → 0.4MB, 패키지 수는 같다.
+        # 배포 시 검증기(Kyverno)의 attestation 컨텍스트 한도 2MiB 안에 들어야 한다
+        - { name: SYFT_FILE_METADATA_SELECTION, value: none }
       securityContext:
         runAsUser: 1000
         runAsGroup: 1000
