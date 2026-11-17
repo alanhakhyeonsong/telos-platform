@@ -26,7 +26,8 @@ spec:
         runAsGroup: 1000
       resources:
         requests: { cpu: 100m, memory: 128Mi }
-        limits: { memory: 768Mi }
+        # 빌드 네임스페이스 쿼터 limits.memory 5Gi 안에 맞춘다: jnlp 512 + maven·gradle 2560 + buildkit 1536 + syft 512 = 5120Mi
+        limits: { memory: 512Mi }
       volumeMounts:
         - { name: build-sources, mountPath: /etc/telos/ca.crt, subPath: ca.crt }
     - name: buildkit
