@@ -60,11 +60,18 @@
 - name: "JWT 역할 목록: {{ secrets_openbao_baseline_cluster.id }}"
   ansible.builtin.set_fact:
     secrets_openbao_baseline_roles: >-
-      {%- set r = [{'name': 'eso', 'subject': 'system:serviceaccount:telos-external-secrets:external-secrets',
-                    'policy': 'eso-telos-' ~ secrets_openbao_baseline_cluster.id}] -%}
+      {%- set eso = 'system:serviceaccount:telos-external-secrets:external-secrets' -%}
+      {%- set r = [] -%}
       {%- if secrets_openbao_baseline_cluster.role == 'management' -%}
+      {%- set _ = r.append({'name': 'eso-platform', 'subject': eso,
+                            'policy': 'eso-telos-' ~ secrets_openbao_baseline_cluster.id ~ '-platform'}) -%}
       {%- set _ = r.append({'name': 'jenkins-controller', 'subject': 'system:serviceaccount:telos-jenkins:jenkins',
                             'policy': 'jenkins-publish'}) -%}
+      {%- else -%}
+      {%- for t in telos_tenants -%}
+      {%- set _ = r.append({'name': 'eso-' ~ t.id, 'subject': eso,
+                            'policy': 'eso-telos-' ~ secrets_openbao_baseline_cluster.id ~ '-' ~ t.id}) -%}
+      {%- endfor -%}
       {%- endif -%}
       {{ r }}
 

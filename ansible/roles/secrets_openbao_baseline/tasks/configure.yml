@@ -42,22 +42,30 @@
   no_log: true
 
 # ---------------------------------------------------------------- 머신 정책
+# ESO 스토어는 소비자 단위로 나눈다 (테넌트 격리, design.md §3.13.7):
+# - mgmt 플랫폼 소비자(Jenkins, Argo CD): eso-telos-<mgmt>-platform
+# - 대상 클러스터의 테넌트 앱 네임스페이스: eso-telos-<cluster>-<tenant> (그 테넌트 경로만)
+# 게시 자격 증명(ci-push, GitOps 쓰기)은 ESO 가 아니라 Jenkins Controller 가 받는다 (ADR 0016)
 - name: 머신 정책 내용
   ansible.builtin.set_fact:
     secrets_openbao_baseline_policies: >-
       {%- set p = {} -%}
       {%- for c in telos_clusters -%}
       {%- if c.role == 'management' -%}
-      {%- set _ = p.update({'eso-telos-' ~ c.id:
+      {%- set _ = p.update({'eso-telos-' ~ c.id ~ '-platform':
             'path "kv/data/platform/*" { capabilities = ["read"] }\n'
-            ~ 'path "kv/data/tenants/*" { capabilities = ["read"] }\n'
-            ~ 'path "kv/data/clusters/*" { capabilities = ["read"] }\n'}) -%}
+            ~ 'path "kv/data/clusters/*" { capabilities = ["read"] }\n'
+            ~ 'path "kv/data/tenants/+/gitops-repository/argocd-read" { capabilities = ["read"] }\n'
+            ~ 'path "kv/data/tenants/+/source-control/*" { capabilities = ["read"] }\n'}) -%}
       {%- set _ = p.update({'jenkins-publish':
             'path "kv/data/tenants/+/container-registry/ci-push" { capabilities = ["read"] }\n'
             ~ 'path "kv/data/tenants/+/gitops-repository/ci" { capabilities = ["read"] }\n'}) -%}
       {%- else -%}
-      {%- set _ = p.update({'eso-telos-' ~ c.id:
-            'path "kv/data/tenants/+/container-registry/pull" { capabilities = ["read"] }\n'}) -%}
+      {%- for t in telos_tenants -%}
+      {%- set _ = p.update({'eso-telos-' ~ c.id ~ '-' ~ t.id:
+            'path "kv/data/tenants/' ~ t.id ~ '/container-registry/pull" { capabilities = ["read"] }\n'
+            ~ 'path "kv/data/tenants/' ~ t.id ~ '/apps/*" { capabilities = ["read"] }\n'}) -%}
+      {%- endfor -%}
       {%- endif -%}
       {%- endfor -%}
       {{ p }}
