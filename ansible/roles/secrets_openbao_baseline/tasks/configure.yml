@@ -3,7 +3,7 @@
     secrets_openbao_baseline_headers: { X-Vault-Token: "{{ secrets_openbao_baseline_token }}" }
   no_log: true
 
-# ---------------------------------------------------------------- audit device (design.md §3.13.9)
+# ---------------------------------------------------------------- audit device (design.md §3.13.9, 선언형)
 - name: Audit 장치 목록
   ansible.builtin.uri:
     url: "{{ secrets_openbao_baseline_api }}/sys/audit"
@@ -12,17 +12,12 @@
   register: secrets_openbao_baseline_audit
   no_log: true
 
-- name: Audit 파일 장치
-  ansible.builtin.uri:
-    url: "{{ secrets_openbao_baseline_api }}/sys/audit/file"
-    method: PUT
-    headers: "{{ secrets_openbao_baseline_headers }}"
-    body_format: json
-    body: { type: file, options: { file_path: /openbao/audit/audit.log } }
-    status_code: [200, 204]
-  when: "'file/' not in secrets_openbao_baseline_audit.json"
-  changed_when: true
-  no_log: true
+# OpenBao 2.x 는 API 로 audit 장치를 켤 수 없다(선언형만). 장치는 차트 설정(telos-gitops clusters/mgmt/openbao/values.yaml)에 있고 여기서는 확인만 한다
+- name: Audit 파일 장치 확인
+  ansible.builtin.assert:
+    that: "'file/' in secrets_openbao_baseline_audit.json"
+    fail_msg: "audit 장치 file/ 이 없다. OpenBao 설정의 audit 블록과 Pod 재시작 여부를 확인한다 (design.md §3.13.9)"
+    quiet: true
 
 # ---------------------------------------------------------------- KV v2
 # 경로 규칙 design.md §3.16: kv/platform/<역할>, kv/tenants/<tenant>/<역할>, kv/clusters/<CLUSTER_ID>
