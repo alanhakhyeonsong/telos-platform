@@ -180,7 +180,7 @@ def call(Map cfg = [:]) {
                     container('syft') {
                       withEnv(["SIGN_REPO=${signRepo}", "SIGN_DIGEST=${signDigest}",
                                "DOCKER_CONFIG=${dockerConfigPath.substring(0, dockerConfigPath.lastIndexOf('/'))}"]) {
-                        sh 'mkdir -p .telos/sbom && syft scan "registry:${SIGN_REPO}@${SIGN_DIGEST}" --platform linux/amd64 -q -o cyclonedx-json=.telos/sbom/sbom.cdx.json'
+                        sh 'mkdir -p .telos/sbom && /syft scan "registry:${SIGN_REPO}@${SIGN_DIGEST}" --platform linux/amd64 -q -o cyclonedx-json=.telos/sbom/sbom.cdx.json'
                       }
                     }
                     io.telos.PublishCredentials.attestSbom(signRepo, signDigest, ws, '.telos/sbom/sbom.cdx.json', '.telos/sbom/envelope.json')
