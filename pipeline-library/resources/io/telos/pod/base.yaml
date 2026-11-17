@@ -13,6 +13,22 @@ spec:
         - { name: gitops-known-hosts, mountPath: /home/jenkins/.telos/gitops, readOnly: true }
         - { name: build-sources, mountPath: /home/jenkins/.telos/ca.crt, subPath: ca.crt, readOnly: true }
     # @@BUILD_CONTAINER@@
+    # SBOM 생성 (CycloneDX, design.md §3.8). debug 태그는 busybox 셸이 있어 sh 단계를 돌릴 수 있다. 보호 브랜치 빌드만 쓴다
+    - name: syft
+      image: anchore/syft:v1.57.1-debug@sha256:7ad39148c501522cec0b54eb160e3e3c26976aee0fc3eec20588d5f27d86f2b1
+      command: ["/busybox/sleep"]
+      args: ["infinity"]
+      env:
+        - { name: SSL_CERT_FILE, value: /etc/telos/ca.crt }
+        - { name: XDG_CACHE_HOME, value: /tmp/syft-cache }
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+      resources:
+        requests: { cpu: 100m, memory: 128Mi }
+        limits: { memory: 768Mi }
+      volumeMounts:
+        - { name: build-sources, mountPath: /etc/telos/ca.crt, subPath: ca.crt }
     - name: buildkit
       image: moby/buildkit:v0.35.0-rootless@sha256:5987568f92dafbfb679879de59c1cd8d26597f5f6635c314e166164e2615870c
       command: ["sleep"]

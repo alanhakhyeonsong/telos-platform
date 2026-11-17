@@ -2,3 +2,5 @@
 # 문제가 생기면 지우기 전에 Audit 로 내리고 원인을 본다 (로드맵 §10)
 target_platform_addons_image_verify_action: Deny
 target_platform_addons_kyverno_chart_version: 3.9.2
+# SBOM(CycloneDX) attestation 요구. 서명 정책과 따로 Audit 로 확인한 뒤 Deny 로 올린다
+target_platform_addons_sbom_verify_action: Audit

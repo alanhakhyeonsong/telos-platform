@@ -2,7 +2,7 @@
 //   @Library('telos') _
 //   telosPipeline(type: 'gradle', app: 'sample-app')
 // 단계: Checkout -> Test -> Package -> Image -> Record -> Publish(app.yaml autoDeploy: true 일 때 커밋)
-// 레지스트리 push, 서명(OpenBao Transit, cosign 형식), Publish 는 보호 브랜치 빌드만 한다. 판정은 io.telos.Gate (SCM head 기준, ADR 0016). 다른 빌드는 이미지를 만들기만 한다.
+// 레지스트리 push, 서명·SBOM attestation(OpenBao Transit, cosign 형식), Publish 는 보호 브랜치 빌드만 한다. 판정은 io.telos.Gate (SCM head 기준, ADR 0016). 다른 빌드는 이미지를 만들기만 한다.
 // Agent 는 테넌트 빌드 cloud build-<tenant> 에서 뜬다. tenant 는 Job 경로 첫 폴더다.
 
 // 툴체인별 Pod 조각, 테스트·패키지 명령, 테스트 결과 경로 (design.md §3.7.1)
@@ -175,6 +175,22 @@ def call(Map cfg = [:]) {
                         sh 'chmod 0755 .telos/cosign-attach.sh && .telos/cosign-attach.sh "$SIGN_REPO" "$SIGN_DIGEST" .telos/sign/payload.json .telos/sign/signature.b64'
                       }
                     }
+                    // SBOM (CycloneDX) 생성과 attestation (design.md §3.8). 같은 digest 를 레지스트리에서 읽는다.
+                    // 플랫폼은 linux/amd64 하나로 만든다 (앱 의존성은 아키텍처와 무관, 기반 이미지 차이는 남는다)
+                    container('syft') {
+                      withEnv(["SIGN_REPO=${signRepo}", "SIGN_DIGEST=${signDigest}",
+                               "DOCKER_CONFIG=${dockerConfigPath.substring(0, dockerConfigPath.lastIndexOf('/'))}"]) {
+                        sh 'mkdir -p .telos/sbom && syft scan "registry:${SIGN_REPO}@${SIGN_DIGEST}" --platform linux/amd64 -q -o cyclonedx-json=.telos/sbom/sbom.cdx.json'
+                      }
+                    }
+                    io.telos.PublishCredentials.attestSbom(signRepo, signDigest, ws, '.telos/sbom/sbom.cdx.json', '.telos/sbom/envelope.json')
+                    container('jnlp') {
+                      withEnv(["SIGN_REPO=${signRepo}", "SIGN_DIGEST=${signDigest}", "REGISTRY_AUTH_FILE=${dockerConfigPath}",
+                               'REGISTRY_CA_FILE=/home/jenkins/.telos/ca.crt']) {
+                        sh '.telos/cosign-attach.sh --attestation https://cyclonedx.org/bom "$SIGN_REPO" "$SIGN_DIGEST" .telos/sbom/envelope.json'
+                      }
+                    }
+                    archiveArtifacts artifacts: '.telos/sbom/sbom.cdx.json', fingerprint: true
                   }
                 } finally {
                   io.telos.PublishCredentials.cleanup(ws)
@@ -197,7 +213,7 @@ def call(Map cfg = [:]) {
             boolean pushed = io.telos.Gate.allowed()
             writeJSON file: 'image.json', pretty: 2, json: [image: env.IMAGE_REPO, tag: env.IMAGE_TAG, digest: env.IMAGE_DIGEST,
                                                             sourceSha: env.SOURCE_SHA, buildId: env.BUILD_TAG, buildTime: env.BUILD_TIME,
-                                                            pushed: pushed, signed: pushed]
+                                                            pushed: pushed, signed: pushed, sbom: pushed ? 'cyclonedx' : null]
             archiveArtifacts artifacts: 'image.json', fingerprint: true
             currentBuild.description = "${env.IMAGE_TAG} -> ${env.IMAGE_DIGEST.take(19)}${pushed ? '' : ' (not pushed)'}"
             echo "TELOS_IMAGE ${env.IMAGE_REPO}:${env.IMAGE_TAG}@${env.IMAGE_DIGEST} SOURCE_SHA ${env.SOURCE_SHA}"

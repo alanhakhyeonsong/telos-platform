@@ -107,6 +107,57 @@ class PublishCredentials implements Serializable {
     }
   }
 
+  static final String SBOM_PREDICATE = 'https://cyclonedx.org/bom'
+
+  /**
+   * CycloneDX SBOM attestation (design.md §3.8). in-toto Statement 를 만들고 DSSE PAE 를 Transit(cosign-<tenant>)으로 서명해
+   * DSSE 봉투를 작업 공간 파일로 쓴다. SBOM 은 크므로 CPS 변수에 담지 않고 이 메서드 안에서만 읽는다. 결과는 공개 정보다
+   */
+  @NonCPS
+  static void attestSbom(String repository, String digest, FilePath ws, String sbomRel, String envelopeRel) {
+    requireAllowed()
+    String t = tenant()
+    String host = requiredEnv('TELOS_REGISTRY_HOST')
+    if (!(digest ==~ /sha256:[0-9a-f]{64}/)) {
+      throw new IllegalArgumentException("SBOM: digest 형식 오류 (${digest})")
+    }
+    if (!(repository ==~ /${java.util.regex.Pattern.quote(host + '/' + t + '/')}[a-z0-9]([a-z0-9._-]*[a-z0-9])?/)) {
+      throw new SecurityException("SBOM: 저장소 ${repository} 는 ${host}/${t}/ 아래가 아니다")
+    }
+    String sbom = ws.child(sbomRel).readToString().trim()
+    def parsed = new JsonSlurper().parseText(sbom)
+    if (!(parsed instanceof Map) || parsed.bomFormat != 'CycloneDX') {
+      throw new IllegalStateException('SBOM: CycloneDX JSON 이 아니다')
+    }
+    // SBOM 원문을 그대로 predicate 에 넣는다 (다시 직렬화하지 않는다)
+    String head = JsonOutput.toJson([_type: 'https://in-toto.io/Statement/v0.1', predicateType: SBOM_PREDICATE,
+                                     subject: [[name: repository, digest: [sha256: digest.substring(7)]]]])
+    String statement = head.substring(0, head.length() - 1) + ',"predicate":' + sbom + '}'
+    byte[] payload = statement.getBytes('UTF-8')
+    String payloadType = 'application/vnd.in-toto+json'
+    // DSSE PAE: "DSSEv1 <len(type)> <type> <len(payload)> <payload>" (길이는 바이트 수)
+    ByteArrayOutputStream paeOut = new ByteArrayOutputStream()
+    paeOut.write("DSSEv1 ${payloadType.getBytes('UTF-8').length} ${payloadType} ${payload.length} ".getBytes('UTF-8'))
+    paeOut.write(payload)
+    byte[] pae = paeOut.toByteArray()
+    String addr = requiredEnv('TELOS_OPENBAO_ADDR')
+    String token = login(addr)
+    String sig
+    try {
+      def res = http('POST', "${addr}/v1/transit/sign/cosign-${t}/sha2-256", token,
+        JsonOutput.toJson([input: pae.encodeBase64().toString()]))
+      if (res.code != 200) {
+        throw new IllegalStateException("OpenBao SBOM 서명 실패 (HTTP ${res.code})")
+      }
+      sig = (new JsonSlurper().parseText(res.body).data.signature as String).replaceFirst(/^vault:v\d+:/, '')
+    } finally {
+      http('POST', "${addr}/v1/auth/token/revoke-self", token, '{}')
+    }
+    String envelope = JsonOutput.toJson([payloadType: payloadType, payload: payload.encodeBase64().toString(),
+                                         signatures: [[keyid: '', sig: sig]]])
+    ws.child(envelopeRel).write(envelope, 'UTF-8')
+  }
+
   /** 자격 증명 디렉토리 (작업 공간의 형제). Agent Pod 의 모든 컨테이너가 같은 볼륨으로 본다 */
   @NonCPS
   static FilePath secretDir(FilePath ws) {

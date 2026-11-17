@@ -127,7 +127,7 @@ flowchart LR
 | Harbor | Management 플랫폼 노드 (amd64 환경). arm64 로컬 프로필은 클러스터 밖 별도 서버(§3.12) | 프로젝트별 robot 계정으로 CI push, 대상 클러스터 pull. cosign 서명 보관, 취약점 스캔, 태그 불변·보존 정책 | [확정] |
 | Keycloak + PostgreSQL | Management 플랫폼 노드 | 사람 ID의 단일 원본. 포털 로그인, 운영자의 OSS 도구 SSO·kubectl OIDC. 서비스별 DB 계정 분리 (§3.13) | [확정] |
 | OpenBao + ESO | OpenBao는 Management, ESO는 Management 와 각 대상 클러스터 | 머신 자격 증명과 비밀값. 클러스터별 인증 역할로 허용 경로만 읽어 해당 네임스페이스에 Secret 동기화 (§3.13.7) | [확정] |
-| Kyverno | 각 대상 클러스터 | 클러스터 안 정책 전용: 서명 검증, digest 강제, 특권 컨테이너 차단, 팀 네임스페이스 RoleBinding 생성(§3.13.6). 포털 인가에는 쓰지 않는다(§3.13.4) | [제안] |
+| Kyverno | Management 와 각 대상 클러스터 | 클러스터 안 정책 전용. 대상 클러스터: 테넌트 이미지 서명 검증(§3.8), 팀 네임스페이스 RoleBinding 생성(§3.13.6). Management: 테넌트 빌드 네임스페이스 Pod 강화(§3.7), 포털 이미지 서명 검증(5-5). 플랫폼 도구(upstream 이미지)는 대상이 아니다. 포털 인가에는 쓰지 않는다(§3.13.4). 이미지 출처·digest 강제처럼 서명이 필요 없는 규칙은 Kubernetes ValidatingAdmissionPolicy 로도 쓴다 | [확정] (5-2, Kyverno 3.9.2) |
 | Prometheus, Grafana, Loki, Alloy | 저장소와 Grafana는 Management. 대상 클러스터에는 Alloy만 둔다 | 빌드 대기·Agent 자원·배포 상태·드리프트 수집 (§6.5) | [제안] |
 | Telos 포털 (UI + API) | Management 플랫폼 노드 | 사용자 단일 진입점. 저장소 연결, 환경 선택, 빌드 실행, 배포 추적(소스 SHA → 빌드 → digest → 리비전 → 상태), 롤백 요청 (§3.11) | 방향 [확정], 구현 [제안] |
 | 사용자 애플리케이션 | Alpha 워커 | 첫 워크로드는 상태 없는 서비스 하나 | [확정] |
@@ -421,7 +421,7 @@ spec:
         limits: { memory: 4Gi, ephemeral-storage: 20Gi }
 ```
 
-- 호스트 Docker 소켓, `privileged: true`, hostPath는 Kyverno로 빌드 네임스페이스에서도 막는다. rootless BuildKit 요구 사항은 아래 실측으로 정했다.
+- 호스트 Docker 소켓, `privileged: true`, hostPath는 Kyverno `ValidatingPolicy telos-build-pod-security` 로 빌드 네임스페이스(`telos.io/purpose=build`)에서 막는다: privileged, capability 추가, hostPath, 호스트 네임스페이스(network·PID·IPC), hostPort. PSS baseline 은 rootless BuildKit 의 seccomp·AppArmor Unconfined 를 막아 쓰지 못한다. 2026-11-17 정책 전에는 테넌트 빌드 네임스페이스에 특권 + hostPath `/` Pod 가 허용됐다(dry-run 확인). rootless BuildKit 요구 사항은 아래 실측으로 정했다.
 
 | 구성 (로컬 프로필, k3s v1.35, BuildKit v0.35.0 rootless) | 결과 |
 |---|---|
