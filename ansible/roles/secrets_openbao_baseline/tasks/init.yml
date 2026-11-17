@@ -1,0 +1,68 @@
+- name: 초기화 상태
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/sys/init"
+    return_content: true
+  register: secrets_openbao_baseline_init_status
+  until: secrets_openbao_baseline_init_status.status == 200
+  retries: 30
+  delay: 2
+
+- name: 초기화 (unseal 키·root 토큰은 상태 디렉토리 0600 에만 남긴다)
+  when: not secrets_openbao_baseline_init_status.json.initialized
+  block:
+    - name: Sys/init
+      ansible.builtin.uri:
+        url: "{{ secrets_openbao_baseline_api }}/sys/init"
+        method: PUT
+        body_format: json
+        body:
+          secret_shares: "{{ secrets_openbao_baseline_key_shares | int }}"
+          secret_threshold: "{{ secrets_openbao_baseline_key_threshold | int }}"
+        return_content: true
+      register: secrets_openbao_baseline_init_result
+      no_log: true
+
+    - name: 초기화 결과 저장
+      ansible.builtin.copy:
+        dest: "{{ secrets_openbao_baseline_state_dir }}/init.json"
+        content: >-
+          {{ {'keys_base64': secrets_openbao_baseline_init_result.json.keys_base64,
+              'root_token': secrets_openbao_baseline_init_result.json.root_token} | to_nice_json }}
+        mode: "0600"
+      no_log: true
+
+- name: 초기화 기록 읽기
+  ansible.builtin.slurp:
+    src: "{{ secrets_openbao_baseline_state_dir }}/init.json"
+  register: secrets_openbao_baseline_init_file
+  no_log: true
+
+- name: 초기화 기록
+  ansible.builtin.set_fact:
+    secrets_openbao_baseline_init: "{{ secrets_openbao_baseline_init_file.content | b64decode | from_json }}"
+  no_log: true
+
+- name: 봉인 상태
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/sys/seal-status"
+    return_content: true
+  register: secrets_openbao_baseline_seal
+
+- name: Unseal
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/sys/unseal"
+    method: PUT
+    body_format: json
+    body:
+      key: "{{ item }}"
+  loop: "{{ secrets_openbao_baseline_init.keys_base64[: secrets_openbao_baseline_key_threshold | int] }}"
+  when: secrets_openbao_baseline_seal.json.sealed
+  changed_when: true
+  no_log: true
+
+- name: Unseal 확인
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/sys/seal-status"
+    return_content: true
+  register: secrets_openbao_baseline_seal_after
+  failed_when: secrets_openbao_baseline_seal_after.json.sealed

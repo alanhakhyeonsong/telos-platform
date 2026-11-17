@@ -84,6 +84,9 @@
         msg: "{{ telos_app_targets | map(attribute='namespace') | list }}"
   roles:
     - guard
+    # OpenBao 기반 설정이 먼저다. 이후 단계(5-1c)의 비밀값 이관이 OpenBao 를 원본으로 쓴다
+    - role: secrets_openbao_baseline
+      when: telos_capabilities['secrets'].enabled | default(false) and telos_capabilities['secrets'].provider == 'openbao'
     - role: container_registry_harbor_baseline
       when: telos_capabilities['container-registry'].enabled and telos_capabilities['container-registry'].provider == 'harbor'
     - role: tenant_registry_harbor

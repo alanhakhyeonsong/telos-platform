@@ -1,0 +1,107 @@
+- name: 기반 설정 토큰 헤더
+  ansible.builtin.set_fact:
+    secrets_openbao_baseline_headers: { X-Vault-Token: "{{ secrets_openbao_baseline_token }}" }
+  no_log: true
+
+# ---------------------------------------------------------------- audit device (design.md §3.13.9)
+- name: Audit 장치 목록
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/sys/audit"
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    return_content: true
+  register: secrets_openbao_baseline_audit
+  no_log: true
+
+- name: Audit 파일 장치
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/sys/audit/file"
+    method: PUT
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    body_format: json
+    body: { type: file, options: { file_path: /openbao/audit/audit.log } }
+    status_code: [200, 204]
+  when: "'file/' not in secrets_openbao_baseline_audit.json"
+  changed_when: true
+  no_log: true
+
+# ---------------------------------------------------------------- KV v2
+# 경로 규칙 design.md §3.16: kv/platform/<역할>, kv/tenants/<tenant>/<역할>, kv/clusters/<CLUSTER_ID>
+- name: 시크릿 엔진 목록
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/sys/mounts"
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    return_content: true
+  register: secrets_openbao_baseline_mounts
+  no_log: true
+
+- name: KV v2 (kv/)
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/sys/mounts/kv"
+    method: POST
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    body_format: json
+    body: { type: kv, options: { version: "2" }, description: "Telos 비밀값 원본" }
+    status_code: [200, 204]
+  when: "'kv/' not in secrets_openbao_baseline_mounts.json"
+  changed_when: true
+  no_log: true
+
+# ---------------------------------------------------------------- 머신 정책
+- name: 머신 정책 내용
+  ansible.builtin.set_fact:
+    secrets_openbao_baseline_policies: >-
+      {%- set p = {} -%}
+      {%- for c in telos_clusters -%}
+      {%- if c.role == 'management' -%}
+      {%- set _ = p.update({'eso-telos-' ~ c.id:
+            'path "kv/data/platform/*" { capabilities = ["read"] }\n'
+            ~ 'path "kv/data/tenants/*" { capabilities = ["read"] }\n'
+            ~ 'path "kv/data/clusters/*" { capabilities = ["read"] }\n'}) -%}
+      {%- set _ = p.update({'jenkins-publish':
+            'path "kv/data/tenants/+/container-registry/ci-push" { capabilities = ["read"] }\n'
+            ~ 'path "kv/data/tenants/+/gitops-repository/ci" { capabilities = ["read"] }\n'}) -%}
+      {%- else -%}
+      {%- set _ = p.update({'eso-telos-' ~ c.id:
+            'path "kv/data/tenants/+/container-registry/pull" { capabilities = ["read"] }\n'}) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ p }}
+
+- name: 현재 정책
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/sys/policies/acl/{{ item.key }}"
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    status_code: [200, 404]
+    return_content: true
+  loop: "{{ secrets_openbao_baseline_policies | dict2items }}"
+  loop_control: { label: "{{ item.key }}" }
+  register: secrets_openbao_baseline_policy_current
+
+- name: 정책 쓰기 (다를 때만)
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/sys/policies/acl/{{ item.item.key }}"
+    method: PUT
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    body_format: json
+    body: { policy: "{{ item.item.value }}" }
+    status_code: [200, 204]
+  loop: "{{ secrets_openbao_baseline_policy_current.results }}"
+  loop_control: { label: "{{ item.item.key }}" }
+  when: item.status == 404 or (item.json.data.policy | trim) != (item.item.value | trim)
+  changed_when: true
+
+# ---------------------------------------------------------------- 클러스터별 JWT auth (ADR 0016: auth/jwt-telos-<CLUSTER_ID>)
+- name: 인증 마운트 목록
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/sys/auth"
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    return_content: true
+  register: secrets_openbao_baseline_auths
+  no_log: true
+
+- name: 클러스터별 JWT auth
+  ansible.builtin.include_tasks: jwt-cluster.yml
+  loop: "{{ telos_clusters }}"
+  loop_control:
+    loop_var: secrets_openbao_baseline_cluster
+    label: "{{ secrets_openbao_baseline_cluster.id }}"

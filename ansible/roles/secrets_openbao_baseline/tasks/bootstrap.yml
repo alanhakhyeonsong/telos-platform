@@ -1,0 +1,100 @@
+# Runbook R5: root 는 telos-bootstrap orphan 토큰을 만드는 데에만 쓰고 바로 폐기한다.
+# orphan 이어야 root 를 폐기해도 함께 사라지지 않는다
+- name: 기반 설정 토큰 파일
+  ansible.builtin.stat:
+    path: "{{ secrets_openbao_baseline_state_dir }}/bootstrap-token"
+  register: secrets_openbao_baseline_token_file
+
+- name: 기존 토큰 확인
+  when: secrets_openbao_baseline_token_file.stat.exists
+  block:
+    - name: 토큰 읽기
+      ansible.builtin.slurp:
+        src: "{{ secrets_openbao_baseline_state_dir }}/bootstrap-token"
+      register: secrets_openbao_baseline_token_raw
+      no_log: true
+
+    - name: Lookup-self
+      ansible.builtin.uri:
+        url: "{{ secrets_openbao_baseline_api }}/auth/token/lookup-self"
+        headers: { X-Vault-Token: "{{ secrets_openbao_baseline_token_raw.content | b64decode | trim }}" }
+        status_code: [200, 403]
+        return_content: true
+      register: secrets_openbao_baseline_token_lookup
+      no_log: true
+
+- name: 유효한 기반 설정 토큰
+  ansible.builtin.set_fact:
+    secrets_openbao_baseline_token: >-
+      {{ (secrets_openbao_baseline_token_raw.content | b64decode | trim)
+         if (secrets_openbao_baseline_token_lookup.status | default(0)) == 200 else '' }}
+  no_log: true
+
+- name: Root 로 기반 설정 토큰 발급
+  when: secrets_openbao_baseline_token == '' and (secrets_openbao_baseline_init.root_token | default('')) != ''
+  block:
+    - name: Telos-bootstrap 정책
+      ansible.builtin.uri:
+        url: "{{ secrets_openbao_baseline_api }}/sys/policies/acl/telos-bootstrap"
+        method: PUT
+        headers: { X-Vault-Token: "{{ secrets_openbao_baseline_init.root_token }}" }
+        body_format: json
+        body:
+          policy: "{{ lookup('ansible.builtin.template', 'telos-bootstrap.hcl.j2') }}"
+        status_code: [200, 204]
+      no_log: true
+
+    - name: Orphan 토큰 발급
+      ansible.builtin.uri:
+        url: "{{ secrets_openbao_baseline_api }}/auth/token/create-orphan"
+        method: POST
+        headers: { X-Vault-Token: "{{ secrets_openbao_baseline_init.root_token }}" }
+        body_format: json
+        body:
+          policies: [telos-bootstrap]
+          ttl: "{{ secrets_openbao_baseline_bootstrap_ttl }}"
+          explicit_max_ttl: "{{ secrets_openbao_baseline_bootstrap_ttl }}"
+          renewable: false
+          display_name: ansible-bootstrap
+        return_content: true
+      register: secrets_openbao_baseline_token_created
+      no_log: true
+
+    - name: 토큰 저장 (0600)
+      ansible.builtin.copy:
+        dest: "{{ secrets_openbao_baseline_state_dir }}/bootstrap-token"
+        content: "{{ secrets_openbao_baseline_token_created.json.auth.client_token }}"
+        mode: "0600"
+      no_log: true
+
+    - name: 기반 설정 토큰
+      ansible.builtin.set_fact:
+        secrets_openbao_baseline_token: "{{ secrets_openbao_baseline_token_created.json.auth.client_token }}"
+      no_log: true
+
+- name: 기반 설정 토큰이 없으면 중단
+  ansible.builtin.assert:
+    that: secrets_openbao_baseline_token != ''
+    fail_msg: >-
+      유효한 telos-bootstrap 토큰이 없고 root 도 폐기된 상태다. Runbook R5 5번(generate-root, 기록 먼저)으로 root 를 다시 만든 뒤
+      {{ secrets_openbao_baseline_state_dir }}/init.json 의 root_token 에 넣고 다시 실행한다
+    quiet: true
+
+- name: Root 폐기 (남아 있으면)
+  when: (secrets_openbao_baseline_init.root_token | default('')) != ''
+  block:
+    - name: Revoke-self
+      ansible.builtin.uri:
+        url: "{{ secrets_openbao_baseline_api }}/auth/token/revoke-self"
+        method: POST
+        headers: { X-Vault-Token: "{{ secrets_openbao_baseline_init.root_token }}" }
+        status_code: [204, 403]
+      changed_when: true
+      no_log: true
+
+    - name: 초기화 기록에서 root 제거 (unseal 키만 남김)
+      ansible.builtin.copy:
+        dest: "{{ secrets_openbao_baseline_state_dir }}/init.json"
+        content: "{{ {'keys_base64': secrets_openbao_baseline_init.keys_base64} | to_nice_json }}"
+        mode: "0600"
+      no_log: true

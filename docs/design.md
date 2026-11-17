@@ -61,7 +61,7 @@
 | **[확정]** | 인증은 **Keycloak(사람 ID) + OpenBao(머신 자격 증명·비밀값)** 이다. 사람과 머신 ID를 분리하고, 사용자에게 OSS 도구별 계정·토큰·kubeconfig를 발급하지 않는다. 사용자는 Keycloak 자격 증명 하나로 Telos API만 쓰고, 권한은 제품·액션·리소스 정책으로 제어한다(§3.13, [ADR 0005](adr/0005-single-credential-central-policy-iam.md)). |
 | **[확정]** | 플랫폼 네임스페이스는 `telos-<도구·역할>`, 테넌트별 플랫폼 영역은 `telos-<역할>-<tenant>`, 사용자 앱은 `app-<tenant>-<app>` 이다. 테넌트는 모든 영역에서 같은 ID로 격리한다(§3.15, ADR 0008). |
 | **[확정]** | 비밀값 배포는 **ESO(External Secrets Operator)** 로 한다. 플랫폼·테넌트 네임스페이스의 Secret 은 OpenBao 를 원본으로 ESO 가 만든다. OpenBao(5단계) 전에는 부트스트랩·임시 역할이 같은 이름·키로 Secret 을 만들고, 5단계에서 ESO 가 그대로 넘겨받는다(§3.13.7). |
-| **[확정]** | 머신의 OpenBao 인증은 **JWT auth** 다. 클러스터마다 `auth/jwt-<CLUSTER_ID>` 마운트를 두고 역할을 `<namespace>/<serviceaccount>` 에 묶는다. Kubernetes auth 는 쓰지 않고, AppRole 은 클러스터 밖 Ansible 기반 설정에만 쓴다([ADR 0020](adr/0020-ansible-openbao-approle.md)) (§3.6, §3.13.7, [ADR 0016](adr/0016-machine-auth-and-publish-credential-path.md)). |
+| **[확정]** | 머신의 OpenBao 인증은 **JWT auth** 다. 클러스터마다 `auth/jwt-telos-<CLUSTER_ID>`(로컬: `jwt-telos-mgmt`, `jwt-telos-alpha`) 마운트를 두고 역할을 `<namespace>/<serviceaccount>` 에 묶는다. Kubernetes auth 는 쓰지 않고, AppRole 은 클러스터 밖 Ansible 기반 설정에만 쓴다([ADR 0020](adr/0020-ansible-openbao-approle.md)) (§3.6, §3.13.7, [ADR 0016](adr/0016-machine-auth-and-publish-credential-path.md)). |
 | **[확정]** | 빌드 게시 단계의 자격 증명은 **Jenkins Controller 가 OpenBao 에서 받아** 보호 브랜치 빌드의 게시 단계에만 넘긴다. Agent Pod 는 OpenBao 인증 수단을 갖지 않는다. 판정은 SCM head 로 하고, 발급 함수마다 판정한다(§3.13.10, [ADR 0016](adr/0016-machine-auth-and-publish-credential-path.md)). |
 | **[확정]** | Keycloak 기반 설정(realm, 도구별 client, 기본 그룹)은 Ansible `community.general.keycloak_*` 모듈이, 팀 그룹과 구성원은 프로비저너가 Admin API 로 만든다(§3.14). |
 | **[확정]** | 이미지 서명은 **cosign 키 기반**이고 개인키는 OpenBao Transit 에 둔다(§3.8). keyless 는 CI 가 OIDC 신원을 발급하는 환경으로 옮길 때 다시 본다(§8.1). |
@@ -936,7 +936,7 @@ policies: ["team-developer"]
 | 이미지 서명 | Transit (cosign) | Jenkins 게시 단계 | `transit/keys/cosign-<team>` |
 | 내부 TLS | PKI | 플랫폼 구성요소 | `pki/issue/telos-internal` |
 
-- 머신 인증은 클러스터마다 JWT auth 마운트를 따로 두고(`auth/jwt-<CLUSTER_ID>`), 역할을 `<namespace>/<serviceaccount>` 에 묶는다. [확정] (§3.6)
+- 머신 인증은 클러스터마다 JWT auth 마운트를 따로 두고(`auth/jwt-telos-<CLUSTER_ID>`, 로컬은 `jwt-telos-mgmt`·`jwt-telos-alpha`), 역할을 `<namespace>/<serviceaccount>` 에 묶는다. [확정] (§3.6)
 - 운영자는 OIDC auth(Keycloak)로 들어온다. **개발자는 OpenBao에 직접 접근하지 않는다.** 앱 비밀값은 ESO가 팀 네임스페이스로 넣는다. [제안]
 - 빌드 게시 단계는 Jenkins Controller 의 SA 로 로그인한다. Agent Pod 용 JWT 역할은 만들지 않는다 (§3.13.10).
 - **부트스트랩 신원 [확정]**: OpenBao(5-1)가 Keycloak(5-3)보다 먼저 올라가므로 그 사이에는 운영자 OIDC 로그인이 없다. 아래 순서로 넘어간다. 절차는 Runbook R5.
@@ -1022,7 +1022,7 @@ sequenceDiagram
     participant A as "Agent 게시 컨테이너"
     participant R as "Harbor / GitHub"
 
-    J->>B: "1. Controller SA 토큰으로 JWT 로그인 (auth/jwt-mgmt)"
+    J->>B: "1. Controller SA 토큰으로 JWT 로그인 (auth/jwt-telos-mgmt)"
     B-->>J: "OpenBao 토큰 (게시 경로 읽기 정책)"
     L->>L: "2. 보호 브랜치 판정 (job 의 SCM head 기준)"
     alt "보호 브랜치 빌드"

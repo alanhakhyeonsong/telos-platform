@@ -1,0 +1,48 @@
+# OpenBao 기반 설정 (ADR 0007·0016·0020, design.md §3.13.7, Runbook R5). 모든 단계는 현재 상태를 읽고 다를 때만 바꾼다
+- name: OpenBao 상태 디렉토리 (0700)
+  ansible.builtin.file:
+    path: "{{ secrets_openbao_baseline_state_dir }}"
+    state: directory
+    mode: "0700"
+
+# 봉인(sealed) 상태에서는 준비(Ready)가 되지 않으므로 Running 만 기다린다
+- name: OpenBao Pod 실행 대기
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    kind: Pod
+    namespace: "{{ secrets_openbao_baseline_namespace }}"
+    name: openbao-0
+  register: secrets_openbao_baseline_pod
+  until: (secrets_openbao_baseline_pod.resources | length) > 0 and secrets_openbao_baseline_pod.resources[0].status.phase == 'Running'
+  retries: 60
+  delay: 10
+
+- name: OpenBao API 연결
+  ansible.builtin.include_role:
+    name: port_forward
+  vars:
+    port_forward_name: openbao
+    port_forward_namespace: "{{ secrets_openbao_baseline_namespace }}"
+    port_forward_target: svc/openbao
+    port_forward_remote_port: 8200
+
+- name: OpenBao 기반 설정
+  block:
+    - name: API 주소
+      ansible.builtin.set_fact:
+        secrets_openbao_baseline_api: "{{ port_forward_url }}/v1"
+
+    - name: 초기화와 unseal
+      ansible.builtin.include_tasks: init.yml
+
+    - name: 기반 설정 토큰 (root 폐기)
+      ansible.builtin.include_tasks: bootstrap.yml
+
+    - name: 마운트, 정책, 머신 인증
+      ansible.builtin.include_tasks: configure.yml
+  always:
+    - name: Port-forward 정리
+      ansible.builtin.command: kill {{ port_forward_pid }}
+      changed_when: false
+      failed_when: false

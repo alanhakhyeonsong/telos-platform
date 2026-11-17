@@ -16,7 +16,7 @@ export TELOS_EDGE_IP="172.30.255.250"
 export TELOS_EDGE_CONTAINER="telos-local-edge"
 export TELOS_DOMAIN="telos.internal"
 # 노드·Pod 가 엣지로 찾을 이름 (k3d --host-alias). 브라우저용 이름은 Mac /etc/hosts 에 따로 넣는다
-export TELOS_HOST_ALIASES="harbor.telos.internal argocd.ops.telos.internal jenkins.ops.telos.internal sso.telos.internal portal.telos.internal"
+export TELOS_HOST_ALIASES="harbor.telos.internal argocd.ops.telos.internal jenkins.ops.telos.internal sso.telos.internal portal.telos.internal openbao.ops.telos.internal"
 
 # Harbor 는 Management 클러스터 안에서 ops Gateway 뒤에 노출한다 (ADR 0011)
 export TELOS_HARBOR_HOST="harbor.telos.internal"

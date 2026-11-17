@@ -1,0 +1,12 @@
+# OpenBao 기반 설정 (시스템 수준, ADR 0007·0016·0020, design.md §3.13.7, Runbook R5)
+secrets_openbao_baseline_namespace: telos-openbao
+secrets_openbao_baseline_state_dir: "{{ telos_state_dir }}/openbao"
+# 로컬 프로필은 unseal 키 1개. 대상 환경은 여러 보관자에게 나눈다 (Runbook R5)
+secrets_openbao_baseline_key_shares: 1
+secrets_openbao_baseline_key_threshold: 1
+# Keycloak(5-3) 전까지 Ansible 이 쓰는 기한 있는 관리자 정책 토큰 (R5). 5-3 에서 AppRole(ADR 0020)로 바꾸고 폐기한다
+secrets_openbao_baseline_bootstrap_ttl: 720h
+# 머신 토큰 audience. API 서버 기본 audience 토큰은 받지 않는다 (ADR 0016)
+secrets_openbao_baseline_audience: openbao
+# 머신 로그인 토큰 수명(초). ESO 는 만료 전에 다시 로그인한다
+secrets_openbao_baseline_machine_token_ttl_seconds: 600

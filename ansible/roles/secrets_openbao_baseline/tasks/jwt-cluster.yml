@@ -1,0 +1,104 @@
+- name: "JWT 이름: {{ secrets_openbao_baseline_cluster.id }}"
+  ansible.builtin.set_fact:
+    secrets_openbao_baseline_mount: "jwt-telos-{{ secrets_openbao_baseline_cluster.id }}"
+
+- name: "JWT ServiceAccount 서명 공개키 (JWKS): {{ secrets_openbao_baseline_cluster.id }}"
+  ansible.builtin.command: >-
+    kubectl --kubeconfig {{ telos_kubeconfig | quote }} --context {{ secrets_openbao_baseline_cluster.context | quote }}
+    get --raw /openid/v1/jwks
+  register: secrets_openbao_baseline_jwks
+  changed_when: false
+
+- name: "JWT issuer: {{ secrets_openbao_baseline_cluster.id }}"
+  ansible.builtin.command: >-
+    kubectl --kubeconfig {{ telos_kubeconfig | quote }} --context {{ secrets_openbao_baseline_cluster.context | quote }}
+    get --raw /.well-known/openid-configuration
+  register: secrets_openbao_baseline_oidc
+  changed_when: false
+
+- name: "JWT 기대 설정: {{ secrets_openbao_baseline_cluster.id }}"
+  ansible.builtin.set_fact:
+    secrets_openbao_baseline_jwt_config:
+      jwt_validation_pubkeys: "{{ secrets_openbao_baseline_jwks.stdout | jwks_to_pem }}"
+      bound_issuer: "{{ (secrets_openbao_baseline_oidc.stdout | from_json).issuer }}"
+
+- name: "JWT 마운트: {{ secrets_openbao_baseline_cluster.id }}"
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/sys/auth/{{ secrets_openbao_baseline_mount }}"
+    method: POST
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    body_format: json
+    body: { type: jwt, description: "클러스터 {{ secrets_openbao_baseline_cluster.id }} ServiceAccount (ADR 0016)" }
+    status_code: [200, 204]
+  when: (secrets_openbao_baseline_mount ~ '/') not in secrets_openbao_baseline_auths.json
+  changed_when: true
+
+- name: "JWT 현재 설정: {{ secrets_openbao_baseline_cluster.id }}"
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/auth/{{ secrets_openbao_baseline_mount }}/config"
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    status_code: [200, 400, 404]
+    return_content: true
+  register: secrets_openbao_baseline_jwt_current
+
+# 클러스터를 다시 만들면 서명키가 바뀐다. 다를 때만 다시 등록한다 (design.md §3.6)
+- name: "JWT 설정 쓰기 (다를 때만): {{ secrets_openbao_baseline_cluster.id }}"
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/auth/{{ secrets_openbao_baseline_mount }}/config"
+    method: POST
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    body_format: json
+    body: "{{ secrets_openbao_baseline_jwt_config }}"
+    status_code: [200, 204]
+  when: >-
+    secrets_openbao_baseline_jwt_current.status != 200
+    or (secrets_openbao_baseline_jwt_current.json.data.bound_issuer | default('')) != secrets_openbao_baseline_jwt_config.bound_issuer
+    or ((secrets_openbao_baseline_jwt_current.json.data.jwt_validation_pubkeys | default([]) | map('trim') | list | sort)
+        != (secrets_openbao_baseline_jwt_config.jwt_validation_pubkeys | map('trim') | list | sort))
+  changed_when: true
+
+- name: "JWT 역할 목록: {{ secrets_openbao_baseline_cluster.id }}"
+  ansible.builtin.set_fact:
+    secrets_openbao_baseline_roles: >-
+      {%- set r = [{'name': 'eso', 'subject': 'system:serviceaccount:telos-external-secrets:external-secrets',
+                    'policy': 'eso-telos-' ~ secrets_openbao_baseline_cluster.id}] -%}
+      {%- if secrets_openbao_baseline_cluster.role == 'management' -%}
+      {%- set _ = r.append({'name': 'jenkins-controller', 'subject': 'system:serviceaccount:telos-jenkins:jenkins',
+                            'policy': 'jenkins-publish'}) -%}
+      {%- endif -%}
+      {{ r }}
+
+- name: "JWT 현재 역할: {{ secrets_openbao_baseline_cluster.id }}"
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/auth/{{ secrets_openbao_baseline_mount }}/role/{{ item.name }}"
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    status_code: [200, 404]
+    return_content: true
+  loop: "{{ secrets_openbao_baseline_roles }}"
+  loop_control: { label: "{{ item.name }}" }
+  register: secrets_openbao_baseline_role_current
+
+- name: "JWT 역할 쓰기 (다를 때만): {{ secrets_openbao_baseline_cluster.id }}"
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/auth/{{ secrets_openbao_baseline_mount }}/role/{{ item.item.name }}"
+    method: POST
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    body_format: json
+    body:
+      role_type: jwt
+      user_claim: sub
+      bound_subject: "{{ item.item.subject }}"
+      bound_audiences: ["{{ secrets_openbao_baseline_audience }}"]
+      token_policies: ["{{ item.item.policy }}"]
+      token_ttl: "{{ secrets_openbao_baseline_machine_token_ttl_seconds | int }}"
+      token_max_ttl: "{{ secrets_openbao_baseline_machine_token_ttl_seconds | int }}"
+    status_code: [200, 204]
+  loop: "{{ secrets_openbao_baseline_role_current.results }}"
+  loop_control: { label: "{{ item.item.name }}" }
+  when: >-
+    item.status == 404
+    or item.json.data.bound_subject != item.item.subject
+    or item.json.data.bound_audiences != [secrets_openbao_baseline_audience]
+    or item.json.data.token_policies != [item.item.policy]
+    or item.json.data.token_ttl != (secrets_openbao_baseline_machine_token_ttl_seconds | int)
+  changed_when: true
