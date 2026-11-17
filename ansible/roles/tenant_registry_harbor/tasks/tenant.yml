@@ -56,3 +56,23 @@
       data:
         .dockerconfigjson: >-
           {{ {'auths': {telos_registry_host: {'auth': (secrets_handoff_push.username ~ ':' ~ secrets_handoff_push.secret) | b64encode}}} | to_json }}
+
+# 대상 클러스터 pull 자격 증명 원본 (KV). 앱이 없는 테넌트도 둔다: 대상 클러스터 서명 검증(Kyverno)이 테넌트마다 이 값으로 서명을 읽는다.
+# 앱 네임스페이스의 telos-registry-pull 은 tenant_app_namespaces 가 같은 경로·같은 데이터로 ESO 이관한다
+- name: "대상 클러스터 pull 자격 증명 (KV): {{ tenant.id }}"
+  ansible.builtin.include_role:
+    name: secrets_handoff
+    tasks_from: register.yml
+  vars:
+    secrets_handoff_pull: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/harbor-robot-' ~ tenant.id ~ '-pull.json') | from_json }}"
+    secrets_handoff_secret:
+      name: "registry-pull-{{ tenant.id }}"
+      namespace: telos-kyverno
+      context: "{{ telos_mgmt_context }}"
+      type: kubernetes.io/dockerconfigjson
+      kvOnly: true
+      kvPath: "tenants/{{ tenant.id }}/container-registry/pull"
+      data:
+        .dockerconfigjson: >-
+          {{ {'auths': {telos_registry_host: {'auth': (secrets_handoff_pull.username ~ ':' ~ secrets_handoff_pull.secret) | b64encode}}} | to_json }}
+  when: telos_capabilities['secrets'].enabled | default(false)

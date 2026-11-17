@@ -288,6 +288,13 @@
   loop_control:
     label: "{{ item.id }}"
 
+# 프로필 CA(공개 인증서)를 values 파일로 만든다. 인라인 values 로 넘기면 helm 모듈이 매번 upgrade 한다 (2026-11-17 실측)
+- name: "Kyverno CA values 파일: {{ target.id }}"
+  ansible.builtin.copy:
+    dest: "{{ telos_state_dir }}/kyverno-ca-values-{{ target.id }}.yaml"
+    content: "{{ {'global': {'caCertificates': {'data': lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.crt') ~ '\n'}}} | to_nice_yaml }}"
+    mode: "0644"
+
 - name: "Kyverno: {{ target.id }}"
   kubernetes.core.helm:
     kubeconfig: "{{ telos_kubeconfig }}"
@@ -297,12 +304,10 @@
     chart_repo_url: https://kyverno.github.io/kyverno
     chart_version: "{{ target_platform_addons_kyverno_chart_version }}"
     release_namespace: telos-kyverno
-    values_files: ["{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/kyverno/values.yaml"]
-    # 프로필 CA (Harbor 에서 서명을 읽을 때 TLS 검증). 공개 인증서
-    values:
-      global:
-        caCertificates:
-          data: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.crt') }}"
+    # 프로필 CA (Harbor 에서 서명을 읽을 때 TLS 검증)는 위에서 만든 파일로 넘긴다
+    values_files:
+      - "{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/kyverno/values.yaml"
+      - "{{ telos_state_dir }}/kyverno-ca-values-{{ target.id }}.yaml"
     wait: true
     timeout: 10m
 

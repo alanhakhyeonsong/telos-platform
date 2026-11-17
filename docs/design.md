@@ -476,9 +476,9 @@ spec:
 |---|---|---|
 | 기반 이미지 | 빌드 이미지·기반 이미지 모두 `tag@sha256:digest`로 고정 | [제안] |
 | 게시 | push 결과로 받은 **index digest**(멀티 아키텍처 매니페스트 목록의 digest)를 기록한다. 플랫폼별 digest를 기록하면 다른 아키텍처 노드에서 pull이 깨진다 | [확정] |
-| 서명 | 게시 단계에서 cosign으로 digest에 서명한다. **키 기반 서명**이고 개인키는 OpenBao Transit(대상 환경은 KMS 선택 가능)에 둔다. 테넌트별 키 `transit/keys/cosign-<tenant>`. 서명 호출 경로(Controller 대행 vs 단기 child token)는 5-2 에서 정한다(§3.13.10 E7) | [확정] |
+| 서명 | 보호 브랜치 빌드의 Image 단계에서 push 직후 digest 에 서명한다. **키 기반**, 개인키는 OpenBao Transit `transit/keys/cosign-<tenant>`(ecdsa-p256, 내보내기 불가). Jenkins Controller 가 Transit `sign` 을 대행하고(§3.13.10 E7), `cosign-attach.sh` 가 cosign 저장 형식(태그 `sha256-<hex>.sig`, simplesigning 레이어 + 서명 주석)으로 붙인다. 게시 컨테이너에 cosign 바이너리와 OpenBao 자격 증명이 없다. 서명 대상 저장소는 신뢰 레지스트리의 그 테넌트 프로젝트로 제한한다 | [확정] (2026-11-17 실측: 공식 cosign v2.4.1 검증 통과) |
 | SBOM | 빌드 시 **CycloneDX JSON** SBOM 을 만들어 cosign attestation(`--type cyclonedx`)으로 이미지 digest 에 붙인다. 생성 도구는 5-2 에서 빌드 시간·메모리로 고르되, 취약점 스캐너 구축 여부와 독립적으로 동작해야 한다 | [확정] |
-| 배포 시 검증 | Alpha Kyverno가 `app-*` 네임스페이스에서 서명 검증과 digest 사용을 강제한다 | [제안] |
+| 배포 시 검증 | 대상 클러스터 테넌트 앱 네임스페이스에서 두 겹으로 강제한다. ① 이미지 출처: Kubernetes ValidatingAdmissionPolicy `telos-tenant-image-source` 가 그 테넌트 레지스트리 프로젝트의 digest 참조(`@sha256:`)만 허용(컨테이너·initContainer, Pod 와 워크로드 컨트롤러). ② 서명: Kyverno `ImageValidatingPolicy` `telos-verify-<tenant>` 가 그 테넌트 공개키로 검증(`verifyDigest`, `required`, Rekor 없음). 서명 검사는 `matchImageReferences` 에 맞는 이미지만 보므로 ①이 다른 레지스트리 우회를 막는다. Audit 로 확인한 뒤 Deny | [확정] (Kyverno 3.9.2, 2026-11-17 실측: 서명 digest 허용, 서명 없음·다른 키 서명 거부) |
 
 ```yaml
 # Alpha: 서명되지 않았거나 digest 가 아닌 이미지는 거부 (Kyverno 버전별 필드 확인 필요)
@@ -1100,7 +1100,7 @@ sequenceDiagram
 | E4 | 태그, release·hotfix 브랜치 | 1차는 `main` 만. 확장은 프로비저너 설정으로 |
 | E5 | 포털 빌드 요청, 파라미터 빌드 | 브랜치·SHA 파라미터를 받지 않는다 |
 | E6 | Controller 권한 크기 | 단일 Controller 유지. 사용자 코드 → Controller 경로는 샌드박스가 막는다(실측). 남는 위험(라이브러리 결함, Replay, 스크립트 콘솔)은 라이브러리 PR 리뷰와 E3 로 줄인다. 테넌트 범위가 여러 조직이면 다시 검토 |
-| E7 | cosign 서명 경로 | 방향 [확정]: **Controller 대행 서명**. trusted 라이브러리가 페이로드를 만들고 Controller 신원으로 Transit `sign` 을 호출해, 게시 컨테이너는 `cosign attach signature` 만 한다. Agent 에는 OpenBao 자격 증명이 가지 않는다. 페이로드·서명 형식·attach 흐름은 5-2 실측으로 확정하고, 실패하면 Transit 서명 전용 단기 child token(TTL 5분, 사용 횟수 제한)으로 내려간다 (라이브 미검증) |
+| E7 | cosign 서명 경로 | **Controller 대행 서명** [확정] (2026-11-17 실측). trusted 라이브러리(`PublishCredentials.sign`)가 cosign simplesigning 페이로드를 만들고 Controller 신원으로 Transit `sign` 을 호출한다. Controller 는 키 읽기·내보내기가 거부된다(403, 실측). 첨부는 `cosign-attach.sh`(레지스트리 API). child token 안은 쓰지 않는다 |
 | E8 | 전달, 실패·중단 | 0600 임시 파일로 전달하고 단계 끝에 지운다. 게시 컨테이너는 플랫폼 스크립트만 실행한다(`withEnv` 값은 그 컨테이너 모든 프로세스가 읽음, 실측). 로그 마스킹은 `mask-passwords` 플러그인에 `Secret` 객체로 넘긴다. 값은 trusted 라이브러리의 NonCPS OpenBao 클라이언트가 받아 `Secret` 으로만 보관하고, `getContext(hudson.FilePath)` 원격 쓰기로 0600 파일을 만든다. `withEnv`·`writeFile`·문자열 인자는 빌드 기록에 값이 남으므로 쓰지 않는다. `hashicorp-vault-plugin` 은 쓰지 않는다(스토어 자격 증명이 모든 빌드에 열림) [확정] (2026-11-17 실측, [reviews/publish-credential-gate.md](reviews/publish-credential-gate.md) §4.1) |
 
 ### 3.14 플랫폼 도구 수명과 내부 설정 소유
