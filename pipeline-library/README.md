@@ -68,21 +68,28 @@ pipeline-library/
 flowchart LR
     C["Checkout (jnlp)"] --> T["Test (build)"]
     T --> P["Package (build)"]
-    P --> I["Image (buildkit, amd64+arm64)"]
+    P --> I["Image (buildkit, amd64+arm64, 보호 브랜치만 push)"]
     I --> R["Record (image.json)"]
-    R --> W{"브랜치 main?"}
+    R --> W{"Gate: 보호 브랜치 빌드?"}
     W -->|"예"| PUB["Publish (jnlp, publish.sh)"]
     W -->|"아니오"| E["끝"]
 ```
 
 | 단계 | 컨테이너 | 하는 일 |
 |---|---|---|
-| Checkout | jnlp | `checkout scm`, `SOURCE_SHA`, `BUILD_TIME`(UTC), `BRANCH_SLUG`, 빌드 태그 `IMAGE_TAG=<branch>-<UTC YYYYMMDDHHmmss>-<sha7>` |
+| Checkout | jnlp | `checkout scm`, `SOURCE_SHA`, `BUILD_TIME`(UTC), `BRANCH_SLUG`, 빌드 태그 `IMAGE_TAG=<branch>-<UTC YYYYMMDDHHmmss>-<sha7>`. 판정 결과 한 줄 `TELOS_GATE allowed=<true|false> head=<브랜치> type=<SCM head 종류> changeRequest=<true|false>` |
 | Test | build | 아래 표. JUnit 결과 수집 |
 | Package | build | 아래 표 |
-| Image | buildkit | `${REGISTRY_HOST}/${REGISTRY_PROJECT}/<app>:<IMAGE_TAG>` 멀티 플랫폼 push, `image-metadata.json` |
-| Record | build | `image.json` {image, tag, digest, sourceSha, buildId, buildTime} 보관, 설명 `<빌드 태그> -> <digest 앞 19자>` |
-| Publish | jnlp | `BRANCH_SLUG == main` 일 때만. `publish.sh` 실행, 커밋했으면 `deploy.json` 보관, 설명에 ` \| <배포 태그>` 추가 |
+| Image | buildkit | `${REGISTRY_HOST}/${REGISTRY_PROJECT}/<app>:<IMAGE_TAG>` 멀티 플랫폼 빌드, `image-metadata.json`. 레지스트리 push 는 보호 브랜치 빌드만 (아래 판정) |
+| Record | build | `image.json` {image, tag, digest, sourceSha, buildId, buildTime, pushed} 보관, 설명 `<빌드 태그> -> <digest 앞 19자>` (push 안 했으면 ` (not pushed)`) |
+| Publish | jnlp | 보호 브랜치 빌드만 (아래 판정). `publish.sh` 실행, 커밋했으면 `deploy.json` 보관, 설명에 ` \| <배포 태그>` 추가 |
+
+판정 (`src/io/telos/Gate.groovy`, design.md §3.13.10, ADR 0016):
+
+- 입력은 현재 실행의 소유 빌드 → job → SCM head 다. `env.BRANCH_NAME`·`BRANCH_SLUG`·빌드 파라미터는 사용자 Jenkinsfile 이 바꿀 수 있어 판정에 쓰지 않는다.
+- 허용 조건: head 가 브랜치(변경 요청 아님)이고 `Gate.PROTECTED_BRANCHES`(1차 `main`)에 있다. multibranch 가 아닌 job 은 head 가 없어 항상 거부된다.
+- 자격 증명을 만들거나 쓰는 코드는 쓰는 시점에 `Gate.allowed()` 를 직접 부른다. 판정 없이 자격 증명을 만드는 공개 메서드를 라이브러리에 두지 않는다(사용자 코드가 라이브러리 공개 메서드를 부를 수 있다).
+- 5단계 전까지 게시 자격 증명은 빌드 네임스페이스 Secret 이라 Pod 에는 마운트된다. 판정은 사용 단계를 막고, 마운트 자체를 없애는 것은 5-1(OpenBao 이관)이다.
 
 브랜치 정규화는 ADR 0013 규칙이다(소문자, `[a-z0-9.-]` 밖은 `-`, 연속 `-` 하나로, 앞뒤 `-`·`.` 제거, 30자). 포털도 같은 규칙을 구현해야 한다.
 

@@ -27,7 +27,8 @@ readonly APP_HOST="${APP}.${TENANT}.apps.${TELOS_DOMAIN}"
 readonly JENKINS_HOST="jenkins.ops.${TELOS_DOMAIN}"
 readonly REGISTRY="harbor.${TELOS_DOMAIN}"
 readonly CA_FILE="$TELOS_STATE_DIR/pki/ca.crt"
-readonly JOB_PATH="job/${TENANT}/job/${APP}"
+# multibranch Job 의 main 브랜치 Job (ADR 0016)
+readonly JOB_PATH="job/${TENANT}/job/${APP}/job/main"
 readonly VERIFY_BRANCH="telos-verify/project-boundary"
 readonly DEPLOYER="system:serviceaccount:telos-argocd:argocd-deployer"
 readonly BUILD_WAIT_SEC=1500
@@ -246,7 +247,8 @@ verify_deploy() {
   prepare_jenkins
   local n result record deploy tag_digest bot_files initiator
   n="$(jcurl "https://$JENKINS_HOST/$JOB_PATH/api/json" | yq -p json -r '.nextBuildNumber')"
-  jcurl -X POST -o /dev/null "https://$JENKINS_HOST/$JOB_PATH/buildWithParameters?FORCE_TEST_FAILURE=false&delay=0sec"
+  # 파라미터 정의는 첫 빌드 뒤에 생기므로 기본값 빌드는 /build 로 건다 (FORCE_TEST_FAILURE 기본 false)
+  jcurl -X POST -o /dev/null "https://$JENKINS_HOST/$JOB_PATH/build?delay=0sec"
   log "     team-sample/sample-app #$n 실행 중"
   result="$(build_result "$n")"
   if [[ "$result" == "SUCCESS" ]]; then pass "빌드 #$n SUCCESS"; else fail "빌드 #$n 결과 $result"; return; fi

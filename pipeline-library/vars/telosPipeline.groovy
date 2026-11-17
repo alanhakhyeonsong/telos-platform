@@ -1,7 +1,8 @@
 // Telos 표준 앱 파이프라인 (design.md §4.4, ADR 0012·0013). 사용자 Jenkinsfile:
 //   @Library('telos') _
 //   telosPipeline(type: 'gradle', app: 'sample-app')
-// 단계: Checkout -> Test -> Package -> Image -> Record -> Publish(main 만, app.yaml autoDeploy: true 일 때 커밋)
+// 단계: Checkout -> Test -> Package -> Image -> Record -> Publish(app.yaml autoDeploy: true 일 때 커밋)
+// 레지스트리 push 와 Publish 는 보호 브랜치 빌드만 한다. 판정은 io.telos.Gate (SCM head 기준, ADR 0016). 다른 빌드는 이미지를 만들기만 한다.
 // Agent 는 테넌트 빌드 cloud build-<tenant> 에서 뜬다. tenant 는 Job 경로 첫 폴더다.
 
 // 툴체인별 Pod 조각, 테스트·패키지 명령, 테스트 결과 경로 (design.md §3.7.1)
@@ -112,6 +113,7 @@ def call(Map cfg = [:]) {
             }
           }
           echo "source sha ${env.SOURCE_SHA}, branch ${env.BRANCH_SLUG}, image tag ${env.IMAGE_TAG}"
+          echo io.telos.Gate.describe()
         }
       }
       stage('Test') {
@@ -130,6 +132,8 @@ def call(Map cfg = [:]) {
       stage('Image') {
         steps {
           container('buildkit') {
+            // push 여부는 쓰는 시점에 다시 판정한다. 값은 true/false 뿐이라 기록에 남아도 된다
+            withEnv(["TELOS_PUSH=${io.telos.Gate.allowed()}"]) {
             sh '''
               set -eu
               IMAGE="${REGISTRY_HOST}/${REGISTRY_PROJECT}/${APP}"
@@ -140,9 +144,10 @@ def call(Map cfg = [:]) {
                 --opt build-arg:TELOS_SOURCE_SHA="${SOURCE_SHA}" \
                 --opt build-arg:TELOS_BUILD_ID="${BUILD_TAG}" \
                 --opt build-arg:TELOS_BUILD_TIME="${BUILD_TIME}" \
-                --output type=image,name="${IMAGE}:${IMAGE_TAG}",push=true,oci-mediatypes=true \
+                --output type=image,name="${IMAGE}:${IMAGE_TAG}",push="${TELOS_PUSH}",oci-mediatypes=true \
                 --metadata-file image-metadata.json
             '''
+            }
           }
         }
       }
@@ -152,17 +157,19 @@ def call(Map cfg = [:]) {
             def meta = readJSON file: 'image-metadata.json'
             env.IMAGE_DIGEST = meta['containerimage.digest']
             env.IMAGE_REPO = sh(script: 'echo "${REGISTRY_HOST}/${REGISTRY_PROJECT}/${APP}"', returnStdout: true).trim()
+            boolean pushed = io.telos.Gate.allowed()
             writeJSON file: 'image.json', pretty: 2, json: [image: env.IMAGE_REPO, tag: env.IMAGE_TAG, digest: env.IMAGE_DIGEST,
-                                                            sourceSha: env.SOURCE_SHA, buildId: env.BUILD_TAG, buildTime: env.BUILD_TIME]
+                                                            sourceSha: env.SOURCE_SHA, buildId: env.BUILD_TAG, buildTime: env.BUILD_TIME,
+                                                            pushed: pushed]
             archiveArtifacts artifacts: 'image.json', fingerprint: true
-            currentBuild.description = "${env.IMAGE_TAG} -> ${env.IMAGE_DIGEST.take(19)}"
+            currentBuild.description = "${env.IMAGE_TAG} -> ${env.IMAGE_DIGEST.take(19)}${pushed ? '' : ' (not pushed)'}"
             echo "TELOS_IMAGE ${env.IMAGE_REPO}:${env.IMAGE_TAG}@${env.IMAGE_DIGEST} SOURCE_SHA ${env.SOURCE_SHA}"
           }
         }
       }
-      // 게시 (design.md §4.2-3·4). main 빌드만. autoDeploy 판단과 순서 역전 검사는 publish.sh 가 GitOps 저장소를 읽어 한다
+      // 게시 (design.md §4.2-3·4). 보호 브랜치 빌드만 (io.telos.Gate). autoDeploy 판단과 순서 역전 검사는 publish.sh 가 GitOps 저장소를 읽어 한다
       stage('Publish') {
-        when { expression { env.BRANCH_SLUG == 'main' } }
+        when { expression { io.telos.Gate.allowed() } }
         steps {
           container('jnlp') {
             script {

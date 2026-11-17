@@ -22,7 +22,8 @@ readonly REGISTRY="harbor.${TELOS_DOMAIN}"
 readonly JENKINS_HOST="jenkins.ops.${TELOS_DOMAIN}"
 readonly ARGOCD_HOST="argocd.ops.${TELOS_DOMAIN}"
 readonly CA_FILE="$TELOS_STATE_DIR/pki/ca.crt"
-readonly JOB_PATH="job/${TENANT}/job/${APP}"
+# multibranch Job 의 main 브랜치 Job (게시 판정이 SCM head 를 읽는다, ADR 0016)
+readonly JOB_PATH="job/${TENANT}/job/${APP}/job/main"
 readonly NS_VERIFY="telos-verify"
 readonly BUILD_WAIT_SEC=1500       # 첫 빌드는 Gradle 배포판·의존성 내려받기와 두 플랫폼 이미지 빌드가 들어간다
 readonly POD_WAIT_SEC=180
@@ -150,6 +151,14 @@ verify_success_build() {
   else
     fail "빌드 기록 image.json 이 없거나 형식이 틀림"; return
   fi
+
+  # 게시 판정: main 브랜치 Job 은 SCM head 로 허용되고 이미지를 push 한다 (design.md §3.13.10)
+  local gate_line pushed
+  # 타임스탬프 접두사가 붙을 수 있어 줄 끝까지의 전체 판정 문자열로 확인한다 (성공 빌드에서만 판독)
+  gate_line="$(jcurl "$JENKINS_URL/$JOB_PATH/$n/consoleText" | grep -cE '(^|[[:space:]])TELOS_GATE allowed=true head=main type=GitBranchSCMHead changeRequest=false$' || true)"
+  if [[ "$gate_line" == "1" ]]; then pass "게시 판정: main SCM head 허용"; else fail "게시 판정 줄이 없거나 다름 (일치 ${gate_line:-0}건)"; fi
+  pushed="$(yq -p json -r '.pushed' <<<"${record:-{\}}" 2>/dev/null || true)"
+  if [[ "$pushed" == "true" ]]; then pass "image.json pushed=true"; else fail "image.json pushed='${pushed:-없음}' (기대 true)"; fi
 
   # 빌드 태그 <branch>-<UTC YYYYMMDDHHmmss>-<sha7> (design.md §4.4.1)
   if [[ "$IMAGE_TAG" =~ ^[a-z0-9][a-z0-9.-]{0,29}-[0-9]{14}-[0-9a-f]{7}$ && "$IMAGE_TAG" == *"-${SOURCE_SHA:0:7}" ]]; then
