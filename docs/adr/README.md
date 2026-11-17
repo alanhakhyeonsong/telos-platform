@@ -19,6 +19,7 @@
 | [0013](0013-image-tag-policy.md) | 이미지 태그는 빌드 태그와 배포 태그(불변), 배포 기준은 digest | 채택 |
 | [0014](0014-standard-app-chart-contract.md) | 표준 앱 차트 계약: 유형 하나의 차트, 플랫폼 주입 값, 고정된 보안 기본값 | 채택 |
 | [0015](0015-build-cache-layers.md) | 빌드 캐시: 의존성은 PVC 와 프록시 둘 다, 레이어 캐시는 테넌트 캐시 전용 프로젝트 | 채택 |
+| [0016](0016-machine-auth-and-publish-credential-path.md) | 머신의 OpenBao 인증은 JWT auth, 게시 자격 증명은 Jenkins Controller 가 SCM head 로 판정해 넘긴다 | 채택 |
 
 ## 형식
 
