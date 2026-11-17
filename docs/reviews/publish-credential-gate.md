@@ -1,7 +1,7 @@
 # 검토: 게시 자격 증명 발급 판정 (design.md §3.13.10 E1~E8) 실측
 
 - 날짜: 2026-11-17
-- 상태: 결정 (2026-11-17). §4 권장안을 채택해 design.md §3.13.10 과 [ADR 0016](../adr/0016-machine-auth-and-publish-credential-path.md) 에 옮겼다. E7(cosign 경로, 5-2)과 E8 로그 마스킹 수단(5-1)은 미결정으로 남는다.
+- 상태: 결정 (2026-11-17). §4 권장안을 채택해 design.md §3.13.10 과 [ADR 0016](../adr/0016-machine-auth-and-publish-credential-path.md) 에 옮겼다. E8 로그 마스킹 수단은 §4.1 실측으로 정했다. E7(cosign 경로)은 5-2 에서 정한다.
 - 관련: design.md §3.6, §3.13.6, §3.13.10, §4.4, §6.8, ADR 0005·0007·0015
 - 표기: `[제안]`, `[미결정]`, `(라이브 미검증)` 은 design.md §2.1 규약을 따른다.
 
@@ -142,6 +142,34 @@ Kubernetes 권한은 좁다. OpenBao 를 붙이면 Controller 신원 하나가 �
 | E6 | 사용자 코드 → Controller 경로는 막혀 있다. 위험은 신뢰 영역 안 코드 실행이다 | E3 조치와 trusted 라이브러리 변경의 PR 리뷰를 전제로 단일 Controller 를 유지한다. 테넌트 범위가 "여러 조직" 으로 정해지면 테넌트별 Controller 를 다시 검토한다 |
 | E7 | 미시험 | 5-2 에서 정한다 |
 | E8 | 실패·중단 뒤 잔존은 없다. **`withEnv` 로 넣은 값은 마스킹되지 않고**, 게시 중에는 그 컨테이너 모든 프로세스가 읽는다 | ① 게시 컨테이너에서는 플랫폼 스크립트(`publish.sh`)만 돌리고 사용자 빌드 산출물을 실행하지 않는다. ② 값은 환경 변수 대신 0600 임시 파일로 넘기고 단계 끝에 지운다. ③ 로그 마스킹 수단을 정한다: OpenBao 를 지원하는 Jenkins 플러그인(Vault 계열 `withVault` 등)의 호환성 실측, 또는 라이브러리 안 마스킹 래퍼. [미결정] |
+
+## 4.1 E8 로그 마스킹 수단 실측 (2026-11-17)
+
+OpenBao 2.4.1 dev 모드(시험 네임스페이스, 메모리 저장)에 JWT auth 마운트 `jwt-mgmt`, 역할 `jenkins-controller`(Controller SA), 정책 `kv/data/platform/publish/*` 읽기를 두고, Jenkins 에 플러그인 2개를 시험 동안만 설치해 비교했다. 시험 뒤 플러그인 제거·재시작으로 원래 상태(플러그인 102개)를 확인했다.
+
+| 후보 | 방식 |
+|---|---|
+| A | `hashicorp-vault-plugin` 384 의 `withVault` + `VaultKubernetesCredential`(mountPath `jwt-mgmt`) |
+| B | trusted 라이브러리가 Controller SA 토큰으로 OpenBao 에 직접 로그인해 값을 받고, `mask-passwords` 220 으로 로그만 가림 |
+
+| # | 시도 | 결과 |
+|---|---|---|
+| L1 | Controller JVM 코드(trusted 라이브러리와 같은 조건)에서 SA 토큰으로 JWT 로그인, KV 읽기 | 로그인 200(정책 `jenkins-publish`, TTL 600초), 허용 경로 200, 다른 경로 403, 없는 역할 400 |
+| A1 | 샌드박스 사용자 Jenkinsfile 이 GLOBAL 자격 증명으로 `withVault` 직접 호출 | **읽힘**. 로그는 `****` 로 가려짐 |
+| A3 | SYSTEM 범위 자격 증명으로 `withVault` | `CredentialsUnavailableException`. 빌드에서 쓸 수 없다 |
+| A4 | `VaultKubernetesCredential` 설정 항목 | `role`, `mountPath` 만 있고 토큰 파일 경로를 바꿀 수 없다. 기본 SA 토큰(API 서버 audience)만 쓴다 |
+| B2 | 샌드박스 사용자 코드가 Controller 에서 OpenBao URL 직접 호출 | 거부 (`RejectedAccessException`) |
+| B1 | `mask-passwords` 에 문자열 값을 넘김 | 로그는 가려짐. **값이 빌드 기록(`flowNodeStore.xml`, pipeline-graph-view 캐시)에 평문으로 남음** (step 인자 저장) |
+| D1 | `Secret` 객체로 넘김 + `withEnv` 로 환경 변수 주입 | `Secret` 인자는 저장 안 됨(`UNSERIALIZABLE`). **`withEnv` 인자에 값이 남음** |
+| E1 | `varPasswordPairs` 의 `var` 로 환경 변수 주입 | Pipeline `wrap` 에서는 환경 변수가 만들어지지 않음 |
+| F1 | `Secret` 객체로만 들고 `getContext(hudson.FilePath)` 로 작업 공간에 0600 파일 원격 쓰기, `mask-passwords` 로 가림, `finally` 에서 삭제 | 파일 모드 600, 로그 `********`, 삭제됨, **빌드 기록에 남은 곳 0** |
+
+판단:
+
+- A 는 쓰지 않는다. 자격 증명이 Jenkins 스토어에 있어야 하고(GLOBAL), 그 범위의 모든 빌드가 `withVault` 로 꺼낼 수 있다(A1). ADR 0016 의 "판정은 trusted 라이브러리 안, 스토어에 두지 않음" 과 충돌한다. 전용 audience 토큰도 쓸 수 없다(A4).
+- B 를 채택한다. 단, 값을 step 인자(`withEnv`, `writeFile`, 문자열 `password`)로 넘기면 빌드 기록에 남는다(B1, D1). F1 형태로 고정한다: OpenBao 클라이언트는 라이브러리 NonCPS 코드, 값은 `Secret` 객체로만 보관, 전달은 FilePath 원격 쓰기 0600 파일, 마스킹은 `mask-passwords`(`Secret` 인자), 삭제는 `finally`.
+- B 는 OpenBao 클라이언트를 라이브러리가 직접 가지므로 projected 토큰(전용 audience)을 별도 경로에서 읽을 수 있다. ADR 0016 의 audience 규칙을 지킬 수 있다.
+- 남는 한계: 마스킹은 같은 문자열만 가린다. base64 등으로 바꿔 찍으면 보인다(Credentials Binding 도 같다). 게시 컨테이너에서 플랫폼 스크립트만 실행하는 규칙(E8)이 이 한계를 막는다.
 
 ## 5. 다음 행동
 

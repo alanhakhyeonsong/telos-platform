@@ -8,7 +8,7 @@
 | [0002](0002-three-local-repositories.md) | 작업 공간을 세 저장소로 나누고 설계 원본은 telos-platform 에 둔다 | 채택 |
 | [0003](0003-harbor-placement-on-arm64-lab.md) | arm64 로컬 환경에서 Harbor는 클러스터 밖 별도 서버로 둔다 | 대체됨 (→ 0011) |
 | [0004](0004-helm-as-default-packaging.md) | 클러스터 배포 정의는 Helm 차트를 기본으로 한다 | 채택 |
-| [0005](0005-single-credential-central-policy-iam.md) | 사용자는 자격 증명 하나로 Telos API만 쓰고, 권한은 중앙 정책으로 제어한다 | 채택 |
+| [0005](0005-single-credential-central-policy-iam.md) | 사용자는 자격 증명 하나로 Telos API만 쓰고, 권한은 중앙 정책으로 제어한다 | 채택 (0017 이 보완) |
 | [0006](0006-terraform-ansible-gitops-layers.md) | 인프라는 Terraform, 호스트 구성과 공통 부트스트랩은 Ansible, 클러스터 안은 Argo CD | 채택 |
 | [0007](0007-tool-lifecycle-and-config-ownership.md) | 도구 설치는 Argo CD, 도구 내부 설정은 Ansible(기반)과 Telos 프로비저너(팀 단위)가 소유한다 | 채택 |
 | [0008](0008-tenant-isolation-and-namespace-convention.md) | 테넌트 단위 격리와 네임스페이스 규칙 | 채택 |
@@ -20,6 +20,9 @@
 | [0014](0014-standard-app-chart-contract.md) | 표준 앱 차트 계약: 유형 하나의 차트, 플랫폼 주입 값, 고정된 보안 기본값 | 채택 |
 | [0015](0015-build-cache-layers.md) | 빌드 캐시: 의존성은 PVC 와 프록시 둘 다, 레이어 캐시는 테넌트 캐시 전용 프로젝트 | 채택 |
 | [0016](0016-machine-auth-and-publish-credential-path.md) | 머신의 OpenBao 인증은 JWT auth, 게시 자격 증명은 Jenkins Controller 가 SCM head 로 판정해 넘긴다 | 채택 |
+| [0017](0017-tool-access-model.md) | OSS 도구 권한은 공통 권한 수준과 주체 분류로 맞추고, 개발자 조회는 정책에서 파생한 확장 슬롯으로만 연다 | 채택 |
+| [0018](0018-portal-stack-and-scm-ports.md) | 포털은 React·TypeScript, Kotlin·Spring Boot 4.1, 헥사고날 Port & Adapter 로 만들고 Git 벤더 중립을 지킨다 | 채택 |
+| [0019](0019-single-organization-tenancy.md) | 테넌트 범위는 단일 조직이고, 여러 조직 전환 여지는 테넌트 정의 필드와 Port 로 남긴다 | 채택 |
 
 ## 형식
 

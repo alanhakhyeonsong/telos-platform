@@ -1,6 +1,6 @@
 # 0005. 사용자는 자격 증명 하나로 Telos API만 쓰고, 권한은 중앙 정책으로 제어한다
 
-- 상태: 채택
+- 상태: 채택 (ADR 0017 이 개발자 도구 조회를 보완)
 - 날짜: 2026-11-16
 
 ## 배경
@@ -21,7 +21,7 @@ Telos는 Jenkins, Argo CD, Harbor, GitHub, Kubernetes, Grafana를 조합한다. 
 - 정책은 `<product>:<Action>` 과 `trn:telos:<CLUSTER_ID>:<team>:<type>/<name>` 리소스로 쓰고, 기본 거부와 명시적 거부 우선으로 평가한다. 정책과 바인딩은 GitOps 저장소 `iam/` 에서 PR로만 바꾼다.
 - 정책은 별도 엔진 없이 포털 API 안의 평가기가 판정하고, 조건식은 CEL로 쓴다. Kyverno(클러스터 admission)와 정책 문법을 CEL 하나로 맞춘다. Kyverno는 클러스터 안 정책 전용으로 두고 포털 인가에는 쓰지 않는다.
 - 포털 메뉴·버튼 노출과 Kubernetes RBAC(선택적 개발자 직접 조회)는 같은 정책에서 파생한다. 메뉴 숨김은 보안 통제가 아니며, 인가는 매 API 요청에서 다시 평가한다.
-- 운영자는 같은 Keycloak으로 OSS 도구 SSO와 kubectl OIDC를 쓰고, 개발자 그룹에는 도구 역할을 주지 않는다.
+- 운영자는 같은 Keycloak으로 OSS 도구 SSO와 kubectl OIDC를 쓰고, 개발자 그룹에는 도구 역할을 주지 않는다. (보완: 개발자 조회는 정책에서 파생한 팀 범위 `read` 확장 슬롯으로만 연다, [ADR 0017](0017-tool-access-model.md))
 
 ## 검토한 대안
 

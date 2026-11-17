@@ -35,7 +35,7 @@ ADR 0005 는 사람(Keycloak)과 머신(OpenBao)의 신원을 나눴지만, 머�
 | 발급 함수 | 자격 증명을 만드는 **모든 함수가 안에서 직접 판정**한다. 판정 없이 발급하는 공개 클래스·메서드를 라이브러리에 두지 않는다 | 판정 없는 라이브러리 클래스·`vars` 메서드는 사용자 코드에서 직접 호출되어 발급됐다 (A3, A4). 판정을 안에 둔 함수는 거부됐다 (A5) |
 | 저장 위치 | 게시 자격 증명을 Jenkins Credentials 스토어(시스템·폴더)에 두지 않는다 | 폴더·시스템 범위 자격 증명은 `feature-x` 빌드에서 읽혔다 (A7a, A7b) |
 | 전달 | 0600 임시 파일로 게시 컨테이너에 넘기고 단계 끝에 지운다. 게시 컨테이너는 플랫폼 스크립트만 실행한다 | `withEnv` 값은 로그에 평문으로 찍혔고 그 컨테이너 모든 프로세스 환경에 보였다 (E8B) |
-| 로그 마스킹 | 수단은 5-1 에서 정한다 [미결정] | |
+| 로그 마스킹 | OpenBao 클라이언트는 trusted 라이브러리 NonCPS 코드, 값은 `Secret` 객체로만 보관, `getContext(hudson.FilePath)` 원격 쓰기로 0600 파일 전달, `mask-passwords` 에 `Secret` 으로 넘겨 가림. `hashicorp-vault-plugin` 은 쓰지 않는다 (2026-11-17 보완) | Vault 플러그인은 GLOBAL 자격 증명을 샌드박스 Jenkinsfile 이 직접 썼다. `withEnv`·문자열 인자는 빌드 기록에 값이 남았다. F1 형태는 기록에 0 (reviews §4.1) |
 | job 형태 | 앱 job 은 multibranch 로 둔다. SCM head 가 없는 job 은 항상 거부된다 | 지금 `team-sample/sample-app` 은 pipelineJob 이라 head 가 없다 |
 | Replay·스크립트 콘솔 | `matrix-auth` 로 `Run/Replay`, `Overall/RunScripts` 를 break-glass 계정만 갖게 한다. 운영자 그룹에도 주지 않는다 | Replay 로 바꾼 코드가 `main` 판정을 통과해 발급받았다 (R0, R1) |
 | 저장소 보호 | 프로비저너가 저장소 연결 시 `main` 보호(branch protection·룰셋)를 확인하고, 없으면 그 앱에는 발급하지 않는다. 로컬 프로필 예외는 프로필 설정으로 명시한다 | 시험 시점 4개 저장소 모두 `main` 보호 없음 |

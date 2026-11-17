@@ -56,7 +56,7 @@
 | **[확정]** | Argo CD의 대상 클러스터 계정은 cluster-admin을 쓰지 않는다. `default` AppProject는 쓰지 않는다. |
 | **[확정]** | Management(Argo CD, Jenkins) 장애를 이유로 대상 클러스터의 워크로드를 바꾸지 않는다. 신규 배포만 멈춘다. |
 | **[확정]** | 롤백은 Git revert로만 한다. 클러스터에 직접 적용한 변경은 break-glass 절차 밖에서는 허용하지 않는다. |
-| **[확정]** | 사용자의 진입점은 **Telos 포털 하나**다. Jenkins, Argo CD, Harbor, Grafana의 웹 UI는 운영자 전용이며 사용자에게 노출하지 않는다(§3.11). |
+| **[확정]** | 사용자의 진입점은 **Telos 포털 하나**다. OSS 도구 웹 UI는 운영자용이 기본이고, 개발자에게는 팀 단위로 정책에서 파생한 조회(`read`)만 선택적으로 연다(§3.11.1, §3.13.8, [ADR 0017](adr/0017-tool-access-model.md)). |
 | **[확정]** | 레지스트리는 **Harbor**를 쓴다(§3.12). 로컬은 클러스터 안 Helm, 대상 환경은 클러스터 밖 VM(HA)도 선택할 수 있다. 대상 클러스터 pull 은 테넌트별 robot 과 imagePullSecret 으로 한다(ADR 0011). |
 | **[확정]** | 인증은 **Keycloak(사람 ID) + OpenBao(머신 자격 증명·비밀값)** 이다. 사람과 머신 ID를 분리하고, 사용자에게 OSS 도구별 계정·토큰·kubeconfig를 발급하지 않는다. 사용자는 Keycloak 자격 증명 하나로 Telos API만 쓰고, 권한은 제품·액션·리소스 정책으로 제어한다(§3.13, [ADR 0005](adr/0005-single-credential-central-policy-iam.md)). |
 | **[확정]** | 플랫폼 네임스페이스는 `telos-<도구·역할>`, 테넌트별 플랫폼 영역은 `telos-<역할>-<tenant>`, 사용자 앱은 `app-<tenant>-<app>` 이다. 테넌트는 모든 영역에서 같은 ID로 격리한다(§3.15, ADR 0008). |
@@ -64,6 +64,10 @@
 | **[확정]** | 머신의 OpenBao 인증은 **JWT auth** 다. 클러스터마다 `auth/jwt-<CLUSTER_ID>` 마운트를 두고 역할을 `<namespace>/<serviceaccount>` 에 묶는다. Kubernetes auth 와 AppRole 은 기본값으로 쓰지 않는다(§3.6, §3.13.7, [ADR 0016](adr/0016-machine-auth-and-publish-credential-path.md)). |
 | **[확정]** | 빌드 게시 단계의 자격 증명은 **Jenkins Controller 가 OpenBao 에서 받아** 보호 브랜치 빌드의 게시 단계에만 넘긴다. Agent Pod 는 OpenBao 인증 수단을 갖지 않는다. 판정은 SCM head 로 하고, 발급 함수마다 판정한다(§3.13.10, [ADR 0016](adr/0016-machine-auth-and-publish-credential-path.md)). |
 | **[확정]** | Keycloak 기반 설정(realm, 도구별 client, 기본 그룹)은 Ansible `community.general.keycloak_*` 모듈이, 팀 그룹과 구성원은 프로비저너가 Admin API 로 만든다(§3.14). |
+| **[확정]** | 이미지 서명은 **cosign 키 기반**이고 개인키는 OpenBao Transit 에 둔다(§3.8). keyless 는 CI 가 OIDC 신원을 발급하는 환경으로 옮길 때 다시 본다(§8.1). |
+| **[확정]** | `ops` Gateway 는 **Keycloak SSO 앞단 인증**(Envoy Gateway `SecurityPolicy` OIDC)으로 보호한다. 기계 호출 경로(레지스트리 API, 웹훅)는 예외로 두고 각자의 인증을 쓴다(§6.1.1). |
+| **[확정]** | 포털은 React + TypeScript, Kotlin + Spring Boot 4.1, 헥사고날 Port & Adapter 로 만든다. Git 작업은 JGit(`GitRepositoryOutPort`), 벤더 API 는 GitHub·GitLab·Gitea 어댑터(`ScmVendorOutPort`)로 벤더 중립을 지킨다(§3.11.5, [ADR 0018](adr/0018-portal-stack-and-scm-ports.md)). |
+| **[확정]** | 테넌트 범위는 **단일 조직**이다. 공유 Controller·빌드 노드·포털 도구 계정을 유지하고, 여러 조직 전환 여지는 테넌트 정의 필드와 Port 로 남긴다(§3.15.2, [ADR 0019](adr/0019-single-organization-tenancy.md)). |
 | **[확정]** | 사용자 애플리케이션 빌드는 java/kotlin(Gradle, Maven), Go, npm, pnpm 을 필수로 지원한다(§3.7.1). |
 | **[확정]** | 사용자 앱 배포 정의는 테넌트별 GitOps 저장소(`telos-gitops-<tenant>`)에 두고, 테넌트 AppProject 와 플랫폼 ApplicationSet 으로 등록한다. 표준 앱 차트는 OCI 로 버전 게시한다(§3.5, ADR 0012). |
 | **[확정]** | 애플리케이션 파이프라인은 CI(빌드·테스트·이미지·서명·기록) → 게시(GitOps digest 커밋, 앱별 `autoDeploy`) → CD(Argo CD 자동 동기화, pull 방식) → 배포 확인 → 승격(같은 digest PR) 표준을 따른다. 파이프라인은 Argo CD sync 를 호출하지 않는다(§4.4). |
@@ -73,8 +77,8 @@
 | **[확정]** | 관리형 Kubernetes의 인프라 자원은 **Terraform**, 호스트 구성과 모든 프로필 공통 부트스트랩은 **Ansible**, 부트스트랩 이후 클러스터 안 상태는 **Argo CD**가 맡는다. Makefile은 얇은 진입점이다(§3.9.3, [ADR 0006](adr/0006-terraform-ansible-gitops-layers.md)). |
 | **[확정]** | 로그·트레이스·메트릭 보관 주기는 **30일**이다(§6.5). 감사 기록은 이 정책과 분리한다. |
 | **[확정]** | 클러스터 안 도구와 사용자 앱의 배포 정의는 **Helm 차트 + Git의 values** 로 둔다. 플랫폼 도구는 upstream 차트, 사용자 앱은 Telos 표준 앱 차트를 쓴다(§3.5, [ADR 0004](adr/0004-helm-as-default-packaging.md)). |
-| **[제안]** | 참조 VM 구성(§3.9), 단일 Jenkins Controller, BuildKit rootless, cosign 키 기반 서명, Kyverno 이미지 검증, ESO, 정책 기반 인가 모델(§3.13.4), 관측 스택 Prometheus·Grafana·Loki·Alloy (Tempo는 5단계, §6.5). |
-| **[미결정]** | 호스트와 Kubernetes 배포판, 게시 자격 증명 로그 마스킹 방식과 cosign 서명 경로(§3.13.10), 운영자 kubectl 직접 접근 규칙(§3.13.6), 포털 구현 기술, 감사 기록 보관 기간, 테넌트 격리 수준, Beta·Prod 승인 규칙과 RTO·RPO 수치, 서비스 메시(Istio) 도입 여부(§8.2). |
+| **[제안]** | 참조 VM 구성(§3.9), 단일 Jenkins Controller, BuildKit rootless, Kyverno 이미지 검증, ESO, 정책 기반 인가 모델(§3.13.4), 관측 스택 Prometheus·Grafana·Loki·Alloy (Tempo는 5단계, §6.5). |
+| **[미결정]** | 호스트와 Kubernetes 배포판, cosign 서명 호출 경로(§3.13.10 E7), 운영자 kubectl 직접 접근 규칙(§3.13.6), 감사 기록 보관 기간, Beta·Prod 승인 규칙과 RTO·RPO 수치, 서비스 메시(Istio) 도입 여부(§8.2). |
 
 ---
 
@@ -472,7 +476,7 @@ spec:
 |---|---|---|
 | 기반 이미지 | 빌드 이미지·기반 이미지 모두 `tag@sha256:digest`로 고정 | [제안] |
 | 게시 | push 결과로 받은 **index digest**(멀티 아키텍처 매니페스트 목록의 digest)를 기록한다. 플랫폼별 digest를 기록하면 다른 아키텍처 노드에서 pull이 깨진다 | [확정] |
-| 서명 | 게시 단계에서 cosign으로 digest에 서명한다. Jenkins는 OIDC 신원 발급자가 아니므로 **키 기반 서명**을 쓰고, 개인키는 OpenBao Transit 또는 KMS에 둔다 | [제안] |
+| 서명 | 게시 단계에서 cosign으로 digest에 서명한다. **키 기반 서명**이고 개인키는 OpenBao Transit(대상 환경은 KMS 선택 가능)에 둔다. 테넌트별 키 `transit/keys/cosign-<tenant>`. 서명 호출 경로(Controller 대행 vs 단기 child token)는 5-2 에서 정한다(§3.13.10 E7) | [확정] |
 | SBOM | 빌드 시 SBOM을 만들어 이미지에 attestation으로 붙인다. 형식은 [미결정] | [제안] |
 | 배포 시 검증 | Alpha Kyverno가 `app-*` 네임스페이스에서 서명 검증과 digest 사용을 강제한다 | [제안] |
 
@@ -623,7 +627,7 @@ flowchart LR
 #### 3.11.1 원칙
 
 - 개발자는 **포털 하나만** 쓴다. 저장소 연결부터 배포 확인, 롤백 요청까지 OSS 도구 화면을 오가지 않는다. [확정]
-- Jenkins, Argo CD, Harbor, Grafana의 웹 UI는 **운영자 전용**이다. 사설 경로에만 열고, 포털에서 사용자에게 링크로 노출하지 않는다. 운영자는 장애 진단과 break-glass 때만 쓴다. [확정]
+- OSS 도구 웹 UI는 **운영자용이 기본**이다. 사설 경로에 두고, 운영자는 장애 진단과 break-glass 때 쓴다. 개발자에게는 포털 기능을 대신하지 않는 심화 진단용으로 팀 단위 조회만 선택적으로 연다(`developer-viewer`, §3.13.8). 포털은 도구 UI 링크를 주 경로로 쓰지 않는다. [확정]
 - 포털은 **배포 경로 밖**에 둔다. 포털이 멈춰도 커밋 → 빌드 → GitOps → 동기화는 계속 동작한다. 포털은 요청을 만들고 결과를 모아 보여 줄 뿐이고, 클러스터에 직접 쓰지 않는다. [확정]
 - 포털이 하는 모든 쓰기는 기존 경로를 거친다. 빌드는 Jenkins Job 실행, 배포·롤백은 GitOps 저장소의 커밋이나 PR이다. 그래서 감사 이력이 Git과 Jenkins에 그대로 남는다. [확정]
 
@@ -687,7 +691,20 @@ flowchart LR
 
 - 새 저장소 `telos-portal` 에서 개발한다. [제안]
 - 포털 자체도 Telos 파이프라인으로 빌드해 Management에 배포한다. 플랫폼이 자기 앱을 같은 경로로 배포해 보는 첫 사례가 된다. 포털이 배포 경로 밖에 있으므로 순환 의존은 생기지 않는다.
-- 구현 기술은 [미결정]. 5단계 시작 전에 정한다.
+- 구현 기술 [확정] ([ADR 0018](adr/0018-portal-stack-and-scm-ports.md)):
+
+| 영역 | 선택 |
+|---|---|
+| FE | React + TypeScript |
+| BE | Kotlin + Spring Boot 4.1 (3.5 는 2026-06-30 OSS 지원 종료) |
+| 구조 | 헥사고날(Port & Adapter). 도메인(배포 기록, 정책 평가, 테넌트)은 도구·벤더를 모른다. 도구마다 Port 를 두고 어댑터로 구현한다 (§3.16 역할 계약을 코드로 옮긴 것) |
+| 빌드 | Gradle 멀티 모듈, 버전 카탈로그로 의존성 버전 중앙 관리, 공통 빌드 설정은 컨벤션 플러그인. 배포(실행) 모듈의 구성과 이름은 별도로 정한다 |
+| 레이어 규칙 | 의존 방향 `adapter → application → domain`. domain 은 Spring·JPA 를 import 하지 않는다. application 은 adapter 를 참조하지 않는다. 패키지 순환 금지. ArchUnit 으로 빌드 단계에서 강제하고 위반 시 빌드 실패 |
+| 패키지·이름 규칙 | `application/<기능>/port/inbound` 의 `*InPort`, `port/outbound` 의 `*OutPort`(OutPort 는 InPort 를 의존하지 않는다), `service` 의 공개 클래스는 `*UseCase`(분리한 협력 컴포넌트는 `service/components`), `domain/<기능>/{model, vo, enums}`, 어댑터는 `adapter/<기능>/<기술>In`·`<기술>Out`(예: `restIn`, `jgitOut`, `githubOut`) |
+| 도구 클라이언트 | 도구 API 클라이언트(Jenkins, Argo CD, Harbor, OpenBao, Keycloak, Git 벤더)는 공통 모듈로 두고 레이어 규칙 대상에서 뺀다. 업무 모듈의 OutPort 어댑터가 이 클라이언트를 쓴다 |
+| Git 작업 | `GitRepositoryOutPort` 를 JGit 으로 구현한다(clone, commit, push, revert). 벤더 중립 |
+| SCM 벤더 API | `ScmVendorOutPort` 를 GitHub·GitLab·Gitea 어댑터로 구현한다(PR·MR 생성, 웹훅 서명 검증, 읽기 자격 증명 발급, 저장소 생성·연결 확인). JGit 은 Git 프로토콜만 다루므로 이 부분을 대신하지 못한다 |
+| 도구 API | 역할마다 OutPort: `CiEngineOutPort`(Jenkins), `GitOpsCdOutPort`(Argo CD), `ContainerRegistryOutPort`(Harbor), `SecretsOutPort`(OpenBao), `IdentityOutPort`(Keycloak). 도구 계정 선택도 Port 뒤에 둬 공유 계정 → 테넌트별 계정 교체가 가능하게 한다(ADR 0017 Q2, [ADR 0019](adr/0019-single-organization-tenancy.md)) |
 
 ### 3.12 Harbor
 
@@ -723,7 +740,7 @@ Harbor 는 역할 `container-registry` 의 구현체이고, 배치 방식(placem
 
 - 호스트 이름은 `harbor.<도메인>`(로컬 `harbor.telos.internal`), TLS 는 프로필별 CA 로 발급한다. 대상 클러스터 노드는 그 CA 를 신뢰만 하고 인증 정보는 갖지 않는다. HTTP 레지스트리는 쓰지 않는다. [확정]
 - `in-cluster` 는 클러스터를 다시 만들면 이미지가 사라진다. 로컬은 다시 빌드로 복구하고, 대상 환경에서 `in-cluster` 를 쓰면 §6.2 백업 대상이다.
-- Harbor 웹 UI는 운영자 전용이다(§3.11.1).
+- Harbor 웹 UI는 운영자용이 기본이다. 개발자 조회는 `developer-viewer` 를 연 팀의 프로젝트 `limitedGuest` 만 연다(§3.13.8).
 
 ### 3.13 ID와 권한 (IAM)
 
@@ -746,8 +763,8 @@ Harbor 는 역할 `container-registry` 의 구현체이고, 배치 방식(placem
 
 | 주체 | 예 | 신원 원본 | 자격 증명 | 수명 [제안] | 접근 대상 |
 |---|---|---|---|---|---|
-| 개발자 | 팀 구성원 | Keycloak 사용자, 그룹 = 팀 | 포털: OIDC authorization code + PKCE. CLI: OIDC device flow | access 10분, 세션 8시간 | Telos API만 |
-| 운영자 | 플랫폼 운영자 | Keycloak 사용자, 그룹 `telos-operators`, MFA 필수 | 같은 Keycloak OIDC로 OSS 도구 SSO, kubectl OIDC, OpenBao OIDC | access 10분, 세션 8시간 | 운영자 UI, Kubernetes 운영 역할, OpenBao 운영 정책 |
+| 개발자 | 팀 구성원 | Keycloak 사용자, 그룹 = 팀 | 포털: OIDC authorization code + PKCE. CLI: OIDC device flow | access 10분, 세션 8시간 | Telos API. 팀이 `developer-viewer` 를 연 도구는 팀 범위 조회 (§3.13.8) |
+| 운영자 | 플랫폼 운영자 | Keycloak 사용자, 그룹 `telos-viewers`(`read`)·`telos-operators`(`operate`), MFA 필수 | 같은 Keycloak OIDC로 OSS 도구 SSO, kubectl OIDC, OpenBao OIDC | access 10분, 세션 8시간 | 운영자 UI, Kubernetes 운영 역할, OpenBao 운영 정책 |
 | 팀 자동화 | 팀의 외부 스크립트 | Keycloak 서비스 계정 client (팀 소유, 팀 정책만) | client credentials (`private_key_jwt` 우선) | access 5분 | Telos API만 |
 | 플랫폼 머신 | portal-api, jenkins, argocd, eso, alloy | 클러스터별 ServiceAccount | projected SA 토큰 → OpenBao JWT auth → 동적·단기 자격 증명 | 분~시간 단위 | 지정된 도구 API, 지정된 Secret 경로만 |
 | break-glass | 클러스터 관리자, OpenBao root | OpenBao에 봉인 | 꺼낼 때마다 감사 기록, 사용 후 회전 | 사용 시만 | 전체 |
@@ -823,6 +840,7 @@ sequenceDiagram
 | `runtime` | `Read`, `ReadLogs` | 대상 클러스터 팀 네임스페이스 읽기 |
 | `observe` | `ReadMetrics`, `ReadLogs`, `ReadTraces` | 포털 API가 팀 라벨로 범위를 좁혀 Prometheus·Loki·Tempo 조회 |
 | `iam` | `Read`, `ManageBinding` | 팀 정책 조회, 팀 구성원 바인딩 변경 PR |
+| `console` | `Read` | 팀이 `developer-viewer` 를 연 OSS 도구의 팀 범위 조회. 리소스 `trn:telos:*:<team>:console/<tool>`. 프로비저너가 도구 매핑으로 파생한다 (§3.13.8) |
 | `platform` | `*` | 운영자 전용. 클러스터 등록, 정책 원본 변경 승인 |
 
 ```yaml
@@ -885,7 +903,7 @@ policies: ["team-developer"]
 |---|---|---|---|
 | 플랫폼 머신 (Jenkins, Argo CD, ESO 등) | ServiceAccount 토큰 | 컴포넌트별 최소 Role (§3.3.2, §3.6) | Helm values, GitOps |
 | 포털 API | 대상 클러스터별 읽기 SA | 팀 네임스페이스 `pods`, `pods/log`, `events`, `deployments`, `replicasets` 의 `get`·`list`·`watch` | GitOps |
-| 운영자 (6단계 이후 목표) | API 서버 OIDC (Keycloak issuer, `groups` claim, 접두사 `oidc:`) | `oidc:telos-operators` → 운영 ClusterRole (조회 전체, 쓰기는 플랫폼 네임스페이스). cluster-admin은 break-glass로만 | GitOps |
+| 운영자 (6단계 이후 목표) | API 서버 OIDC (Keycloak issuer, `groups` claim, 접두사 `oidc:`) | `oidc:telos-viewers` → 조회 ClusterRole, `oidc:telos-operators` → 운영 ClusterRole (조회 전체, 쓰기는 플랫폼 네임스페이스). cluster-admin은 break-glass로만 | GitOps |
 | 운영자 (5단계까지) | 프로필 kubeconfig (`$HOME/.telos/<프로필>/kubeconfig`, 클러스터 관리자 인증서) | 클러스터 전체. 사람별 구분과 감사 주체가 없다 | 프로필 디렉토리 0700·0600 |
 | 개발자 | 1차는 직접 접근 없음 | 포털의 `runtime:*` 로 대신 조회 | |
 | 개발자 직접 조회 (선택, 6단계 이후) | API 서버 OIDC | 팀 네임스페이스 `view` RoleBinding (`oidc:<team>` 그룹) | Kyverno `generate` 규칙이 `telos.io/team` 라벨을 보고 생성. 생성 규칙은 `runtime:Read` 를 가진 역할에만 맞춰 둔다 (라이브 미검증) |
@@ -930,10 +948,53 @@ policies: ["team-developer"]
 | 5-3 이후 | 운영자 OIDC 로그인. 자동 실행은 별도 머신 신원 [미결정] | `telos-bootstrap` 토큰 revoke. root 가 필요하면 `generate-root` 로 재생성(break-glass) |
 - Kubernetes secrets engine을 쓰면 §3.3.3의 Argo CD 토큰 수동 회전을 OpenBao 발급·만료로 바꿀 수 있다. (라이브 미검증)
 
-#### 3.13.8 OSS 도구 접근 (운영자 SSO)
+#### 3.13.8 OSS 도구 접근 (공통 권한 체계)
 
-- Jenkins, Argo CD, Harbor, Grafana, OpenBao UI는 Keycloak OIDC로 로그인하고 `telos-operators` 그룹에만 역할을 준다. 개발자 그룹에는 어떤 도구 역할도 매핑하지 않는다. [확정]
-- 도구의 로컬 관리자 계정은 끄거나 break-glass 계정 하나만 남기고 그 자격 증명은 OpenBao에 둔다. [제안]
+모든 OSS 도구(Jenkins, Argo CD, Harbor, Grafana, OpenBao, Keycloak, Kubernetes, GitHub)의 권한을 같은 권한 수준과 주체 분류로 정한다. 결정 근거는 [ADR 0017](adr/0017-tool-access-model.md), 도구별 구현 대응과 2026-11-17 현황은 [reviews/tool-access-model.md](reviews/tool-access-model.md). [확정]
+
+**권한 수준**
+
+| 수준 | 의미 |
+|---|---|
+| `none` | 접근 없음. 모든 주체의 기본값 |
+| `read` | 상태·로그·결과 조회. 비밀값 조회는 포함하지 않는다 |
+| `operate` | 정해진 운영 동작 실행(빌드 실행·중단, refresh·sync, 스캔). 원하는 상태(Git, 도구 설정)는 바꾸지 않는다 |
+| `configure` | 도구 설정·오브젝트 변경. Git, Ansible, 프로비저너를 거친다 |
+| `admin` | 전체. 비밀값 조회, 스크립트 실행 포함. break-glass 전용 |
+
+**주체와 최대 수준**
+
+| 주체 | 신원 | 최대 수준 |
+|---|---|---|
+| break-glass | 도구별 로컬 관리자 1개, 자격 증명은 OpenBao | `admin` |
+| 운영자 조회 | Keycloak 그룹 `telos-viewers` | `read` |
+| 운영자 | Keycloak 그룹 `telos-operators` | `operate` |
+| 개발자 | Keycloak 팀 그룹 | 기본 `none`. `developer-viewer` 를 연 도구만 팀 범위 `read` |
+| 포털 API | 도구별 머신 계정, 조회용·실행용 분리, 전 테넌트 공유 | `operate` (도구별로 다름, §3.11.4) |
+| 프로비저너 | 도구별 머신 계정 | `configure` (팀 단위 오브젝트만) |
+| Ansible 기반 설정 | 도구 관리자 자격 증명 | `admin` (실행 시점에만) |
+| CI·CD 머신, 테넌트 robot | 클러스터 SA (ADR 0016), 테넌트 robot (ADR 0011·0015) | 하는 일 단위, 테넌트 범위 |
+
+**규칙**
+
+- 사람의 최대 수준은 `operate` 다. `configure` 와 `admin` 은 사람 계정에 매핑하지 않는다.
+- 운영자 그룹은 두 단계(`telos-viewers`, `telos-operators`)로 모든 도구에 같은 모양으로 매핑한다. 매핑 값은 Ansible 기반 설정의 변수로 고정한다.
+- 포털 도구 계정은 도구마다 조회용·실행용 하나씩이고 전 테넌트가 공유한다. 테넌트 구분은 포털 평가기(§3.13.4)가 한다. 테넌트 범위가 여러 조직으로 정해지면 테넌트별 계정을 다시 검토한다.
+- 도구 로컬 관리자는 break-glass 계정 하나만 남긴다. 끌 수 있는 도구는 평시에 끈다(Argo CD `admin.enabled: false`, Jenkins 는 OIDC 전환 후 escape hatch). 끌 수 없는 도구(Harbor, Grafana)는 로그인 폼을 숨기거나 비밀번호를 OpenBao 에 두고 회전한다.
+- Harbor 운영자 조회는 시스템 관리자 지정이 아니라, 프로비저너가 테넌트 프로젝트마다 운영자 그룹을 멤버(`limitedGuest`·`guest`)로 추가해 구현한다.
+
+**`developer-viewer`** (개발자 도구 조회 확장 슬롯)
+
+포털이 쓰기와 핵심 조회를 맡고, 포털로 다시 만들기 어려운 심화 진단 화면만 도구 UI 조회로 연다.
+
+| 규칙 | 내용 |
+|---|---|
+| 기본값 | `none`. 팀이 요청해 정책에 넣을 때만 연다 |
+| 원본 | `iam/` 정책의 `console:Read` (리소스 `trn:telos:*:<team>:console/<tool>`). 프로비저너가 도구 매핑으로 파생한다. 도구에 손으로 넣지 않는다 |
+| 범위 | 테넌트 범위만. 전역 조회 역할(Argo CD `role:readonly`, Jenkins 전역 Read)은 주지 않는다 |
+| 수준 | 최대 `read`. 비밀값 조회 없음 |
+| 대상과 순서 | Grafana 팀 폴더 `Viewer` (6단계) → Argo CD 테넌트 AppProject 조회 role → Harbor 테넌트 프로젝트 `limitedGuest`. **Jenkins 는 열지 않는다**(포털이 로그·테스트 요약을 제공하고, 빌드 로그와 폴더 권한의 경계 위험이 크다) |
+| 위치 | 포털 기능을 대신하지 않는다. 포털에 필요한 정보가 도구에만 있으면 포털 기능 후보로 올린다 |
 
 #### 3.13.9 감사
 
@@ -1001,7 +1062,7 @@ sequenceDiagram
 | E5 | 포털 빌드 요청, 파라미터 빌드 | 브랜치·SHA 파라미터를 받지 않는다 |
 | E6 | Controller 권한 크기 | 단일 Controller 유지. 사용자 코드 → Controller 경로는 샌드박스가 막는다(실측). 남는 위험(라이브러리 결함, Replay, 스크립트 콘솔)은 라이브러리 PR 리뷰와 E3 로 줄인다. 테넌트 범위가 여러 조직이면 다시 검토 |
 | E7 | cosign 서명 경로 | Controller 대행 vs Transit 서명 전용 단기 child token. 5-2 에서 정한다 [미결정] |
-| E8 | 전달, 실패·중단 | 0600 임시 파일로 전달하고 단계 끝에 지운다. 게시 컨테이너는 플랫폼 스크립트만 실행한다(`withEnv` 값은 그 컨테이너 모든 프로세스가 읽음, 실측). **로그 마스킹 수단은 5-1 에서 정한다** [미결정] (`withEnv` 값은 마스킹되지 않음, 실측) |
+| E8 | 전달, 실패·중단 | 0600 임시 파일로 전달하고 단계 끝에 지운다. 게시 컨테이너는 플랫폼 스크립트만 실행한다(`withEnv` 값은 그 컨테이너 모든 프로세스가 읽음, 실측). 로그 마스킹은 `mask-passwords` 플러그인에 `Secret` 객체로 넘긴다. 값은 trusted 라이브러리의 NonCPS OpenBao 클라이언트가 받아 `Secret` 으로만 보관하고, `getContext(hudson.FilePath)` 원격 쓰기로 0600 파일을 만든다. `withEnv`·`writeFile`·문자열 인자는 빌드 기록에 값이 남으므로 쓰지 않는다. `hashicorp-vault-plugin` 은 쓰지 않는다(스토어 자격 증명이 모든 빌드에 열림) [확정] (2026-11-17 실측, [reviews/publish-credential-gate.md](reviews/publish-credential-gate.md) §4.1) |
 
 ### 3.14 플랫폼 도구 수명과 내부 설정 소유
 
@@ -1042,7 +1103,7 @@ sequenceDiagram
 | Harbor | 선언 방식 없음 | OIDC, 시스템 robot, 보존·불변 정책 기본값, 프로필 CA | 팀 프로젝트, `ci-push-<team>` robot, 클러스터별 pull robot, 멤버 |
 | Keycloak | Operator realm 가져오기는 생성 시 1회라 지속 관리에 쓰지 않음 | realm `telos`, 도구별 OIDC client, 기본 그룹. Ansible `community.general.keycloak_*` 모듈 [확정] | 팀 그룹, 구성원. Admin API 로 만든다 [확정] (정책 바인딩은 `iam/` PR, §3.13.4) |
 | OpenBao | 선언 방식 없음 | 인증 마운트(클러스터별 JWT, OIDC), 엔진, 플랫폼 정책. 부트스트랩 신원은 §3.13.7 | 팀 경로와 팀 정책 |
-| Grafana | 데이터소스·대시보드 (ConfigMap sidecar) | OIDC | 없음 (운영자 전용) |
+| Grafana | 데이터소스·대시보드 (ConfigMap sidecar) | OIDC, 운영자 그룹 매핑 | `developer-viewer` 를 연 팀의 팀 폴더 권한 (6단계) |
 | GitHub | 없음 | GitHub App 생성과 설치 범위 | 저장소 연결 확인, GitOps 앱 디렉토리 PR |
 
 **규칙** [제안]
@@ -1087,14 +1148,14 @@ sequenceDiagram
 | GitOps | 테넌트 AppProject, `clusters/<CLUSTER_ID>/apps/<tenant>/` 경로, CODEOWNERS | GitOps PR |
 | 대상 클러스터 | `app-<tenant>-*` 네임스페이스, 테넌트 Role, ResourceQuota·LimitRange | GitOps |
 | 비밀값 | OpenBao `kv/tenants/<tenant>/...` 와 테넌트 정책 | 프로비저너 |
-| 관측 | `telos.io/tenant` 라벨로 범위를 좁혀 포털이 조회 (Grafana 는 운영자 전용) | 포털 |
+| 관측 | `telos.io/tenant` 라벨로 범위를 좁혀 포털이 조회 (Grafana 개발자 조회는 `developer-viewer` 를 연 팀만, §3.13.8) | 포털 |
 | 캐시 | 테넌트·저장소·신뢰 수준별 쓰기 범위 (§6.3) | 빌드 설정 |
 
 - 테넌트 목록의 원본은 `telos-gitops/tenants/<tenant>.yaml` 이다. 프로비저너와 GitOps 생성 PR 은 이 파일을 읽는다. [제안]
 - 빌드 격리 구현: 테넌트마다 Jenkins Kubernetes cloud `build-<tenant>` 를 두고 `usageRestricted` 와 폴더 허용 목록(`kubernetesFolderProperty`)으로 테넌트 폴더가 자기 cloud 만 쓰게 한다. CI 엔진 계정의 Pod 관리 권한은 테넌트 빌드 네임스페이스 차트가 그 네임스페이스에만 준다.
 - 로컬 실증 (2026-11-16, 테넌트 `platform`·`team-sample`, `make verify-tenancy` 23/23): 테넌트 빌드 네임스페이스끼리 양방향 차단, 빌드 밖에서 들어오는 연결과 빌드에서 사설 대역으로 나가는 연결 차단(대조군 열림), 쿼터 초과 거부와 기본 자원값 적용, 테넌트 Job 은 자기 네임스페이스에서만 Agent 생성, 다른 테넌트 cloud 사용은 `Not authorized to use Kubernetes cloud` 로 거부.
 - 프로비저너(5단계) 전까지는 테넌트를 추가할 때 `tenants/<id>.yaml` 과 Jenkins `additionalClouds`·테넌트 폴더를 함께 고친다. 둘이 어긋나면 `make verify-tenancy` 가 잡는다. 레지스트리·비밀값·IAM·대상 클러스터 격리는 해당 단계에서 같은 방식으로 실증한다.
-- 격리 수준(공유 Controller 로 충분한지, 테넌트별 Controller·빌드 노드가 필요한지)은 §8.2 "테넌트 범위" 에서 정한다. 위 표는 공유 Controller 기준의 최소 격리다.
+- 테넌트 범위는 **단일 조직**이다 [확정] ([ADR 0019](adr/0019-single-organization-tenancy.md)). 위 표(공유 Controller, 공유 빌드 노드, 포털 도구 계정 공유) 수준의 격리로 충분하다고 본다. 여러 조직으로 바꿀 여지를 두기 위해 `tenants/<tenant>.yaml` 에 `scm.org`(테넌트 Git 조직), `ci.controller`(기본 `shared`)를 두고 코드·설정에 단일 조직을 하드코딩하지 않는다. 외부 조직이 들어오면 Controller·빌드 노드·포털 도구 계정·GitHub 설치·Keycloak realm 을 조직 단위로 나누는 안을 다시 본다.
 
 ### 3.16 역할(capability)과 구현체(provider)
 
@@ -1361,6 +1422,8 @@ trace:
 | API 범위 | Gateway API standard 채널만 쓰고 CRD 버전을 고정한다. 테넌트 라우팅은 `HTTPRoute` 만 허용한다. experimental 리소스(TLSRoute, TCPRoute 등)는 플랫폼 내부 예외로만 쓰고 ADR 에 남긴다 |
 | CRD 소유 | Gateway API CRD 는 Argo CD Application 하나가 설치한다. 구현체 차트의 CRD 설치는 끈다 |
 | Gateway | 클러스터마다 `public`(포털, Keycloak, 사용자 앱)과 `ops`(Argo CD, Jenkins, Harbor, Grafana, OpenBao UI). 라우트는 이 이름을 참조하고 `GatewayClass` 를 직접 참조하지 않는다 |
+| `ops` 접근 제한 [확정] | Envoy Gateway `SecurityPolicy` 의 OIDC 로 Keycloak 앞단 인증을 건다. 허용 그룹은 `telos-viewers`·`telos-operators`(§3.13.8). 도구 자체의 OIDC 로그인은 그대로 두고, Keycloak 세션이 있으므로 두 번째 로그인은 리다이렉트로 끝난다 (라이브 미검증) |
+| `ops` 앞단 인증 예외 [확정] | 브라우저가 아닌 호출은 OIDC 리다이렉트를 받을 수 없으므로 경로 단위로 제외하고 각자의 인증을 쓴다: Harbor 레지스트리 API(`/v2/`, `/service/token`, robot 인증), 차트 OCI pull(Argo CD robot), 외부 웹훅 수신(서명 검증, §6.1). 클러스터 안 호출(Agent → Controller, 포털 → 도구 API)은 Gateway 를 거치지 않는다. 예외 경로 목록은 Git 에 두고 시험으로 고정한다 |
 | 라우트 부착 | `public` 은 `telos.io/purpose=app` 네임스페이스와 포털·Keycloak 네임스페이스만, `ops` 는 플랫폼 도구 네임스페이스(`telos.io/purpose=platform-tool`)만 붙일 수 있다 (`allowedRoutes`) |
 | 호스트 이름 | 사용자 앱 `<app>.<tenant>.apps.<도메인>`, 플랫폼 `<도구>.ops.<도메인>`, 포털 `portal.<도메인>`, Keycloak `sso.<도메인>`. Kyverno 가 `HTTPRoute.hostnames` 를 테넌트 도메인으로 제한해 다른 테넌트 이름을 가로채지 못하게 한다 |
 | 구현체 고유 정책 | 속도 제한, 앞단 인증, 재시도 같은 구현체 정책은 플랫폼 디렉토리 한 곳에만 두고 테넌트 라우트에는 넣지 않는다 |
@@ -1436,7 +1499,7 @@ selfHeal은 클러스터에 직접 적용한 변경을 몇 분 안에 조용히 
 | Logs | Loki 단일 바이너리, 파일시스템 저장 | Management | 빌드 ID·SHA·digest 처럼 값이 많은 키는 라벨이 아니라 structured metadata로 둔다 (카디널리티) |
 | 수집기 | Grafana Alloy (OTel Collector 계열) | 각 클러스터 DaemonSet | 대상 클러스터의 유일한 수집기. 메트릭 scrape, 로그, OTLP(메트릭·로그·트레이스)를 받아 Management로 보낸다. Promtail은 지원 종료 |
 | Traces | Tempo 단일 바이너리 | Management | 5단계 포털 API 도입 때 추가 |
-| 대시보드 | Grafana | Management, 운영자 전용 (§3.11) | |
+| 대시보드 | Grafana | Management, 운영자용. 개발자는 `developer-viewer` 팀 폴더만 (§3.13.8) | |
 
 #### 보관 주기 [확정]
 
@@ -1603,17 +1666,13 @@ kubectl --context telos-<profile>-alpha -n app-<tenant>-<app> get pods \
 |---|---|
 | 대상 환경(`target` 프로필) 호스트·배포판 | 빠른 로컬 검증은 k3d·kind, VM 참조 구성은 k3s, 노드·CNI 운영까지 직접 맡으면 kubeadm, 클라우드는 관리형(EKS 등). 실제 배포 대상이 정해지면 그 환경의 운영 주체·네트워크·스토리지에 맞춘다 |
 | Terraform 원격 백엔드 | 대상 클라우드가 정해지면 그 클라우드의 Object Storage + 잠금. 상태 접근 권한과 암호화를 먼저 정한다 |
-| `ops` Gateway 접근 제한 방식 | 출발지 제한, Keycloak SSO 앞단 인증(Envoy Gateway 정책) 중 선택. 5단계 전 (§6.1.1) |
 | Harbor 저장소와 볼륨 | 저장 이미지 수, 백업 공간, 노드 이동 필요성으로 StorageClass와 이미지 저장소(볼륨 또는 S3 호환 저장소)를 정한다 |
-| 포털 구현 기술 | 5단계 전에 정한다. 기준은 Jenkins·Argo CD·Harbor·GitHub API 클라이언트 지원, OIDC 연동, 혼자 유지보수할 수 있는지 |
 | Harbor 취약점 차단 기준 | 차단 심각도와 예외 절차. 너무 엄격하면 기반 이미지 때문에 배포가 계속 막힌다 |
 | 플랫폼 애드온 설치 주체 | §3.3.2 1안(부트스트랩 스크립트)과 2안(Argo CD 플랫폼 SA) 중 선택. 드리프트 가시성과 권한 크기를 비교 |
 | 토큰 회전 주기 | 수동 회전 부담과 유출 시 노출 기간을 비교. 자동화 전까지는 짧게 잡지 않는다 |
-| 게시 자격 증명 로그 마스킹 (§3.13.10 E8) | OpenBao 를 지원하는 Jenkins 플러그인(Vault 계열)의 호환성 실측, 또는 라이브러리 안 마스킹 래퍼. 5-1 착수 전 |
 | cosign 서명 경로 (§3.13.10 E7) | Controller 대행 서명 vs 게시 컨테이너에 Transit 서명 전용 단기 child token. Agent → OpenBao 경로 필요 여부. 5-2 |
 | 운영자 kubectl 직접 접근 규칙 | §3.13.6 표. 기본 조회 전용, 권한 상승은 break-glass, 사람별 신원과 감사. kubectl OIDC 도입(6단계 이후)과 Beta·Prod 등록 전에 정한다 |
 | OpenBao 자동 실행 신원 (5-3 이후) | Keycloak 이후 Ansible 기반 설정을 사람 OIDC 로 돌릴지, 별도 머신 신원(클러스터 안 Job 의 JWT 역할 등)을 둘지. 무인 재실행 필요성으로 정한다 |
-| 테넌트 범위 | 단일 조직인지 여러 조직인지 정한 뒤 GitHub App 설치 범위, Controller 공유(§3.15.2 기준) 또는 테넌트별 Controller·빌드 노드, 캐시·자격 증명 격리 결정 |
 | 선택 역할의 구현체 | `package-repository`(Nexus 에디션 상한), `code-quality`(SonarQube 에디션) 채택 여부와 시점 (§3.16.4) |
 | 환경별 승인 | Beta·Prod 보호 브랜치 승인자, Prod 자동 동기화·prune 허용 여부. 기준은 배포 속도, 변경 감사, 장애 영향 범위 |
 | 동시 빌드·가용성 | 대표 프로젝트의 빌드 시간과 자원 피크로 동시 실행 한도 결정. Beta·Prod는 RTO·RPO 수치부터 정하고 제어 평면·워커·저장소 중복성을 산정 |
