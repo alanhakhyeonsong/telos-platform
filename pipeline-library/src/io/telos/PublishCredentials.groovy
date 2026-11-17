@@ -61,6 +61,52 @@ class PublishCredentials implements Serializable {
     return Secret.fromString(key.endsWith('\n') ? key : key + '\n')
   }
 
+  /** 서명·게시 대상 저장소 <신뢰 레지스트리>/<테넌트>/<app>. app 은 telosPipeline 이 검증한 이름 */
+  @NonCPS
+  static String repository(String app) {
+    requireAllowed()
+    if (!(app ==~ /[a-z0-9]([a-z0-9-]*[a-z0-9])?/)) {
+      throw new IllegalArgumentException("app 이름 형식 오류 (${app})")
+    }
+    return "${requiredEnv('TELOS_REGISTRY_HOST')}/${tenant()}/${app}"
+  }
+
+  /**
+   * 이미지 digest 서명 (design.md §3.8, §3.13.10 E7). 서명은 OpenBao Transit 키 cosign-<tenant> 로 하고 개인키는 OpenBao 밖으로 나가지 않는다.
+   * 서명 대상 저장소는 신뢰 레지스트리의 그 테넌트 프로젝트 아래여야 한다 (다른 테넌트 이미지에 서명하지 못한다).
+   * 돌려주는 값(cosign simplesigning 페이로드, base64 서명)은 공개 정보다. 붙이는 일은 cosign-attach.sh 가 한다
+   */
+  @NonCPS
+  static Map<String, String> sign(String repository, String digest) {
+    requireAllowed()
+    String t = tenant()
+    String host = requiredEnv('TELOS_REGISTRY_HOST')
+    if (!(digest ==~ /sha256:[0-9a-f]{64}/)) {
+      throw new IllegalArgumentException("서명: digest 형식 오류 (${digest})")
+    }
+    if (!(repository ==~ /${java.util.regex.Pattern.quote(host + '/' + t + '/')}[a-z0-9]([a-z0-9._-]*[a-z0-9])?/)) {
+      throw new SecurityException("서명: 저장소 ${repository} 는 ${host}/${t}/ 아래가 아니다")
+    }
+    String payload = JsonOutput.toJson([
+      critical: [identity: ['docker-reference': repository], image: ['docker-manifest-digest': digest],
+                 type: 'cosign container image signature'],
+      optional: null,
+    ])
+    String addr = requiredEnv('TELOS_OPENBAO_ADDR')
+    String token = login(addr)
+    try {
+      def res = http('POST', "${addr}/v1/transit/sign/cosign-${t}/sha2-256", token,
+        JsonOutput.toJson([input: payload.bytes.encodeBase64().toString()]))
+      if (res.code != 200) {
+        throw new IllegalStateException("OpenBao 서명 실패 (HTTP ${res.code})")
+      }
+      String sig = new JsonSlurper().parseText(res.body).data.signature as String
+      return [payload: payload, signature: sig.replaceFirst(/^vault:v\d+:/, '')]
+    } finally {
+      http('POST', "${addr}/v1/auth/token/revoke-self", token, '{}')
+    }
+  }
+
   /** 자격 증명 디렉토리 (작업 공간의 형제). Agent Pod 의 모든 컨테이너가 같은 볼륨으로 본다 */
   @NonCPS
   static FilePath secretDir(FilePath ws) {

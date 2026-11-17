@@ -3,6 +3,28 @@
     secrets_openbao_baseline_headers: { X-Vault-Token: "{{ secrets_openbao_baseline_token }}" }
   no_log: true
 
+# ---------------------------------------------------------------- 기반 설정 정책 (자기 갱신)
+# telos-bootstrap 정책은 root 로 토큰을 만들 때 처음 쓴다. 이후 템플릿이 바뀌면 이 토큰이 자기 정책을 갱신한다 (정책은 요청 시점에 평가된다)
+- name: Telos-bootstrap 정책 현재 내용
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/sys/policies/acl/telos-bootstrap"
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    return_content: true
+  register: secrets_openbao_baseline_bootstrap_policy
+  no_log: true
+
+- name: Telos-bootstrap 정책 갱신 (다를 때만)
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/sys/policies/acl/telos-bootstrap"
+    method: PUT
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    body_format: json
+    body: { policy: "{{ lookup('ansible.builtin.template', 'telos-bootstrap.hcl.j2') }}" }
+    status_code: [200, 204]
+  when: (secrets_openbao_baseline_bootstrap_policy.json.data.policy | trim) != (lookup('ansible.builtin.template', 'telos-bootstrap.hcl.j2') | trim)
+  changed_when: true
+  no_log: true
+
 # ---------------------------------------------------------------- audit device (design.md §3.13.9, 선언형)
 - name: Audit 장치 목록
   ansible.builtin.uri:
@@ -41,6 +63,62 @@
   changed_when: true
   no_log: true
 
+# ---------------------------------------------------------------- Transit (이미지 서명, design.md §3.8, 5-2)
+# 테넌트마다 서명 키 cosign-<tenant>. 개인키는 OpenBao 밖으로 나가지 않는다(exportable false). Jenkins Controller 가 서명을 대행한다 (E7)
+- name: Transit 엔진
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/sys/mounts/transit"
+    method: POST
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    body_format: json
+    body: { type: transit, description: "이미지 서명 키 (cosign)" }
+    status_code: [200, 204]
+  when: "'transit/' not in secrets_openbao_baseline_mounts.json"
+  changed_when: true
+  no_log: true
+
+- name: 테넌트 서명 키 현재 상태
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/transit/keys/cosign-{{ item.id }}"
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    status_code: [200, 404]
+    return_content: true
+  loop: "{{ telos_tenants }}"
+  loop_control: { label: "{{ item.id }}" }
+  register: secrets_openbao_baseline_sign_keys
+
+- name: 테넌트 서명 키 생성 (없을 때만)
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/transit/keys/cosign-{{ item.item.id }}"
+    method: POST
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    body_format: json
+    body: { type: ecdsa-p256, exportable: false, allow_plaintext_backup: false }
+    status_code: [200, 204]
+  loop: "{{ secrets_openbao_baseline_sign_keys.results }}"
+  loop_control: { label: "{{ item.item.id }}" }
+  when: item.status == 404
+  changed_when: true
+
+- name: 테넌트 서명 공개키
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/transit/keys/cosign-{{ item.id }}"
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    return_content: true
+  loop: "{{ telos_tenants }}"
+  loop_control: { label: "{{ item.id }}" }
+  register: secrets_openbao_baseline_sign_pub
+
+# 대상 클러스터 이미지 검증 정책(target_platform_addons)이 쓴다. 공개키라 비밀이 아니다. 최신 키 버전의 공개키만 신뢰한다
+- name: 서명 공개키 사실값 (secrets_openbao_baseline_cosign_public_keys)
+  ansible.builtin.set_fact:
+    secrets_openbao_baseline_cosign_public_keys: >-
+      {{ dict(secrets_openbao_baseline_sign_pub.results
+              | map(attribute='item.id')
+              | zip(secrets_openbao_baseline_sign_pub.results
+                    | map(attribute='json.data')
+                    | map('extract_latest_public_key'))) }}
+
 # ---------------------------------------------------------------- 머신 정책
 # ESO 스토어는 소비자 단위로 나눈다 (테넌트 격리, design.md §3.13.7):
 # - mgmt 플랫폼 소비자(Jenkins, Argo CD): eso-telos-<mgmt>-platform
@@ -59,8 +137,11 @@
             ~ 'path "kv/data/tenants/+/source-control/*" { capabilities = ["read"] }\n'}) -%}
       {%- set _ = p.update({'jenkins-publish':
             'path "kv/data/tenants/+/container-registry/ci-push" { capabilities = ["read"] }\n'
-            ~ 'path "kv/data/tenants/+/gitops-repository/ci" { capabilities = ["read"] }\n'}) -%}
+            ~ 'path "kv/data/tenants/+/gitops-repository/ci" { capabilities = ["read"] }\n'
+            ~ 'path "transit/sign/cosign-*" { capabilities = ["update"] }\n'}) -%}
       {%- else -%}
+      {%- set _ = p.update({'eso-telos-' ~ c.id ~ '-kyverno':
+            'path "kv/data/tenants/+/container-registry/pull" { capabilities = ["read"] }\n'}) -%}
       {%- for t in telos_tenants -%}
       {%- set _ = p.update({'eso-telos-' ~ c.id ~ '-' ~ t.id:
             'path "kv/data/tenants/' ~ t.id ~ '/container-registry/pull" { capabilities = ["read"] }\n'

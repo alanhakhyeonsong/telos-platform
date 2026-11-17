@@ -11,3 +11,5 @@ path "auth/+/config" { capabilities = ["create", "read", "update"] }
 path "auth/+/role/*" { capabilities = ["create", "read", "update", "delete", "list"] }
 path "kv/data/*" { capabilities = ["create", "read", "update"] }
 path "kv/metadata/*" { capabilities = ["read", "list"] }
+# 이미지 서명 키 (5-2). 개인키는 내보내지 않는다. 공개키 읽기와 키 생성만
+path "transit/keys/*" { capabilities = ["create", "read", "update"] }

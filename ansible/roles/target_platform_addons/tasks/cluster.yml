@@ -17,6 +17,7 @@
     - { name: telos-envoy-gateway, capability: ingress-gateway }
     - { name: telos-gateway, capability: ingress-gateway }
     - { name: telos-external-secrets, capability: secrets }
+    - { name: telos-kyverno, capability: policy }
   loop_control:
     label: "{{ item.name }}"
 
@@ -177,3 +178,174 @@
   loop_control:
     label: "{{ item.id }}"
   when: telos_capabilities['secrets'].enabled | default(false)
+
+# ---------------------------------------------------------------- 이미지 서명 검증 (5-2, design.md §3.8)
+# 1) 이미지 출처: 테넌트 앱 네임스페이스는 그 테넌트 레지스트리 프로젝트의 digest 참조만 (Kubernetes 기본 ValidatingAdmissionPolicy)
+# 2) 서명: 테넌트별 ImageValidatingPolicy 가 그 테넌트 cosign 공개키(OpenBao Transit)로 검증 (Kyverno)
+# 서명 검사는 matchImageReferences 에 맞는 이미지만 보므로, 다른 레지스트리 이미지로 우회하지 못하게 1) 을 함께 둔다
+- name: "이미지 출처 정책: {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: admissionregistration.k8s.io/v1
+      kind: ValidatingAdmissionPolicy
+      metadata:
+        name: telos-tenant-image-source
+      spec:
+        failurePolicy: Fail
+        matchConstraints:
+          resourceRules:
+            - { apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods] }
+            - { apiGroups: [apps], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [deployments, replicasets, statefulsets, daemonsets] }
+            - { apiGroups: [batch], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [jobs, cronjobs] }
+        variables:
+          - name: podSpec
+            expression: >-
+              object.kind == 'Pod' ? object.spec :
+              (object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec : object.spec.template.spec)
+          - name: prefix
+            expression: "'{{ telos_registry_host }}/' + namespaceObject.metadata.labels['telos.io/tenant'] + '/'"
+          - name: images
+            expression: >-
+              variables.podSpec.containers.map(c, c.image)
+              + (has(variables.podSpec.initContainers) ? variables.podSpec.initContainers.map(c, c.image) : [])
+        validations:
+          - expression: "variables.images.all(i, i.startsWith(variables.prefix) && i.contains('@sha256:'))"
+            messageExpression: "'테넌트 앱 이미지는 ' + variables.prefix + ' 아래 digest 참조(@sha256:)만 허용한다'"
+            reason: Forbidden
+
+- name: "이미지 출처 정책 바인딩 (테넌트 앱 네임스페이스): {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: admissionregistration.k8s.io/v1
+      kind: ValidatingAdmissionPolicyBinding
+      metadata:
+        name: telos-tenant-image-source
+      spec:
+        policyName: telos-tenant-image-source
+        validationActions: [Deny]
+        matchResources:
+          namespaceSelector:
+            matchLabels: { telos.io/purpose: app }
+
+# Kyverno 는 자기 네임스페이스의 Secret 만 레지스트리 자격 증명으로 쓴다. 테넌트 pull 자격 증명을 전용 스토어로 동기화한다
+- name: "Kyverno 레지스트리 자격 증명 스토어: {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: external-secrets.io/v1
+      kind: ClusterSecretStore
+      metadata:
+        name: openbao-kyverno
+      spec:
+        conditions:
+          - namespaces: [telos-kyverno]
+        provider:
+          vault:
+            server: "https://openbao.ops.{{ telos_domain }}"
+            path: kv
+            version: v2
+            caProvider: { type: ConfigMap, name: telos-ca-bundle, namespace: telos-external-secrets, key: ca.crt }
+            auth:
+              jwt:
+                path: "jwt-telos-{{ target.id }}"
+                role: eso-kyverno
+                kubernetesServiceAccountToken:
+                  serviceAccountRef: { name: external-secrets, namespace: telos-external-secrets }
+                  audiences: [openbao]
+                  expirationSeconds: 600
+
+- name: "Kyverno 테넌트 pull 자격 증명: {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: external-secrets.io/v1
+      kind: ExternalSecret
+      metadata:
+        name: "registry-pull-{{ item.id }}"
+        namespace: telos-kyverno
+        labels: { telos.io/tenant: "{{ item.id }}" }
+      spec:
+        refreshInterval: 1h
+        secretStoreRef: { kind: ClusterSecretStore, name: openbao-kyverno }
+        target:
+          name: "registry-pull-{{ item.id }}"
+          creationPolicy: Owner
+          template:
+            type: kubernetes.io/dockerconfigjson
+        dataFrom:
+          - extract: { key: "tenants/{{ item.id }}/container-registry/pull" }
+  loop: "{{ telos_tenants }}"
+  loop_control:
+    label: "{{ item.id }}"
+
+- name: "Kyverno: {{ target.id }}"
+  kubernetes.core.helm:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    name: kyverno
+    chart_ref: kyverno
+    chart_repo_url: https://kyverno.github.io/kyverno
+    chart_version: "{{ target_platform_addons_kyverno_chart_version }}"
+    release_namespace: telos-kyverno
+    values_files: ["{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/kyverno/values.yaml"]
+    # 프로필 CA (Harbor 에서 서명을 읽을 때 TLS 검증). 공개 인증서
+    values:
+      global:
+        caCertificates:
+          data: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.crt') }}"
+    wait: true
+    timeout: 10m
+
+- name: "테넌트 이미지 서명 검증 정책: {{ target.id ~ ' (' ~ target_platform_addons_image_verify_action ~ ')' }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: policies.kyverno.io/v1
+      kind: ImageValidatingPolicy
+      metadata:
+        name: "telos-verify-{{ item.id }}"
+        labels: { telos.io/tenant: "{{ item.id }}" }
+      spec:
+        validationActions: ["{{ target_platform_addons_image_verify_action }}"]
+        failurePolicy: Fail
+        webhookConfiguration: { timeoutSeconds: 15 }
+        matchConstraints:
+          namespaceSelector:
+            matchLabels: { telos.io/tenant: "{{ item.id }}", telos.io/purpose: app }
+          resourceRules:
+            - { apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods] }
+        matchImageReferences:
+          - glob: "{{ telos_registry_host }}/{{ item.id }}/*"
+        credentials:
+          secrets: ["registry-pull-{{ item.id }}"]
+        attestors:
+          - name: cosign
+            cosign:
+              key:
+                data: "{{ secrets_openbao_baseline_cosign_public_keys[item.id] }}"
+              # 키 기반 서명이고 투명성 로그(Rekor)를 쓰지 않는다 (design.md §3.8)
+              ctlog:
+                insecureIgnoreTlog: true
+        validationConfigurations:
+          mutateDigest: false
+          verifyDigest: true
+          required: true
+        validations:
+          - expression: >-
+              images.containers.map(image, verifyImageSignatures(image, [attestors.cosign])).all(e, e > 0)
+            message: "테넌트 서명 키로 서명된 이미지가 아니다 (OpenBao Transit cosign-{{ item.id }})"
+  loop: "{{ telos_tenants }}"
+  loop_control:
+    label: "{{ item.id }}"

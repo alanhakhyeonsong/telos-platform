@@ -2,7 +2,7 @@
 //   @Library('telos') _
 //   telosPipeline(type: 'gradle', app: 'sample-app')
 // 단계: Checkout -> Test -> Package -> Image -> Record -> Publish(app.yaml autoDeploy: true 일 때 커밋)
-// 레지스트리 push 와 Publish 는 보호 브랜치 빌드만 한다. 판정은 io.telos.Gate (SCM head 기준, ADR 0016). 다른 빌드는 이미지를 만들기만 한다.
+// 레지스트리 push, 서명(OpenBao Transit, cosign 형식), Publish 는 보호 브랜치 빌드만 한다. 판정은 io.telos.Gate (SCM head 기준, ADR 0016). 다른 빌드는 이미지를 만들기만 한다.
 // Agent 는 테넌트 빌드 cloud build-<tenant> 에서 뜬다. tenant 는 Job 경로 첫 폴더다.
 
 // 툴체인별 Pod 조각, 테스트·패키지 명령, 테스트 결과 경로 (design.md §3.7.1)
@@ -160,6 +160,21 @@ def call(Map cfg = [:]) {
                     withEnv(['TELOS_PUSH=true', "DOCKER_CONFIG=${dockerConfigPath.substring(0, dockerConfigPath.lastIndexOf('/'))}"]) {
                       sh IMAGE_BUILD_SCRIPT
                     }
+                    // 서명 (design.md §3.8, E7): push 한 digest 를 Controller 가 OpenBao Transit 으로 서명하고 cosign 형식으로 붙인다.
+                    // digest 는 방금 BuildKit 이 쓴 메타데이터에서 읽는다 (환경 변수가 아니라)
+                    String signDigest = readJSON(file: 'image-metadata.json')['containerimage.digest']
+                    String signRepo = io.telos.PublishCredentials.repository(app)
+                    Map signed = io.telos.PublishCredentials.sign(signRepo, signDigest)
+                    writeFile file: '.telos/sign/payload.json', text: signed.payload
+                    writeFile file: '.telos/sign/signature.b64', text: signed.signature
+                    writeFile file: '.telos/registry-common.sh', text: libraryResource('io/telos/registry-common.sh')
+                    writeFile file: '.telos/cosign-attach.sh', text: libraryResource('io/telos/cosign-attach.sh')
+                    container('jnlp') {
+                      withEnv(["SIGN_REPO=${signRepo}", "SIGN_DIGEST=${signDigest}", "REGISTRY_AUTH_FILE=${dockerConfigPath}",
+                               'REGISTRY_CA_FILE=/home/jenkins/.telos/ca.crt']) {
+                        sh 'chmod 0755 .telos/cosign-attach.sh && .telos/cosign-attach.sh "$SIGN_REPO" "$SIGN_DIGEST" .telos/sign/payload.json .telos/sign/signature.b64'
+                      }
+                    }
                   }
                 } finally {
                   io.telos.PublishCredentials.cleanup(ws)
@@ -182,7 +197,7 @@ def call(Map cfg = [:]) {
             boolean pushed = io.telos.Gate.allowed()
             writeJSON file: 'image.json', pretty: 2, json: [image: env.IMAGE_REPO, tag: env.IMAGE_TAG, digest: env.IMAGE_DIGEST,
                                                             sourceSha: env.SOURCE_SHA, buildId: env.BUILD_TAG, buildTime: env.BUILD_TIME,
-                                                            pushed: pushed]
+                                                            pushed: pushed, signed: pushed]
             archiveArtifacts artifacts: 'image.json', fingerprint: true
             currentBuild.description = "${env.IMAGE_TAG} -> ${env.IMAGE_DIGEST.take(19)}${pushed ? '' : ' (not pushed)'}"
             echo "TELOS_IMAGE ${env.IMAGE_REPO}:${env.IMAGE_TAG}@${env.IMAGE_DIGEST} SOURCE_SHA ${env.SOURCE_SHA}"
@@ -197,6 +212,7 @@ def call(Map cfg = [:]) {
             script {
               writeFile file: '.telos/publish.sh', text: libraryResource('io/telos/publish.sh')
               writeFile file: '.telos/oci-tag.sh', text: libraryResource('io/telos/oci-tag.sh')
+              writeFile file: '.telos/registry-common.sh', text: libraryResource('io/telos/registry-common.sh')
               sh 'chmod 0755 .telos/publish.sh .telos/oci-tag.sh && rm -f deploy.json'
               Map reg = io.telos.PublishCredentials.registry()
               def key = io.telos.PublishCredentials.gitopsKey()

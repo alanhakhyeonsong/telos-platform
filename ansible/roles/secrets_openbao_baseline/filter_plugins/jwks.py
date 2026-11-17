@@ -47,4 +47,10 @@ def jwks_to_pem(jwks):
 
 class FilterModule:
     def filters(self):
-        return {"jwks_to_pem": jwks_to_pem}
+        return {"jwks_to_pem": jwks_to_pem, "extract_latest_public_key": extract_latest_public_key}
+
+
+def extract_latest_public_key(key_data):
+    """OpenBao transit/keys/<name> 응답의 data 에서 최신 버전 공개키(PEM)를 꺼낸다."""
+    latest = str(key_data["latest_version"])
+    return key_data["keys"][latest]["public_key"]
