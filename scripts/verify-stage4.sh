@@ -247,8 +247,12 @@ verify_deploy() {
   prepare_jenkins
   local n result record deploy tag_digest bot_files initiator
   n="$(jcurl "https://$JENKINS_HOST/$JOB_PATH/api/json" | yq -p json -r '.nextBuildNumber')"
-  # 파라미터 정의는 첫 빌드 뒤에 생기므로 기본값 빌드는 /build 로 건다 (FORCE_TEST_FAILURE 기본 false)
-  jcurl -X POST -o /dev/null "https://$JENKINS_HOST/$JOB_PATH/build?delay=0sec"
+  # 파라미터 정의는 Jenkinsfile 에 있어 브랜치 Job 의 첫 빌드 뒤에 생긴다. 파라미터가 있는 Job 에 /build 를 보내면 400 이라
+  # (2026-11-17 실측) 있으면 buildWithParameters, 없으면 /build 로 건다
+  local trigger_path="build?delay=0sec" has_force
+  has_force="$(jcurl "https://$JENKINS_HOST/$JOB_PATH/api/json" | yq -p json -r '[.property[].parameterDefinitions[]?.name] | contains(["FORCE_TEST_FAILURE"])' 2>/dev/null || echo false)"
+  if [[ "$has_force" == "true" ]]; then trigger_path="buildWithParameters?FORCE_TEST_FAILURE=false&delay=0sec"; fi
+  jcurl -X POST -o /dev/null "https://$JENKINS_HOST/$JOB_PATH/$trigger_path"
   log "     team-sample/sample-app #$n 실행 중"
   result="$(build_result "$n")"
   if [[ "$result" == "SUCCESS" ]]; then pass "빌드 #$n SUCCESS"; else fail "빌드 #$n 결과 $result"; return; fi

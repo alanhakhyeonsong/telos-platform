@@ -713,7 +713,7 @@ flowchart LR
 | 항목 | 규칙 | 상태 |
 |---|---|---|
 | 프로젝트 | 테넌트 단위(`<tenant>`), 모두 private (§3.15.2) | [확정] |
-| CI push 계정 | 테넌트 프로젝트 robot `ci-push`(Harbor 표기 `robot$<tenant>+ci-push`). 그 프로젝트 push·서명 쓰기만. 게시 단계 컨테이너에만 주입한다 (5단계 전 테넌트 빌드 네임스페이스 Secret, 이후 OpenBao) | [확정] |
+| CI push 계정 | 테넌트 프로젝트 robot `ci-push`(Harbor 표기 `robot$<tenant>+ci-push`). 그 프로젝트 push·서명 쓰기만. 게시 단계 컨테이너에만 주입한다 (5단계 전 테넌트 빌드 네임스페이스 Secret, 이후 OpenBao). 레지스트리 push 자체도 보호 브랜치 빌드만 하고, 다른 빌드는 이미지를 만들기만 한다(§3.13.10 판정) | [확정] |
 | 대상 pull 계정 | 테넌트 프로젝트 robot `pull`(`robot$<tenant>+pull`). pull만. 대상 클러스터의 그 테넌트 앱 네임스페이스(`app-<tenant>-*`)에 imagePullSecret 으로만 둔다. 노드 단위 인증은 쓰지 않는다(노드의 모든 네임스페이스가 모든 테넌트 이미지를 받게 되므로). 5단계 전 Ansible 임시 테넌트 역할, 이후 ESO | [확정] |
 | 캐시 프로젝트 | 테넌트마다 BuildKit 레이어 캐시 전용 `<tenant>-cache` (private). robot `cache-rw`(보호 브랜치 빌드), `cache-ro`(PR 빌드). 앱 이미지 프로젝트와 분리해 GC 를 따로 건다 ([ADR 0015](adr/0015-build-cache-layers.md)) | [확정] |
 | 포털 계정 | 읽기 전용 robot 계정 | [제안] |
@@ -1048,7 +1048,7 @@ sequenceDiagram
 | 보호 브랜치 목록 원본 | 플랫폼 설정(프로비저너 소유). 테넌트가 고치는 `app.yaml` 에 두지 않는다 | |
 | 발급 함수 | 자격 증명을 만드는 **모든 함수가 안에서 직접 판정**한다. 판정 없이 발급하는 공개 클래스·메서드를 라이브러리에 두지 않는다 | 판정 없는 라이브러리 클래스·`vars` 메서드는 사용자 코드에서 직접 호출되어 발급됨 |
 | Jenkins Credentials 스토어 | 게시 자격 증명을 시스템·폴더 Credentials 에 두지 않는다 | 폴더·시스템 범위 자격 증명은 다른 브랜치 빌드에서 읽힘 |
-| job 형태 | 앱 job 은 multibranch 로 둔다. SCM head 가 없는 job 은 항상 거부된다 | 현재 `team-sample/sample-app` 은 pipelineJob (5-1 에서 전환) |
+| job 형태 | 앱 job 은 multibranch 로 둔다. SCM head 가 없는 job 은 항상 거부된다. 브랜치 발견 시 자동 빌드는 억제한다(실행은 포털·수동) | `team-sample/sample-app` 2026-11-17 전환. 판정 구현 `pipeline-library/src/io/telos/Gate.groovy`, `verify-stage3` PASS 26·`verify-stage4` PASS 27 |
 | 파라미터 | 판정과 체크아웃 대상에 파라미터를 쓰지 않는다. 라이브러리는 `checkout scm` 만, 포털은 job 지정만 한다 (E5) | |
 | 수명 | 게시 단계 안에서만 유효. GitHub App 설치 토큰 1시간 | 실패·중단 뒤 잔존 없음, 중단 시 Agent Pod 회수 |
 
@@ -1345,7 +1345,7 @@ spec:
 
 | 구간 | 담당 | 단계 | 실패하면 |
 |---|---|---|---|
-| CI | CI 엔진(Jenkins), 테넌트 빌드 cloud | Checkout(이벤트 SHA) → Test → Package → Image(BuildKit, 멀티 아키텍처, index digest) → Sign → Record(digest·SHA·빌드 ID) | 이후 단계 없음. 게시·GitOps 변경 없음 |
+| CI | CI 엔진(Jenkins), 테넌트 빌드 cloud | Checkout(이벤트 SHA) → Test → Package → Image(BuildKit, 멀티 아키텍처, index digest. push 는 보호 브랜치만) → Sign → Record(digest·SHA·빌드 ID·push 여부) | 이후 단계 없음. 게시·GitOps 변경 없음 |
 | 게시 (CD 트리거) | CI 의 마지막 단계, 보호 브랜치만 | `app.yaml` 의 `autoDeploy: true` 면 테넌트 저장소 `envs/alpha/values-image.yaml` 에 digest 커밋. `false` 면 포털 "배포" 가 같은 커밋을 만든다. §4.2-4 순서 역전 검사 | 커밋 없음. 이미지는 레지스트리에 남는다 |
 | CD | Argo CD | 테넌트 저장소 변경 감지(GitHub 웹훅, 없으면 폴링) → 자동 동기화. **파이프라인은 sync 를 호출하지 않는다** (CI 에 Argo CD 권한을 주지 않는다, §3.6) | selfHeal·재시도, 포털에 실패 단계 표시 |
 | 배포 확인 | Argo CD 통지 → 포털 | Synced·Healthy + 스모크(`/readyz`, `/version` 의 SHA 일치) 통과 시 "배포 정상" (§4.2-6) | "배포 실패", 롤백 제안 |

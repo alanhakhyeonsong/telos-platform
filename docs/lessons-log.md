@@ -7,6 +7,7 @@
 
 | 날짜 | 단계 | 사건 (증상) | 실제 원인 | 판별자 | 조치 | 회귀 점검 |
 |---|---|---|---|---|---|---|
+| 2026-11-17 | 5-1 선행 | multibranch 전환 뒤 `verify-stage4` 빌드가 TIMEOUT, 빌드 번호가 생기지 않음 | 브랜치 Job 은 첫 빌드 뒤 Jenkinsfile 파라미터가 등록된다. 파라미터가 있는 Job 에 `POST /build` 를 보내면 Jenkins 가 400 을 돌려주고 빌드를 만들지 않는다. 앞서 돈 `verify-stage3` 가 파라미터를 등록해 놓은 상태였다 | `/job/.../main/api/json` 의 `nextBuildNumber` 가 그대로이고, 같은 요청을 직접 보내면 HTTP 400 | 파라미터 유무를 보고 `buildWithParameters` 또는 `/build` 를 고른다(`verify-stage3` 와 같은 방식) | `make verify-stage3` 다음 `make verify-stage4` 연속 실행 |
 | 2026-11-17 | 4 | 게시 단계 `cp: cannot open '/home/jenkins/.telos/gitops/id': Permission denied` (모드 0400 에서도, 0440 + fsGroup 에서도) | kubernetes 플러그인이 상속 템플릿과 yaml 을 합칠 때 Pod 수준 `securityContext`(fsGroup)를 `{}` 로 버린다. 키는 root 소유라 jnlp(UID 1000)가 못 읽는다 | 빌드 콘솔에 찍힌 Pod 정의에 `securityContext: {}`, 볼륨 `mode` 는 반영됨 | 키를 0444 로 jnlp 컨테이너에만 마운트 (사용자 코드는 build 컨테이너) | `make verify-stage4` 3번 시험 |
 | 2026-11-17 | 4 | Jenkins 재기동 뒤 `buildWithParameters` 가 400 | Job DSL 이 Job 을 다시 만들며 Jenkinsfile(`properties`)이 등록했던 파라미터가 사라진다 | `/job/.../api/json` 의 `property` 에 파라미터 없음 | Job DSL 에도 `parameters` 정의 | `verify-stage3`, `verify-stage4` 빌드 요청 |
 | 2026-11-17 | 4 | `make chart-publish` 재실행이 "다른 내용으로 게시됨" 으로 실패 | ① `diff -rq` 로 프로세스 치환(FIFO) 둘을 비교 ② `helm pull -d` 가 디렉토리를 만들지 않아 받기가 조용히 실패 | 같은 커밋에서 연달아 실행해도 실패 | 풀어낸 내용 해시 문자열 비교, 디렉토리 먼저 생성 | `make chart-publish` 두 번 연속 |
