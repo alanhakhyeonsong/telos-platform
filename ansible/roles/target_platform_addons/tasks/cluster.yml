@@ -355,53 +355,67 @@
   loop_control:
     label: "{{ item.id }}"
 
-# SBOM attestation 요구 (design.md §3.8). 서명 정책과 분리해 동작(Audit·Deny)을 따로 올린다
+# SBOM attestation 요구 (design.md §3.8). 서명 정책과 분리해 동작(Audit·Deny)을 따로 올린다.
+# ImageValidatingPolicy 는 insecureIgnoreTlog 에서 attestation 을 항상 실패로 판정한다 (Kyverno 1.19.2~1.20.0, kyverno#17109).
+# 그래서 이 검사만 레거시 ClusterPolicy verifyImages 로 둔다. 상위 수정이 나오면 ImageValidatingPolicy 로 되돌린다 (lessons-log 2026-11-17)
+- name: "이전 SBOM ImageValidatingPolicy 제거: {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: absent
+    api_version: policies.kyverno.io/v1
+    kind: ImageValidatingPolicy
+    name: "telos-sbom-{{ item.id }}"
+  loop: "{{ telos_tenants }}"
+  loop_control:
+    label: "{{ item.id }}"
+
 - name: "테넌트 SBOM attestation 정책: {{ target.id ~ ' (' ~ target_platform_addons_sbom_verify_action ~ ')' }}"
   kubernetes.core.k8s:
     kubeconfig: "{{ telos_kubeconfig }}"
     context: "{{ target.context }}"
     state: present
     definition:
-      apiVersion: policies.kyverno.io/v1
-      kind: ImageValidatingPolicy
+      apiVersion: kyverno.io/v1
+      kind: ClusterPolicy
       metadata:
         name: "telos-sbom-{{ item.id }}"
         labels: { telos.io/tenant: "{{ item.id }}" }
       spec:
-        validationActions: ["{{ target_platform_addons_sbom_verify_action }}"]
+        validationFailureAction: "{{ 'Enforce' if target_platform_addons_sbom_verify_action == 'Deny' else 'Audit' }}"
         failurePolicy: Fail
-        webhookConfiguration: { timeoutSeconds: 20 }
-        matchConstraints:
-          namespaceSelector:
-            matchLabels: { telos.io/tenant: "{{ item.id }}", telos.io/purpose: app }
-          resourceRules:
-            - { apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods] }
-        matchImageReferences:
-          - glob: "{{ telos_registry_host }}/{{ item.id }}/*"
-        credentials:
-          secrets: ["registry-pull-{{ item.id }}"]
-        attestors:
-          - name: cosign
-            cosign:
-              key:
-                data: "{{ secrets_openbao_baseline_cosign_public_keys[item.id] }}"
-              ctlog:
-                insecureIgnoreTlog: true
-        attestations:
+        webhookTimeoutSeconds: 20
+        background: false
+        rules:
           - name: sbom
-            intoto:
-              type: https://cyclonedx.org/bom
-        validationConfigurations:
-          mutateDigest: false
-          verifyDigest: true
-          required: true
-        validations:
-          - expression: >-
-              images.containers.map(image, verifyAttestationSignatures(image, attestations.sbom, [attestors.cosign])).all(e, e > 0)
-            message: "테넌트 서명 키로 서명된 CycloneDX SBOM attestation 이 없다"
-          - expression: >-
-              images.containers.map(image, extractPayload(image, attestations.sbom).predicate.bomFormat == 'CycloneDX').all(e, e)
-            message: "SBOM attestation 이 CycloneDX 가 아니다"
+            match:
+              any:
+                - resources:
+                    kinds: [Pod]
+                    operations: [CREATE, UPDATE]
+                    namespaceSelector:
+                      matchLabels: { telos.io/tenant: "{{ item.id }}", telos.io/purpose: app }
+            verifyImages:
+              - imageReferences: ["{{ telos_registry_host }}/{{ item.id }}/*"]
+                imageRegistryCredentials:
+                  secrets: ["registry-pull-{{ item.id }}"]
+                mutateDigest: false
+                verifyDigest: true
+                # required 는 서명 검증 주석 요구다. 서명은 telos-verify-<tenant> 가 맡는다
+                required: false
+                attestations:
+                  - type: https://cyclonedx.org/bom
+                    attestors:
+                      - entries:
+                          - keys:
+                              publicKeys: "{{ secrets_openbao_baseline_cosign_public_keys[item.id] }}"
+                              rekor: { ignoreTlog: true }
+                              ctlog: { ignoreSCT: true }
+                    conditions:
+                      - all:
+                          - key: "{{ '{{' }} bomFormat {{ '}}' }}"
+                            operator: Equals
+                            value: CycloneDX
   loop: "{{ telos_tenants }}"
   loop_control:
     label: "{{ item.id }}"
