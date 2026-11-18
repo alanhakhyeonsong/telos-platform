@@ -24,7 +24,10 @@
       gitops-repository: [github]
       gitops-cd: [argocd]
       ci-engine: [jenkins]
+      container-registry: [harbor]
+      ingress-gateway: [envoy-gateway]
       secrets: [openbao]
+      identity: [keycloak]
   pre_tasks:
     # 여러 역할이 쓰는 공통 사실값. 가드(guard 역할)가 이 값으로 kubeconfig 를 검사한다
     - name: 인벤토리 읽기

@@ -19,6 +19,24 @@
     telos_chart_project: telos-charts
     # 세 저장소를 묶은 작업 공간. 테넌트 GitOps 저장소 작업 사본도 여기 둔다 (5단계 전 임시)
     telos_workspace_dir: "{{ playbook_dir ~ '/../../..' }}"
+    # 도구 OIDC client (5-3b, design.md §3.13.8). secret 은 secrets_handoff 가 KV 에, Keycloak client 는 identity_keycloak_baseline 이 만든다.
+    # namespace 는 프로필 CA ConfigMap(telos-ca)을 넣을 도구 네임스페이스다
+    telos_oidc_clients:
+      - clientId: argocd
+        kvPath: platform/gitops-cd/oidc
+        namespace: telos-argocd
+        rootUrl: "https://argocd.ops.{{ telos_domain }}"
+        redirectUris: ["https://argocd.ops.{{ telos_domain }}/auth/callback", "http://localhost:8085/auth/callback"]
+      - clientId: jenkins
+        kvPath: platform/ci-engine/oidc
+        namespace: telos-jenkins
+        rootUrl: "https://jenkins.ops.{{ telos_domain }}"
+        redirectUris: ["https://jenkins.ops.{{ telos_domain }}/securityRealm/finishLogin"]
+      - clientId: harbor
+        kvPath: platform/container-registry/oidc
+        namespace: telos-harbor
+        rootUrl: "https://harbor.{{ telos_domain }}"
+        redirectUris: ["https://harbor.{{ telos_domain }}/c/oidc/callback"]
   pre_tasks:
     - name: 인벤토리 읽기
       ansible.builtin.set_fact:
@@ -38,6 +56,23 @@
       ansible.builtin.set_fact:
         telos_tenants: "{{ telos_tenants | default([]) + [lookup('ansible.builtin.file', item) | from_yaml] }}"
       loop: "{{ query('ansible.builtin.fileglob', telos_gitops_dir ~ '/tenants/*.yaml') | sort }}"
+    # 도구 OIDC client secret 파일 (5-3b). Keycloak client, Harbor 기반 설정, KV 이관이 같은 값을 쓴다. 처음 한 번 만들고 유지한다
+    - name: OIDC client secret 파일 (없으면 생성)
+      ansible.builtin.set_fact:
+        telos_oidc_secret_created: >-
+          {{ lookup('ansible.builtin.password', telos_state_dir ~ '/secrets/oidc-' ~ item.clientId,
+                    length=40, chars=['ascii_letters', 'digits']) | length > 0 }}
+      loop: "{{ telos_oidc_clients }}"
+      loop_control: { label: "{{ item.clientId }}" }
+      when: telos_capabilities['identity'].enabled | default(false)
+      no_log: true
+    - name: OIDC client secret 파일 권한 0600
+      ansible.builtin.file:
+        path: "{{ telos_state_dir }}/secrets/oidc-{{ item.clientId }}"
+        mode: "0600"
+      loop: "{{ telos_oidc_clients }}"
+      loop_control: { label: "{{ item.clientId }}" }
+      when: telos_capabilities['identity'].enabled | default(false)
     - name: 대상 클러스터 (인벤토리 role=target)
       ansible.builtin.set_fact:
         telos_target_clusters: "{{ telos_clusters | selectattr('role', 'equalto', 'target') | list }}"
@@ -102,3 +137,6 @@
     # 앞 역할들이 쌓은 비밀값을 OpenBao KV 와 ExternalSecret 으로 넘긴다 (5-1). 마지막에 둔다
     - role: secrets_handoff
       when: telos_capabilities['secrets'].enabled | default(false) and telos_capabilities['secrets'].provider == 'openbao'
+    # Keycloak 기반 설정 (5-3, ADR 0021). 관리자·DB 비밀번호를 secrets_handoff 가 KV 에 넣은 뒤에 돈다
+    - role: identity_keycloak_baseline
+      when: telos_capabilities['identity'].enabled | default(false) and telos_capabilities['identity'].provider == 'keycloak'

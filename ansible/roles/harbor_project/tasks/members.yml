@@ -1,0 +1,43 @@
+# harbor_project_member: {group, roleId}. roleId: 1 projectAdmin, 2 developer, 3 guest, 4 maintainer, 5 limitedGuest
+- name: "멤버 조회: {{ harbor_project_name ~ ' ' ~ harbor_project_member.group }}"
+  ansible.builtin.uri:
+    url: "{{ harbor_project_api }}/projects/{{ harbor_project_name }}/members?entityname={{ harbor_project_member.group }}"
+    url_username: admin
+    url_password: "{{ harbor_project_password }}"
+    force_basic_auth: true
+  register: harbor_project_member_q
+
+- name: "멤버 현재 값: {{ harbor_project_name ~ ' ' ~ harbor_project_member.group }}"
+  ansible.builtin.set_fact:
+    harbor_project_member_current: >-
+      {{ harbor_project_member_q.json | default([], true) | selectattr('entity_type', 'equalto', 'g')
+         | selectattr('entity_name', 'equalto', harbor_project_member.group) | list }}
+
+# group_type 3 은 OIDC 그룹이다. 이름으로 추가하면 Harbor 가 사용자 그룹을 함께 만든다
+- name: "멤버 추가: {{ harbor_project_name ~ ' ' ~ harbor_project_member.group }}"
+  ansible.builtin.uri:
+    url: "{{ harbor_project_api }}/projects/{{ harbor_project_name }}/members"
+    method: POST
+    body_format: json
+    body:
+      role_id: "{{ harbor_project_member.roleId }}"
+      member_group: { group_name: "{{ harbor_project_member.group }}", group_type: 3 }
+    url_username: admin
+    url_password: "{{ harbor_project_password }}"
+    force_basic_auth: true
+    status_code: [201]
+  when: harbor_project_member_current | length == 0
+  changed_when: true
+
+- name: "멤버 역할 갱신: {{ harbor_project_name ~ ' ' ~ harbor_project_member.group }}"
+  ansible.builtin.uri:
+    url: "{{ harbor_project_api }}/projects/{{ harbor_project_name }}/members/{{ harbor_project_member_current[0].id }}"
+    method: PUT
+    body_format: json
+    body: { role_id: "{{ harbor_project_member.roleId }}" }
+    url_username: admin
+    url_password: "{{ harbor_project_password }}"
+    force_basic_auth: true
+    status_code: [200]
+  when: harbor_project_member_current | length > 0 and harbor_project_member_current[0].role_id != (harbor_project_member.roleId | int)
+  changed_when: true

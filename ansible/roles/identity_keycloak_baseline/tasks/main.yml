@@ -1,0 +1,166 @@
+# Keycloak 기반 설정 (ADR 0007): realm, 운영자 그룹, groups 클레임 스코프, MFA 정책.
+# 비밀값은 secrets_handoff 가 OpenBao KV 에 먼저 넣는다. 이 역할은 그 뒤에 돈다 (playbooks/configure.yml)
+
+# 값이 KV 에 들어가기 전에 만들어진 ExternalSecret 은 다음 갱신까지 기다린다. 바로 다시 읽게 한다
+- name: Keycloak·PostgreSQL ExternalSecret 재동기화 요청
+  ansible.builtin.command: >-
+    kubectl --kubeconfig {{ telos_kubeconfig | quote }} --context {{ telos_mgmt_context | quote }}
+    -n {{ item }} annotate externalsecret --all force-sync={{ now(utc=true).strftime('%Y%m%d%H%M') }} --overwrite
+  loop: [telos-postgresql, "{{ identity_keycloak_baseline_namespace }}"]
+  changed_when: false
+  failed_when: false                    # Argo CD 가 아직 만들지 않았으면 건너뛴다
+
+- name: Keycloak 준비 대기
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    kind: StatefulSet
+    namespace: "{{ identity_keycloak_baseline_namespace }}"
+    name: "{{ identity_keycloak_baseline_statefulset }}"
+  register: identity_keycloak_baseline_sts
+  until: >-
+    identity_keycloak_baseline_sts.resources | length > 0
+    and (identity_keycloak_baseline_sts.resources[0].status.readyReplicas | default(0)) >= 1
+  retries: "{{ identity_keycloak_baseline_ready_retries }}"
+  delay: "{{ identity_keycloak_baseline_ready_delay }}"
+
+- name: Master realm 관리자 비밀번호 (break-glass, 프로필 상태 디렉토리)
+  ansible.builtin.set_fact:
+    identity_keycloak_baseline_admin_password: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/keycloak-admin') }}"
+  no_log: true
+
+# 도구가 issuer(https://sso.<도메인>)의 TLS 를 검증하도록 프로필 CA 를 둔다. 공개 인증서라 비밀값이 아니다
+- name: 도구 네임스페이스 프로필 CA
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: telos-ca
+        namespace: "{{ item.namespace }}"
+        labels: { telos.io/managed-by: ansible }
+      data:
+        ca.crt: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.crt') }}"
+  loop: "{{ telos_oidc_clients }}"
+  loop_control: { label: "{{ item.namespace }}" }
+
+- name: Port-forward
+  ansible.builtin.include_role:
+    name: port_forward
+  vars:
+    port_forward_name: keycloak
+    port_forward_namespace: "{{ identity_keycloak_baseline_namespace }}"
+    port_forward_target: "{{ identity_keycloak_baseline_service }}"
+    port_forward_remote_port: "{{ identity_keycloak_baseline_service_port }}"
+
+- name: Keycloak 기반 설정
+  module_defaults:
+    group/community.general.keycloak:
+      auth_keycloak_url: "{{ port_forward_url }}"
+      auth_realm: master
+      auth_client_id: admin-cli
+      auth_username: admin
+      auth_password: "{{ identity_keycloak_baseline_admin_password }}"
+  block:
+    # keycloak_realm 은 실제 적용 때 realm 을 매번 다시 쓰고 정규화 없이 앞뒤를 비교해 늘 changed 가 된다 (community.general 13.5.1).
+    # check 모드 비교는 정규화를 거쳐 정확하므로, check 로 차이를 보고 있을 때만 적용한다 (lessons-log 2026-11-18)
+    - name: "Realm 차이 확인: {{ identity_keycloak_baseline_realm }}"
+      community.general.keycloak_realm: &identity_keycloak_baseline_realm_args
+        id: "{{ identity_keycloak_baseline_realm }}"
+        realm: "{{ identity_keycloak_baseline_realm }}"
+        display_name: Telos
+        enabled: true
+        ssl_required: external
+        registration_allowed: false
+        reset_password_allowed: false
+        remember_me: false
+        login_with_email_allowed: false
+        duplicate_emails_allowed: false
+        edit_username_allowed: false
+        brute_force_protected: true
+        access_token_lifespan: "{{ identity_keycloak_baseline_access_token_lifespan }}"
+        sso_session_idle_timeout: "{{ identity_keycloak_baseline_sso_session_idle_timeout }}"
+        sso_session_max_lifespan: "{{ identity_keycloak_baseline_sso_session_max_lifespan }}"
+        events_enabled: true
+        admin_events_enabled: true
+        state: present
+      check_mode: true
+      register: identity_keycloak_baseline_realm_check
+
+    - name: "Realm: {{ identity_keycloak_baseline_realm }}"
+      community.general.keycloak_realm: *identity_keycloak_baseline_realm_args
+      when: identity_keycloak_baseline_realm_check.changed  # noqa: no-handler  check 결과로 같은 블록 안에서 바로 적용한다
+
+    - name: "운영자 그룹 (design.md §3.13.8)"
+      community.general.keycloak_group:
+        realm: "{{ identity_keycloak_baseline_realm }}"
+        name: "{{ item }}"
+        state: present
+      loop: "{{ identity_keycloak_baseline_groups }}"
+
+    # 도구 client 가 그룹 소속을 groups 클레임으로 받는다 (Argo CD·Jenkins·Harbor·OpenBao·Envoy, 5-3b~d)
+    - name: "Client scope: groups"
+      community.general.keycloak_clientscope:
+        realm: "{{ identity_keycloak_baseline_realm }}"
+        name: groups
+        description: 그룹 소속을 groups 클레임으로 (경로 없이 그룹 이름)
+        protocol: openid-connect
+        protocol_mappers:
+          - name: groups
+            protocol: openid-connect
+            protocolMapper: oidc-group-membership-mapper
+            config:
+              claim.name: groups
+              full.path: "false"
+              id.token.claim: "true"
+              access.token.claim: "true"
+              userinfo.token.claim: "true"
+              introspection.token.claim: "true"
+        state: present
+
+    # 도구 OIDC client (5-3b). secret 은 secrets_handoff 가 만든 같은 값 (KV kv/platform/<역할>/oidc, ESO 로 도구에 공급)
+    - name: 도구 OIDC client
+      community.general.keycloak_client:
+        realm: "{{ identity_keycloak_baseline_realm }}"
+        client_id: "{{ item.clientId }}"
+        name: "{{ item.clientId }}"
+        protocol: openid-connect
+        public_client: false
+        client_authenticator_type: client-secret
+        secret: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/oidc-' ~ item.clientId) }}"
+        standard_flow_enabled: true
+        implicit_flow_enabled: false
+        direct_access_grants_enabled: "{{ identity_keycloak_baseline_direct_grants | bool }}"
+        service_accounts_enabled: false
+        root_url: "{{ item.rootUrl }}"
+        base_url: "{{ item.rootUrl }}"
+        redirect_uris: "{{ item.redirectUris }}"
+        web_origins: ["{{ item.rootUrl }}"]
+        attributes:
+          post.logout.redirect.uris: "{{ item.rootUrl }}/*"
+          pkce.code.challenge.method: S256
+        default_client_scopes: [basic, profile, email, roles, web-origins, acr, groups]
+        optional_client_scopes: [offline_access]
+        state: present
+      loop: "{{ telos_oidc_clients }}"
+      loop_control: { label: "{{ item.clientId }}" }
+      no_log: true
+
+    - name: "MFA: OTP 등록 요구 (require_otp={{ identity_keycloak_baseline_require_otp }})"
+      community.general.keycloak_authentication_required_actions:
+        realm: "{{ identity_keycloak_baseline_realm }}"
+        required_actions:
+          - alias: CONFIGURE_TOTP
+            name: Configure OTP
+            providerId: CONFIGURE_TOTP
+            enabled: true
+            defaultAction: "{{ identity_keycloak_baseline_require_otp | bool }}"
+        state: present
+  always:
+    - name: Port-forward 정리
+      ansible.builtin.command: kill {{ port_forward_pid }}
+      changed_when: false
+      failed_when: false

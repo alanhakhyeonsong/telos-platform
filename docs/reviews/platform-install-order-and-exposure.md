@@ -183,8 +183,8 @@ flowchart LR
 | 구현체 | **Envoy Gateway 로 결정** | 결정됨 |
 | 로컬 포트 매핑과 호스트 이름 체계 | `*.telos.internal`, 443 매핑 | 3단계 재생성 전 |
 | TLS 발급자 | cert-manager + 프로필 CA (대상 환경은 사내 CA·ACME) | 3단계 |
-| PostgreSQL 공급 | CloudNativePG(권장) / 공식 이미지 StatefulSet / 관리형 DB | 5단계 전 |
-| Keycloak 설치 | 공식 Keycloak Operator / 커뮤니티 차트 (Bitnami 제외) | 5단계 전 |
+| PostgreSQL 공급 | **CloudNativePG 로 결정** (ADR 0021) | 결정됨 |
+| Keycloak 설치 | **codecentric keycloakx 차트로 결정** (ADR 0021) | 결정됨 |
 
 ## 7. 운영·보안 고려
 

@@ -68,3 +68,11 @@
   loop_control:
     loop_var: harbor_project_robot
     label: "{{ harbor_project_name ~ '+' ~ harbor_project_robot.name }}"
+
+# OIDC 그룹 프로젝트 멤버 (5-3b, reviews/tool-access-model.md 결정 Q4). 5-4 부터는 프로비저너가 맡는다
+- name: "OIDC 그룹 멤버: {{ harbor_project_name }}"
+  ansible.builtin.include_tasks: members.yml
+  loop: "{{ harbor_project_group_members | default([]) }}"
+  loop_control:
+    loop_var: harbor_project_member
+    label: "{{ harbor_project_name ~ ' ' ~ harbor_project_member.group }}"

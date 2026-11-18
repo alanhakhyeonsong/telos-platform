@@ -24,6 +24,7 @@
 | [0018](0018-portal-stack-and-scm-ports.md) | 포털은 React·TypeScript, Kotlin·Spring Boot 4.1, 헥사고날 Port & Adapter 로 만들고 Git 벤더 중립을 지킨다 | 채택 |
 | [0019](0019-single-organization-tenancy.md) | 테넌트 범위는 단일 조직이고, 여러 조직 전환 여지는 테넌트 정의 필드와 Port 로 남긴다 | 채택 |
 | [0020](0020-ansible-openbao-approle.md) | Ansible 기반 설정은 OpenBao AppRole 로 하고, secret_id 는 운영자가 실행마다 발급한다 | 채택 |
+| [0021](0021-postgresql-and-keycloak-packaging.md) | PostgreSQL 은 CloudNativePG, Keycloak 은 keycloakx 차트로 올린다 | 채택 |
 
 ## 형식
 

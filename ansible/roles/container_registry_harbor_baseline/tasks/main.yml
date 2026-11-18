@@ -11,6 +11,24 @@
   retries: 90
   delay: 10
 
+# Harbor core 가 issuer(https://sso.<도메인>) TLS 를 검증하도록 프로필 CA 를 넣는다 (values caBundleSecretName, 공개 인증서)
+- name: Harbor CA 번들
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: telos-ca-bundle
+        namespace: telos-harbor
+        labels: { telos.io/managed-by: ansible }
+      type: Opaque
+      stringData:
+        ca.crt: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.crt') }}"
+  when: telos_capabilities['identity'].enabled | default(false)
+
 - name: Harbor API 연결
   ansible.builtin.include_role:
     name: port_forward
@@ -51,6 +69,32 @@
         force_basic_auth: true
         status_code: [200]
       changed_when: false
+
+    # 사람 로그인은 Keycloak OIDC (5-3b, ADR 0017). admin(break-glass)은 OIDC 모드에서도 로컬 로그인을 유지하고, robot 은 영향 없다.
+    # 관리자 그룹은 매핑하지 않는다. 운영자 그룹은 프로젝트 멤버로 붙인다 (tenant_registry_harbor, 결정 Q4)
+    - name: OIDC 인증 (Keycloak)
+      ansible.builtin.uri:
+        url: "{{ container_registry_harbor_baseline_api }}/configurations"
+        method: PUT
+        body_format: json
+        body:
+          auth_mode: oidc_auth
+          oidc_name: Keycloak
+          oidc_endpoint: "https://sso.{{ telos_domain }}/realms/telos"
+          oidc_client_id: harbor
+          oidc_client_secret: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/oidc-harbor') }}"
+          oidc_scope: openid,profile,email,groups
+          oidc_groups_claim: groups
+          oidc_user_claim: preferred_username
+          oidc_verify_cert: true
+          oidc_auto_onboard: true
+        url_username: admin
+        url_password: "{{ container_registry_harbor_baseline_password }}"
+        force_basic_auth: true
+        status_code: [200]
+      changed_when: false
+      no_log: true
+      when: telos_capabilities['identity'].enabled | default(false)
   always:
     - name: Port-forward 정리
       ansible.builtin.command: kill {{ port_forward_pid }}

@@ -10,5 +10,6 @@ capabilities:
   container-registry: { provider: harbor,    placement: in-cluster, enabled: true }    # ADR 0011
   ingress-gateway:    { provider: envoy-gateway, enabled: true }    # ADR 0010
   secrets:            { provider: openbao,   placement: in-cluster, enabled: true }    # 5단계, ADR 0016
+  identity:           { provider: keycloak,  placement: in-cluster, enabled: true }    # 5-3, ADR 0021
   package-repository: { provider: nexus,     placement: in-cluster, enabled: false }   # JVM 메모리 때문에 로컬 기본 끔
   code-quality:       { provider: sonarqube, enabled: false }

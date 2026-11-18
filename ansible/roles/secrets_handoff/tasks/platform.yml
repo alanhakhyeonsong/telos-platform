@@ -14,3 +14,45 @@
             'data': {'username': 'admin', 'password': lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/harbor-admin')}}
          ] }}
   no_log: true
+
+# Keycloak (5-3, ADR 0021). 원본은 KV 이고 Keycloak·PostgreSQL 네임스페이스의 ExternalSecret 은 telos-gitops 에 있다.
+# 값은 처음 한 번 프로필 상태 디렉토리에 만들고(0600) 이후 같은 값을 쓴다
+- name: Keycloak 비밀값 (없으면 생성)
+  ansible.builtin.set_fact:
+    secrets_handoff_identity: >-
+      {{ secrets_handoff_identity | default({}) | combine({item:
+         lookup('ansible.builtin.password', telos_state_dir ~ '/secrets/' ~ item, length=32, chars=['ascii_letters', 'digits'])}) }}
+  loop: [keycloak-admin, keycloak-db]
+  when: telos_capabilities['identity'].enabled | default(false)
+  no_log: true
+
+- name: Keycloak 비밀값 파일 권한 0600
+  ansible.builtin.file:
+    path: "{{ telos_state_dir }}/secrets/{{ item }}"
+    mode: "0600"
+  loop: [keycloak-admin, keycloak-db]
+  when: telos_capabilities['identity'].enabled | default(false)
+
+- name: Keycloak 비밀값 이관 등록 (KV 만)
+  ansible.builtin.set_fact:
+    secrets_handoff_queue: >-
+      {{ secrets_handoff_queue + [
+           {'name': 'keycloak-admin', 'kvOnly': true, 'kvPath': 'platform/identity/break-glass',
+            'data': {'username': 'admin', 'password': secrets_handoff_identity['keycloak-admin']}},
+           {'name': 'keycloak-db', 'kvOnly': true, 'kvPath': 'platform/identity/database',
+            'data': {'username': 'keycloak', 'password': secrets_handoff_identity['keycloak-db']}}
+         ] }}
+  when: telos_capabilities['identity'].enabled | default(false)
+  no_log: true
+
+# 도구 OIDC client secret (5-3b). 값 파일은 플레이북 pre_tasks 가 만든다 (Harbor 기반 설정이 이 역할보다 먼저 쓴다)
+- name: OIDC client secret 이관 등록 (KV 만)
+  ansible.builtin.set_fact:
+    secrets_handoff_queue: >-
+      {{ secrets_handoff_queue + [{'name': 'oidc-' ~ item.clientId, 'kvOnly': true, 'kvPath': item.kvPath,
+                                   'data': {'clientId': item.clientId,
+                                            'clientSecret': lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/oidc-' ~ item.clientId)}}] }}
+  loop: "{{ telos_oidc_clients }}"
+  loop_control: { label: "{{ item.clientId }}" }
+  when: telos_capabilities['identity'].enabled | default(false)
+  no_log: true

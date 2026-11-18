@@ -13,6 +13,8 @@
         access: [{ resource: repository, action: push }, { resource: repository, action: pull }]
       - name: pull
         access: [{ resource: repository, action: pull }]
+    # 운영자 그룹 (결정 Q4): telos-viewers 는 limitedGuest(조회), telos-operators 는 guest(조회 + pull)
+    harbor_project_group_members: "{{ tenant_registry_harbor_operator_members if (telos_capabilities['identity'].enabled | default(false)) else [] }}"
 
 - name: "빌드 네임스페이스 레지스트리 설정 telos-build-sources: {{ tenant.id }}"
   kubernetes.core.k8s:

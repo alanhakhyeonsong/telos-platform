@@ -125,7 +125,7 @@ flowchart LR
 | Shared Library, JCasC, Job DSL | GitHub에 정의 | 공통 빌드 절차, Controller 설정, Job 생성을 버전 관리. 플러그인 버전도 고정해 복구 대상에 포함 | [제안] |
 | Argo CD | Management 플랫폼 노드 | 환경별 Application과 AppProject로 Git 경로와 대상 클러스터·네임스페이스를 연결 | [확정] |
 | Harbor | Management 플랫폼 노드 (amd64 환경). arm64 로컬 프로필은 클러스터 밖 별도 서버(§3.12) | 프로젝트별 robot 계정으로 CI push, 대상 클러스터 pull. cosign 서명 보관, 취약점 스캔, 태그 불변·보존 정책 | [확정] |
-| Keycloak + PostgreSQL | Management 플랫폼 노드 | 사람 ID의 단일 원본. 포털 로그인, 운영자의 OSS 도구 SSO·kubectl OIDC. 서비스별 DB 계정 분리 (§3.13) | [확정] |
+| Keycloak + PostgreSQL | Management 플랫폼 노드 | 사람 ID의 단일 원본. 포털 로그인, 운영자의 OSS 도구 SSO·kubectl OIDC. 서비스별 DB 계정 분리 (§3.13). PostgreSQL 은 CloudNativePG 공유 Cluster `telos-postgresql`, Keycloak 은 keycloakx 차트, 노출은 `public` 의 `sso.<도메인>` ([ADR 0021](adr/0021-postgresql-and-keycloak-packaging.md)) | [확정] |
 | OpenBao + ESO | OpenBao는 Management, ESO는 Management 와 각 대상 클러스터 | 머신 자격 증명과 비밀값. 클러스터별 인증 역할로 허용 경로만 읽어 해당 네임스페이스에 Secret 동기화 (§3.13.7) | [확정] |
 | Kyverno | Management 와 각 대상 클러스터 | 클러스터 안 정책 전용. 대상 클러스터: 테넌트 이미지 서명 검증(§3.8), 팀 네임스페이스 RoleBinding 생성(§3.13.6). Management: 테넌트 빌드 네임스페이스 Pod 강화(§3.7), 포털 이미지 서명 검증(5-5). 플랫폼 도구(upstream 이미지)는 대상이 아니다. 포털 인가에는 쓰지 않는다(§3.13.4). 이미지 출처·digest 강제처럼 서명이 필요 없는 규칙은 Kubernetes ValidatingAdmissionPolicy 로도 쓴다 | [확정] (5-2, Kyverno 3.9.2) |
 | Prometheus, Grafana, Loki, Alloy | 저장소와 Grafana는 Management. 대상 클러스터에는 Alloy만 둔다 | 빌드 대기·Agent 자원·배포 상태·드리프트 수집 (§6.5) | [제안] |
@@ -764,7 +764,7 @@ Harbor 는 역할 `container-registry` 의 구현체이고, 배치 방식(placem
 | 주체 | 예 | 신원 원본 | 자격 증명 | 수명 [제안] | 접근 대상 |
 |---|---|---|---|---|---|
 | 개발자 | 팀 구성원 | Keycloak 사용자, 그룹 = 팀 | 포털: OIDC authorization code + PKCE. CLI: OIDC device flow | access 10분, 세션 8시간 | Telos API. 팀이 `developer-viewer` 를 연 도구는 팀 범위 조회 (§3.13.8) |
-| 운영자 | 플랫폼 운영자 | Keycloak 사용자, 그룹 `telos-viewers`(`read`)·`telos-operators`(`operate`), MFA 필수 | 같은 Keycloak OIDC로 OSS 도구 SSO, kubectl OIDC, OpenBao OIDC | access 10분, 세션 8시간 | 운영자 UI, Kubernetes 운영 역할, OpenBao 운영 정책 |
+| 운영자 | 플랫폼 운영자 | Keycloak 사용자, 그룹 `telos-viewers`(`read`)·`telos-operators`(`operate`), MFA 필수 (대상 환경 프로필. 로컬 프로필은 끄고 비밀번호 로그인으로 권한 시험을 자동화한다, 2026-11-18 결정) | 같은 Keycloak OIDC로 OSS 도구 SSO, kubectl OIDC, OpenBao OIDC | access 10분, 세션 8시간 | 운영자 UI, Kubernetes 운영 역할, OpenBao 운영 정책 |
 | 팀 자동화 | 팀의 외부 스크립트 | Keycloak 서비스 계정 client (팀 소유, 팀 정책만) | client credentials (`private_key_jwt` 우선) | access 5분 | Telos API만 |
 | 플랫폼 머신 | portal-api, jenkins, argocd, eso, alloy | 클러스터별 ServiceAccount | projected SA 토큰 → OpenBao JWT auth → 동적·단기 자격 증명 | 분~시간 단위 | 지정된 도구 API, 지정된 Secret 경로만 |
 | break-glass | 클러스터 관리자, OpenBao root | OpenBao에 봉인 | 꺼낼 때마다 감사 기록, 사용 후 회전 | 사용 시만 | 전체 |
@@ -1021,6 +1021,18 @@ ESO 스토어 (테넌트 격리):
 - break-glass 자격 증명은 꺼낼 때마다 사용 후 회전하고, 쓰지 않아도 180일마다 회전한다.
 - 도구 로컬 관리자는 break-glass 계정 하나만 남긴다. 끌 수 있는 도구는 평시에 끈다(Argo CD `admin.enabled: false`, Jenkins 는 OIDC 전환 후 escape hatch). 끌 수 없는 도구(Harbor, Grafana)는 로그인 폼을 숨기거나 비밀번호를 OpenBao 에 두고 회전한다.
 - Harbor 운영자 조회는 시스템 관리자 지정이 아니라, 프로비저너가 테넌트 프로젝트마다 운영자 그룹을 멤버(`limitedGuest`·`guest`)로 추가해 구현한다.
+
+**구현 (5-3b·5-3e, 2026-11-18 실측)**
+
+| 도구 | OIDC 연결 | 운영자 매핑 | break-glass | 실측 |
+|---|---|---|---|---|
+| 공통 | Keycloak realm `telos` 의 도구별 confidential client(`argocd`, `jenkins`, `harbor`), PKCE S256, `groups` 클레임(그룹 이름). client secret 원본은 OpenBao `kv/platform/<역할>/oidc`, Keycloak client 는 Ansible(`identity_keycloak_baseline`), 도구 공급은 ESO. 도구는 프로필 CA(`telos-ca`)로 issuer TLS 를 검증한다 | | | 그룹 없는 사용자는 모든 도구에서 권한 없음 |
+| Argo CD | `oidc.config` | `telos-viewers` → `role:readonly`, `telos-operators` → readonly + `applications, sync` | `admin.enabled: false` | viewer sync 403, operator sync 200, update·delete·override·action·exec 는 둘 다 `no` |
+| Jenkins | `oic-auth` (`scopesOverride: openid profile email groups`) | `matrix-auth`: viewers `Overall/Read`·`Job/Read`, operators + `Job/Build`·`Job/Cancel` | escape hatch(로컬 admin, 그룹 `telos-break-glass`) 만 `Overall/Administer`. 검증 스크립트 API 도 이 계정 basic 인증 | operator 빌드 실행·취소 성공, Replay 편집 폼 없음, `replay/run` 403, 스크립트 콘솔·`config.xml` 403 |
+| Harbor | `oidc_auth`, 자동 등록, `oidc_groups_claim: groups` | 테넌트 프로젝트 멤버: viewers `limitedGuest`, operators `guest` (5-4 전까지 Ansible `tenant_registry_harbor`) | admin 로컬 로그인 유지(끌 수 없음) | viewer·operator 프로젝트 저장소 조회, 개발자 403, 프로젝트 생성 403. robot·레지스트리 API 는 영향 없음 |
+
+- 도구 client 의 password grant 는 로컬 프로필에서만 켠다(검증 스크립트가 시험 사용자로 권한을 시험한다). 대상 환경은 끈다.
+- Harbor 의 ID 토큰 API 인증은 브라우저 로그인으로 한 번 등록된 사용자만 받는다. Jenkins 의 Bearer 토큰 API 접근(`allowTokenAccessWithoutOicSession`)은 이 구성에서 익명으로 처리돼, 시험은 authorization code 흐름으로 세션을 만들어 한다.
 
 **`developer-viewer`** (개발자 도구 조회 확장 슬롯)
 
