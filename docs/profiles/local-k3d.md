@@ -215,3 +215,6 @@ GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원�
 | 2026-11-17 | 5-1 k3d 컨테이너 메모리 (빌드 없음) | 합계 약 7.8 GiB (4단계 대비 +0.6 GiB): mgmt-agent-0 3.35 GiB (+0.37, OpenBao·ESO), alpha-server-0 2.09 GiB (ESO), mgmt-server-0 2.03 GiB, mgmt-agent-1 0.26 GiB |
 | 2026-11-17 | 5-1 회귀 (게시 자격 증명 OpenBao 경로) | `verify-stage3` PASS 26, `verify-stage4` PASS 27. 빌드 기록 9건에서 push 비밀번호·auth·GitOps 키 0건, Agent Pod 에 게시 Secret 마운트 없음 |
 | 2026-11-17 | 5-2 서명·검증 | Kyverno 3.9.2 (v1.19.2, admission·reports 만). 서명 digest 허용, 서명 없음·다른 키 서명 거부(Deny). `verify-stage3` PASS 26, `verify-stage4` PASS 27 (Deny 상태, 서명된 이미지로 배포·revert) |
+| 2026-11-17 | 5-2 SBOM | Syft v1.57.1-debug 사이드카 (limit 512Mi, 빌드 Pod limit 합계 5120Mi = `build-quota` 5Gi), SBOM 생성 약 11초, CycloneDX 0.4MB (파일 목록 제외, 패키지 161개). 배포 시 SBOM 검사는 Kyverno `ClusterPolicy` (Enforce). `verify-stage3` PASS 26, `verify-stage4` PASS 27 (서명·SBOM 모두 Deny), `make configure` 재실행 changed=0 |
+| 2026-11-17 | 5-2 완료 k3d 컨테이너 메모리 (빌드 직후) | 합계 약 9.97 GiB (5-1 대비 +2.2 GiB): mgmt-agent-0 3.90 GiB, alpha-server-0 3.17 GiB (Kyverno·ESO), mgmt-server-0 2.41 GiB, mgmt-agent-1 0.47 GiB. 증설 판단 기준 11 GiB 까지 약 1 GiB |
+| 2026-11-17 | Docker Desktop 메모리 증설 | 14 GB → 18 GB (VM 17.57 GiB). 증설 판단 기준 11 GiB → 14.5 GiB (할당의 약 80%). 재시작 뒤 복구에 약 30분 (원인과 절차는 lessons-log 2026-11-17, `scripts/cluster-hosts.sh`) |

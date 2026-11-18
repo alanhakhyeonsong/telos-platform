@@ -1,18 +1,20 @@
 SHELL := /bin/bash
 # mise 로 설치한 shellcheck 는 전역 버전이 없을 수 있어 버전을 명시해 실행한다
 SHELLCHECK ?= mise x shellcheck@0.10.0 -- shellcheck
-SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/verify-stage3.sh scripts/verify-stage4.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh scripts/chart-publish.sh pipeline-library/resources/io/telos/publish.sh pipeline-library/resources/io/telos/oci-tag.sh
+SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/cluster-hosts.sh scripts/stop.sh scripts/start.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/verify-stage3.sh scripts/verify-stage4.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh scripts/chart-publish.sh pipeline-library/resources/io/telos/publish.sh pipeline-library/resources/io/telos/oci-tag.sh
 VENV := .venv
 PROFILE ?= local
 ANSIBLE_PLAYBOOK := cd ansible && ../$(VENV)/bin/ansible-playbook -i localhost,
 
-.PHONY: help tools gitops-deploy-key preflight cluster bootstrap configure chart-publish up status verify-stage1 verify-stage2 verify-tenancy verify-stage3 verify-stage4 down lint
+.PHONY: help tools gitops-deploy-key preflight cluster stop start bootstrap configure chart-publish up status verify-stage1 verify-stage2 verify-tenancy verify-stage3 verify-stage4 down lint
 
 help:
 	@echo "make tools              Ansible 실행 환경 (.venv, 컬렉션) 설치"
 	@echo "make gitops-deploy-key  Argo CD 용 읽기 전용 deploy key 생성·등록"
 	@echo "make preflight          Docker 자원·도구 버전·kubeconfig 가드 점검"
 	@echo "make cluster            클러스터 생성 (프로필별, 로컬은 k3d)"
+	@echo "make stop               클러스터·엣지 중지 (데이터 유지)"
+	@echo "make start              중지·Docker 재시작 뒤 복구 (이름 해석, OpenBao unseal, ESO 재동기화, 상태 확인)"
 	@echo "make bootstrap          공통 부트스트랩 (Ansible): CLUSTER_ID, 초기 비밀값, Argo CD"
 	@echo "make configure          도구 기반 설정과 임시 팀 단위 설정 (Ansible, ADR 0007)"
 	@echo "make chart-publish      표준 앱 차트를 OCI 로 게시 (telos-gitops 커밋 기준, ADR 0014)"
@@ -42,6 +44,12 @@ preflight:
 
 cluster:
 	@scripts/up.sh
+
+stop:
+	@scripts/stop.sh
+
+start:
+	@scripts/start.sh
 
 bootstrap:
 	@test -x $(VENV)/bin/ansible-playbook || { echo "make tools 를 먼저 실행하세요"; exit 1; }

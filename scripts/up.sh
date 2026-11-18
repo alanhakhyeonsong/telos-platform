@@ -51,6 +51,9 @@ chmod 600 "$KUBECONFIG"
 
 # CLUSTER_ID 기록, 초기 비밀값, Argo CD 부트스트랩은 공통 부트스트랩(Ansible)이 한다 (make bootstrap, ADR 0006)
 
+# 운영 도구 이름 해석과 Docker 재시작 뒤 에이전트 복구 (재시작 뒤에는 make cluster 로 다시 맞춘다)
+"$ROOT_DIR/scripts/cluster-hosts.sh"
+
 "$ROOT_DIR/scripts/local-edge.sh"
 
 "$ROOT_DIR/scripts/status.sh"
