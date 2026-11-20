@@ -1473,8 +1473,8 @@ trace:
 | API 범위 | Gateway API standard 채널만 쓰고 CRD 버전을 고정한다. 테넌트 라우팅은 `HTTPRoute` 만 허용한다. experimental 리소스(TLSRoute, TCPRoute 등)는 플랫폼 내부 예외로만 쓰고 ADR 에 남긴다 |
 | CRD 소유 | Gateway API CRD 는 Argo CD Application 하나가 설치한다. 구현체 차트의 CRD 설치는 끈다 |
 | Gateway | 클러스터마다 `public`(포털, Keycloak, 사용자 앱)과 `ops`(Argo CD, Jenkins, Harbor, Grafana, OpenBao UI). 라우트는 이 이름을 참조하고 `GatewayClass` 를 직접 참조하지 않는다 |
-| `ops` 접근 제한 [확정] | Envoy Gateway `SecurityPolicy` 의 OIDC 로 Keycloak 앞단 인증을 건다. 허용 그룹은 `telos-viewers`·`telos-operators`(§3.13.8). 도구 자체의 OIDC 로그인은 그대로 두고, Keycloak 세션이 있으므로 두 번째 로그인은 리다이렉트로 끝난다 (라이브 미검증) |
-| `ops` 앞단 인증 예외 [확정] | 브라우저가 아닌 호출은 OIDC 리다이렉트를 받을 수 없으므로 경로 단위로 제외하고 각자의 인증을 쓴다: Harbor 레지스트리 API(`/v2/`, `/service/token`, robot 인증), 차트 OCI pull(Argo CD robot), 외부 웹훅 수신(서명 검증, §6.1). 클러스터 안 호출(Agent → Controller, 포털 → 도구 API)은 Gateway 를 거치지 않는다. 예외 경로 목록은 Git 에 두고 시험으로 고정한다 |
+| `ops` 접근 제한 [확정] | Envoy Gateway `SecurityPolicy` 의 OIDC 로 Keycloak 앞단 인증을 건다. 허용 그룹은 `telos-viewers`·`telos-operators`(§3.13.8). 도구 자체의 OIDC 로그인은 그대로 두고, Keycloak 세션이 있으므로 두 번째 로그인은 리다이렉트로 끝난다. 구현: Gateway `ops` 에 기본 거부 정책, 도구 UI 라우트마다 OIDC(client `ops-gateway`) + 쿠키의 ID 토큰 `groups` 클레임 판정, issuer 는 Envoy Gateway `Backend` + `BackendTLSPolicy`(프로필 CA). `ops` Gateway 는 브라우저 전용이고, 검증 스크립트·break-glass 의 도구 API 는 port-forward 로 클러스터 안 Service 에 붙는다 (2026-11-18 결정) (2026-11-18 실측: 미인증 302 → Keycloak, 운영자 그룹 통과, 그룹 없는 사용자 403) |
+| `ops` 앞단 인증 예외 [확정] | 브라우저가 아닌 호출은 OIDC 리다이렉트를 받을 수 없으므로 경로 단위로 제외하고 각자의 인증을 쓴다: Harbor 레지스트리 API(`/v2/`, `/service/token`, robot 인증), 차트 OCI pull(Argo CD robot), 외부 웹훅 수신(서명 검증, §6.1), OpenBao API(`/v1/`, alpha ESO·CLI 가 OpenBao 토큰으로 호출). Harbor `/v2/` 는 Harbor 차트 라우트와 경로가 같아 예외 라우트에 HTTP 메서드 매치를 붙여 우선하게 한다. 클러스터 안 호출(Agent → Controller, 포털 → 도구 API)은 Gateway 를 거치지 않는다. 예외 경로 목록은 Git 에 두고 시험으로 고정한다 |
 | 라우트 부착 | `public` 은 `telos.io/purpose=app` 네임스페이스와 포털·Keycloak 네임스페이스만, `ops` 는 플랫폼 도구 네임스페이스(`telos.io/purpose=platform-tool`)만 붙일 수 있다 (`allowedRoutes`) |
 | 호스트 이름 | 사용자 앱 `<app>.<tenant>.apps.<도메인>`, 플랫폼 `<도구>.ops.<도메인>`, 포털 `portal.<도메인>`, Keycloak `sso.<도메인>`. Kyverno 가 `HTTPRoute.hostnames` 를 테넌트 도메인으로 제한해 다른 테넌트 이름을 가로채지 못하게 한다 |
 | 구현체 고유 정책 | 속도 제한, 앞단 인증, 재시도 같은 구현체 정책은 플랫폼 디렉토리 한 곳에만 두고 테넌트 라우트에는 넣지 않는다 |
@@ -1684,7 +1684,7 @@ kubectl --context telos-<profile>-alpha -n app-<tenant>-<app> get pods \
 1. **초기화**: `bao operator init` 으로 unseal 키와 root 토큰을 받는다. 로컬 프로필은 `$HOME/.telos/local/openbao/` (0700, 파일 0600)에 둔다. 대상 환경은 unseal 키를 여러 보관자에게 나누고 root 토큰과 다른 곳에 둔다. 화면·로그·셸 기록에 남기지 않는다.
 2. **관리자 정책 토큰 발급**: root 로 정책 `telos-bootstrap`(인증 마운트·엔진·플랫폼 정책 관리)과 그 정책의 기한 있는 토큰을 만든다. 이후 Ansible 기반 설정은 이 토큰만 쓴다.
 3. **root 폐기**: `bao token revoke` 로 root 토큰을 폐기하고 로컬 사본을 지운다.
-4. **Keycloak 이후 전환 (5-3)**: OIDC auth 마운트를 켜고 `telos-viewers`·`telos-operators` 그룹에 정책을 묶는다. AppRole `telos-ansible` 을 만들고 secret_id 발급 권한만 `telos-operators` 에 준다(ADR 0020). 운영자 OIDC 로그인과 AppRole 로 Ansible 재실행(`changed=0`)을 확인한 뒤 `telos-bootstrap` 토큰을 폐기한다.
+4. **Keycloak 이후 전환 (5-3)**: OIDC auth 마운트를 켜고 `telos-viewers`·`telos-operators` 그룹에 정책을 묶는다. AppRole `telos-ansible` 을 만들고 secret_id 발급 권한만 `telos-operators` 에 준다(ADR 0020). 운영자 OIDC 로그인과 AppRole 로 Ansible 재실행(`changed=0`)을 확인한 뒤 `telos-bootstrap` 토큰을 폐기한다. 구현(2026-11-18): `make configure` 앞에서 `scripts/openbao-ansible-login.sh` 가 운영자 OpenBao 세션(OIDC, 8시간, `$TELOS_STATE_DIR/openbao/operator-token` 0600)을 확인하고 없으면 `bao login -method=oidc` 로 브라우저 로그인을 띄운다. 그 세션으로 `auth/approle/role/telos-ansible/secret-id` 를 응답 래핑(15분)으로 발급해 파일로 넘기고, Ansible 이 풀어 로그인한 뒤 실행 끝에 토큰을 폐기한다. `TELOS_OPENBAO_AUTH=approle` 은 bootstrap 토큰이 남아 있어도 AppRole 로 돈다(전환 확인용). 실측: viewer 는 secret_id 발급 403, operator 는 200, 둘 다 KV 비밀값·정책 읽기 403, 그룹 없는 사용자는 로그인 거부. AppRole 경로 configure 2회 연속 `changed=0`. 로컬 프로필은 2026-11-18 `telos-bootstrap` 토큰을 폐기했다(root 도 없음).
 5. **root 가 다시 필요할 때**: `bao operator generate-root` 로 unseal 키 보관자 정족수를 모아 재생성한다. break-glass(R2)처럼 기록을 먼저 열고, 작업 후 즉시 폐기한다.
 
 ---

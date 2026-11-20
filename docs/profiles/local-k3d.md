@@ -221,3 +221,5 @@ GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원�
 | 2026-11-18 | `make stop` → `make start` | stop 14초, start 392초 (k3d alpha 대기 180초 제한 발동 포함, OpenBao 자동 unseal, Unknown `jenkins-0` 정리, init 재시작 0). 재기동 뒤 `verify-stage3` PASS 26, `verify-stage4` PASS 27 |
 | 2026-11-18 | 5-3a 차트·버전 | CloudNativePG 연산자 1.30.2 (차트 0.29.2), PostgreSQL 18.7 (공유 Cluster `telos-postgresql`, 인스턴스 1, 2Gi), Keycloak 26.8.2 (keycloakx 7.4.0), community.general 13.5.1. Keycloak 첫 기동(스키마 생성 포함) 약 2분 |
 | 2026-11-18 | 5-3a k3d 컨테이너 메모리 (빌드 없음) | 합계 약 9.0 GiB: mgmt-agent-0 3.96 GiB (Keycloak·PostgreSQL·CNPG 포함), mgmt-server-0 2.42 GiB, alpha-server-0 2.36 GiB, mgmt-agent-1 0.25 GiB. 증설 판단 기준 14.5 GiB |
+| 2026-11-18 | 5-3 완료 회귀 | 5-3b 뒤 `verify-tenancy` PASS 23, `verify-stage3` PASS 26, `verify-stage4` PASS 27. 5-3c 뒤 `verify-stage2` PASS 30, `verify-tenancy` PASS 23, `verify-stage3` PASS 27 (ops SSO 대조군 추가), `verify-stage4` PASS 27. AppRole 경로 `make configure` 2회 `changed=0` |
+| 2026-11-18 | 5-3 완료 k3d 컨테이너 메모리 (빌드 없음) | 합계 약 9.8 GiB: mgmt-agent-0 4.50 GiB (Keycloak·PostgreSQL 포함), alpha-server-0 2.53 GiB, mgmt-server-0 2.51 GiB, mgmt-agent-1 0.29 GiB. 증설 판단 기준 14.5 GiB |

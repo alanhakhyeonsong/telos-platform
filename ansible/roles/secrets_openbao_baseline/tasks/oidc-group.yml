@@ -1,0 +1,44 @@
+# Keycloak 그룹 하나 → OpenBao 외부 그룹(같은 이름 정책) + OIDC 마운트 alias
+- name: "외부 그룹 현재 값: {{ secrets_openbao_baseline_oidc_group }}"
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_oidc_api }}/identity/group/name/{{ secrets_openbao_baseline_oidc_group }}"
+    headers: "{{ secrets_openbao_baseline_oidc_headers }}"
+    status_code: [200, 404]
+    return_content: true
+  register: secrets_openbao_baseline_oidc_group_current
+
+- name: "외부 그룹 쓰기 (다를 때만): {{ secrets_openbao_baseline_oidc_group }}"
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_oidc_api }}/identity/group/name/{{ secrets_openbao_baseline_oidc_group }}"
+    method: POST
+    headers: "{{ secrets_openbao_baseline_oidc_headers }}"
+    body_format: json
+    body: { type: external, policies: ["{{ secrets_openbao_baseline_oidc_group }}"] }
+    status_code: [200, 204]
+  when: >-
+    secrets_openbao_baseline_oidc_group_current.status == 404
+    or secrets_openbao_baseline_oidc_group_current.json.data.policies != [secrets_openbao_baseline_oidc_group]
+  changed_when: true
+
+- name: "외부 그룹 ID: {{ secrets_openbao_baseline_oidc_group }}"
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_oidc_api }}/identity/group/name/{{ secrets_openbao_baseline_oidc_group }}"
+    headers: "{{ secrets_openbao_baseline_oidc_headers }}"
+    return_content: true
+  register: secrets_openbao_baseline_oidc_group_read
+
+- name: "외부 그룹 alias (없을 때만): {{ secrets_openbao_baseline_oidc_group }}"
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_oidc_api }}/identity/group-alias"
+    method: POST
+    headers: "{{ secrets_openbao_baseline_oidc_headers }}"
+    body_format: json
+    body:
+      name: "{{ secrets_openbao_baseline_oidc_group }}"
+      mount_accessor: "{{ secrets_openbao_baseline_oidc_auths_after.json['oidc/'].accessor }}"
+      canonical_id: "{{ secrets_openbao_baseline_oidc_group_read.json.data.id }}"
+    status_code: [200, 204]
+  when: >-
+    (secrets_openbao_baseline_oidc_group_read.json.data.alias | default({}, true)).mount_accessor | default('')
+    != secrets_openbao_baseline_oidc_auths_after.json['oidc/'].accessor
+  changed_when: true

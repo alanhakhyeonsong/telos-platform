@@ -41,6 +41,7 @@ fail() { log "FAIL $*"; failed=$((failed + 1)); }
 
 workdir="$(mktemp -d "$TELOS_STATE_DIR/verify4.XXXXXX")"
 cleanup() {
+  pf_close_all
   kctl "$TELOS_CTX_MGMT" -n telos-argocd delete application verify-allowed verify-forbidden verify-cluster verify-other-ns verify-other-repo \
     --ignore-not-found --wait=false >/dev/null 2>&1 || true
   if [[ -d "$workdir/gitops" ]]; then
@@ -60,6 +61,10 @@ curl_conf "$workdir/jenkins.conf" admin "$(tr -d '\n' < "$TELOS_STATE_DIR/secret
 curl_conf "$workdir/harbor.conf" admin "$(tr -d '\n' < "$TELOS_STATE_DIR/secrets/harbor-admin")"
 jcurl() { curl -s -K "$workdir/jenkins.conf" -b "$workdir/cookies" -c "$workdir/cookies" "$@"; }
 hcurl() { curl -s -K "$workdir/harbor.conf" "$@"; }
+# 관리 API 는 port-forward 로 클러스터 안 Service 에 붙는다. ops Gateway 는 브라우저 전용 앞단 SSO 다 (5-3c, design.md §6.1.1)
+pf_open JENKINS_URL "$TELOS_CTX_MGMT" telos-jenkins svc/jenkins 8080
+pf_open HARBOR_URL "$TELOS_CTX_MGMT" telos-harbor svc/harbor-core 80
+HARBOR_API="$HARBOR_URL/api/v2.0"
 app_version() { # 앱 /version 의 sourceSha (엣지 -> alpha Gateway -> 테넌트 리스너)
   curl -s --max-time 10 --cacert "$CA_FILE" --resolve "$APP_HOST:443:127.0.0.1" "https://$APP_HOST/version" \
     | yq -p json -r '.sourceSha' 2>/dev/null || true
@@ -184,14 +189,14 @@ EOF
 NEW_SHA=""; OLD_SHA=""; OLD_DIGEST=""; DIGEST=""; GITOPS_COMMIT=""
 prepare_jenkins() {
   local crumb
-  crumb="$(jcurl "https://$JENKINS_HOST/crumbIssuer/api/json" | yq -p json -r '.crumbRequestField + ":" + .crumb' 2>/dev/null || true)"
+  crumb="$(jcurl "$JENKINS_URL/crumbIssuer/api/json" | yq -p json -r '.crumbRequestField + ":" + .crumb' 2>/dev/null || true)"
   [[ "$crumb" == *:* ]] || die "Jenkins crumb 조회 실패"
   echo "header = \"$crumb\"" >> "$workdir/jenkins.conf"
 }
 build_result() {
   local deadline=$((SECONDS + BUILD_WAIT_SEC)) json building
   while (( SECONDS < deadline )); do
-    json="$(jcurl "https://$JENKINS_HOST/$JOB_PATH/$1/api/json" || true)"
+    json="$(jcurl "$JENKINS_URL/$JOB_PATH/$1/api/json" || true)"
     building="$(yq -p json -r '.building' <<<"${json:-{\}}" 2>/dev/null || echo none)"
     [[ "$building" == "false" ]] && { yq -p json -r '.result' <<<"$json"; return; }
     sleep 10
@@ -246,19 +251,19 @@ verify_deploy() {
 
   prepare_jenkins
   local n result record deploy tag_digest bot_files initiator
-  n="$(jcurl "https://$JENKINS_HOST/$JOB_PATH/api/json" | yq -p json -r '.nextBuildNumber')"
+  n="$(jcurl "$JENKINS_URL/$JOB_PATH/api/json" | yq -p json -r '.nextBuildNumber')"
   # 파라미터 정의는 Jenkinsfile 에 있어 브랜치 Job 의 첫 빌드 뒤에 생긴다. 파라미터가 있는 Job 에 /build 를 보내면 400 이라
   # (2026-11-17 실측) 있으면 buildWithParameters, 없으면 /build 로 건다
   local trigger_path="build?delay=0sec" has_force
-  has_force="$(jcurl "https://$JENKINS_HOST/$JOB_PATH/api/json" | yq -p json -r '[.property[].parameterDefinitions[]?.name] | contains(["FORCE_TEST_FAILURE"])' 2>/dev/null || echo false)"
+  has_force="$(jcurl "$JENKINS_URL/$JOB_PATH/api/json" | yq -p json -r '[.property[].parameterDefinitions[]?.name] | contains(["FORCE_TEST_FAILURE"])' 2>/dev/null || echo false)"
   if [[ "$has_force" == "true" ]]; then trigger_path="buildWithParameters?FORCE_TEST_FAILURE=false&delay=0sec"; fi
-  jcurl -X POST -o /dev/null "https://$JENKINS_HOST/$JOB_PATH/$trigger_path"
+  jcurl -X POST -o /dev/null "$JENKINS_URL/$JOB_PATH/$trigger_path"
   log "     team-sample/sample-app #$n 실행 중"
   result="$(build_result "$n")"
   if [[ "$result" == "SUCCESS" ]]; then pass "빌드 #$n SUCCESS"; else fail "빌드 #$n 결과 $result"; return; fi
 
-  record="$(jcurl "https://$JENKINS_HOST/$JOB_PATH/$n/artifact/image.json" || true)"
-  deploy="$(jcurl "https://$JENKINS_HOST/$JOB_PATH/$n/artifact/deploy.json" || true)"
+  record="$(jcurl "$JENKINS_URL/$JOB_PATH/$n/artifact/image.json" || true)"
+  deploy="$(jcurl "$JENKINS_URL/$JOB_PATH/$n/artifact/deploy.json" || true)"
   DIGEST="$(yq -p json -r '.digest' <<<"${record:-{\}}" 2>/dev/null || true)"
   local src deploy_tag
   src="$(yq -p json -r '.sourceSha' <<<"${record:-{\}}" 2>/dev/null || true)"
@@ -270,7 +275,7 @@ verify_deploy() {
   else
     fail "게시 기록 deploy.json 이 없거나 형식이 틀림 (tag '$deploy_tag')"; return
   fi
-  tag_digest="$(hcurl "https://$REGISTRY/api/v2.0/projects/$TENANT/repositories/$APP/artifacts/$deploy_tag" | yq -p json -r '.digest' 2>/dev/null || true)"
+  tag_digest="$(hcurl "$HARBOR_API/projects/$TENANT/repositories/$APP/artifacts/$deploy_tag" | yq -p json -r '.digest' 2>/dev/null || true)"
   if [[ "$tag_digest" == "$DIGEST" ]]; then pass "배포 태그가 빌드 digest 를 가리킴 (재빌드 없음)"; else fail "배포 태그 digest '$tag_digest'"; fi
 
   git -C "$workdir/gitops" fetch -q origin main 2>/dev/null || git clone -q "$GITOPS_REPO_HTTPS" "$workdir/gitops"

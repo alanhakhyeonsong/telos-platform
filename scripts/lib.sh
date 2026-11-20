@@ -72,3 +72,27 @@ inventory_field() {
   local k3d_name="$1" field="$2"
   K3D="$k3d_name" yq -r ".clusters[] | select(.k3d == strenv(K3D)) | .${field} // \"\"" "$TELOS_INVENTORY"
 }
+
+# port-forward 로 클러스터 안 Service 에 붙는다 (5-3c: ops Gateway 는 브라우저 전용이라 관리·검증 API 는 이 경로로 쓴다).
+# 사용: pf_open <변수 이름> <컨텍스트> <네임스페이스> <대상(svc/x)> <원격 포트>  → 변수에 http://127.0.0.1:<빈 포트>
+#       끝날 때 pf_close_all (trap 정리 함수에서 부른다)
+PF_PIDS=()
+pf_open() {
+  local var="$1" ctx="$2" ns="$3" target="$4" rport="$5" log port="" _
+  log="$(mktemp "$TELOS_STATE_DIR/pf.XXXXXX")"
+  kctl "$ctx" -n "$ns" port-forward "$target" ":$rport" > "$log" 2>&1 &
+  PF_PIDS+=("$!")
+  for _ in $(seq 1 30); do
+    port="$(sed -nE 's/^Forwarding from 127\.0\.0\.1:([0-9]+) .*/\1/p' "$log" | head -1)"
+    [[ -n "$port" ]] && break
+    sleep 1
+  done
+  [[ -n "$port" ]] || { local msg; msg="$(cat "$log")"; rm -f "$log"; die "port-forward 실패 ($ns/$target): $msg"; }
+  rm -f "$log"
+  printf -v "$var" 'http://127.0.0.1:%s' "$port"
+}
+pf_close_all() {
+  local p
+  for p in ${PF_PIDS[@]+"${PF_PIDS[@]}"}; do kill "$p" 2>/dev/null || true; done
+  PF_PIDS=()
+}

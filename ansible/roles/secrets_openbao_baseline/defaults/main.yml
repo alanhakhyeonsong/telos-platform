@@ -10,3 +10,8 @@ secrets_openbao_baseline_bootstrap_ttl: 720h
 secrets_openbao_baseline_audience: openbao
 # 머신 로그인 토큰 수명(초). ESO 는 만료 전에 다시 로그인한다
 secrets_openbao_baseline_machine_token_ttl_seconds: 600
+# AppRole telos-ansible (ADR 0020). role_id 는 비밀이 아니라 고정값으로 둔다. secret_id 15분·1회, 토큰은 실행 시간만
+secrets_openbao_baseline_approle_role_id: telos-ansible
+secrets_openbao_baseline_approle_secret_id_ttl: 15m
+secrets_openbao_baseline_approle_token_ttl: 30m
+secrets_openbao_baseline_approle_token_max_ttl: 1h

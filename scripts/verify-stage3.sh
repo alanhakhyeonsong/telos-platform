@@ -35,6 +35,7 @@ fail() { log "FAIL $*"; failed=$((failed + 1)); }
 
 workdir="$(mktemp -d "$TELOS_STATE_DIR/verify3.XXXXXX")"
 cleanup() {
+  pf_close_all
   rm -rf "$workdir"
   kctl "$TELOS_CTX_ALPHA" delete namespace "$NS_VERIFY" --ignore-not-found --wait=false >/dev/null 2>&1 || true
 }
@@ -62,23 +63,32 @@ curl_conf "$workdir/push.conf" "$(robot_field ci-push username)" "$(robot_field 
 
 hcurl() { curl -s -K "$workdir/harbor.conf" "$@"; }
 jcurl() { curl -s -K "$workdir/jenkins.conf" -b "$workdir/cookies" -c "$workdir/cookies" "$@"; }
-HARBOR_API="https://${REGISTRY}/api/v2.0"
-JENKINS_URL="https://${JENKINS_HOST}"
+# 관리 API 는 port-forward 로 클러스터 안 Service 에 붙는다. ops Gateway 는 브라우저 전용 앞단 SSO 다 (5-3c, design.md §6.1.1)
+pf_open HARBOR_URL "$TELOS_CTX_MGMT" telos-harbor svc/harbor-core 80
+pf_open JENKINS_URL "$TELOS_CTX_MGMT" telos-jenkins svc/jenkins 8080
+HARBOR_API="$HARBOR_URL/api/v2.0"
 
 # ---------------------------------------------------------------- 1. 노출
 verify_exposure() {
-  log "== 1. 엣지 프록시와 Gateway 로 운영 도구 노출"
-  local host expect out
-  for pair in "$ARGOCD_HOST:200" "$JENKINS_HOST:403" "$REGISTRY:200"; do
-    host="${pair%%:*}"; expect="${pair##*:}"
-    out="$(curl -s -o /dev/null -w '%{http_code} %{ssl_verify_result}' --max-time 15 \
+  log "== 1. 엣지 프록시와 Gateway 로 운영 도구 노출 (ops 앞단 SSO, 5-3c)"
+  local host out
+  # 미인증 브라우저 요청은 Keycloak 로그인으로 보낸다
+  for host in "$ARGOCD_HOST" "$JENKINS_HOST" "$REGISTRY"; do
+    out="$(curl -s -o /dev/null -w '%{http_code} %{ssl_verify_result} %{redirect_url}' --max-time 15 \
       --cacert "$CA_FILE" --resolve "$host:443:127.0.0.1" "https://$host/" || true)"
-    if [[ "$out" == "$expect 0" ]]; then
-      pass "https://$host 응답 $expect, 로컬 CA 로 TLS 검증"
+    if [[ "$out" == "302 0 https://sso.${TELOS_DOMAIN}/realms/telos/protocol/openid-connect/auth?"* ]]; then
+      pass "https://$host 미인증 요청은 Keycloak 로그인으로 리다이렉트, 로컬 CA 로 TLS 검증"
     else
-      fail "https://$host 응답 '${out:-없음}' (기대 '$expect 0')"
+      fail "https://$host 응답 '${out:0:120}' (기대: 302 → sso 로그인)"
     fi
   done
+  # 대조군: 기계 호출 경로(레지스트리 API)는 앞단 SSO 를 거치지 않고 Harbor 자체 인증으로 답한다
+  out="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 --cacert "$CA_FILE" --resolve "$REGISTRY:443:127.0.0.1" "https://$REGISTRY/v2/" || true)"
+  if [[ "$out" == "401" ]]; then
+    pass "https://$REGISTRY/v2/ 는 앞단 SSO 예외 (Harbor 자체 인증 401)"
+  else
+    fail "https://$REGISTRY/v2/ 응답 '$out' (기대 401)"
+  fi
   # 대조군: 로컬 CA 없이는 인증서 검증에 실패해야 한다 (Gateway 가 로컬 CA 발급 인증서를 쓴다는 뜻)
   if curl -s -o /dev/null --max-time 15 --resolve "$REGISTRY:443:127.0.0.1" "https://$REGISTRY/"; then
     fail "로컬 CA 없이도 TLS 검증이 통과함"
@@ -91,7 +101,7 @@ verify_exposure() {
 prepare_jenkins() {
   local crumb
   crumb="$(jcurl "$JENKINS_URL/crumbIssuer/api/json" | yq -p json -r '.crumbRequestField + ":" + .crumb' 2>/dev/null || true)"
-  [[ "$crumb" == *:* ]] || die "Jenkins crumb 조회 실패 (엣지·관리자 인증 확인)"
+  [[ "$crumb" == *:* ]] || die "Jenkins crumb 조회 실패 (port-forward·관리자 인증 확인)"
   echo "header = \"$crumb\"" >> "$workdir/jenkins.conf"
 }
 job_json() { jcurl "$JENKINS_URL/$JOB_PATH/${1:-}api/json"; }

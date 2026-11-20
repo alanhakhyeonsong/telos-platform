@@ -3,3 +3,5 @@
 [tools]
 kubectl = "1.35"
 helm = "3.19.5"
+# OpenBao CLI: 운영자 OIDC 로그인(make configure 의 AppRole secret_id 발급, ADR 0020). 서버와 같은 버전
+openbao = "2.7.2"

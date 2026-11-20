@@ -1,0 +1,134 @@
+# 운영자 OIDC 로그인 (5-3d, design.md §3.13.7, ADR 0017·0020). Keycloak 기반 설정 뒤에 부른다 (playbooks/configure.yml tasks).
+# Keycloak 그룹 telos-viewers·telos-operators 를 OpenBao 외부 그룹으로 받아 같은 이름의 정책에 묶는다.
+# 토큰은 secrets_openbao_baseline 이 만든 secrets_openbao_baseline_token 을 쓴다
+- name: OpenBao API 연결
+  ansible.builtin.include_role:
+    name: port_forward
+  vars:
+    port_forward_name: openbao-oidc
+    port_forward_namespace: "{{ secrets_openbao_baseline_namespace }}"
+    port_forward_target: svc/openbao
+    port_forward_remote_port: 8200
+
+- name: OIDC 연결
+  vars:
+    secrets_openbao_baseline_oidc_api: "{{ port_forward_url }}/v1"
+    secrets_openbao_baseline_oidc_headers: { X-Vault-Token: "{{ secrets_openbao_baseline_token }}" }
+    secrets_openbao_baseline_oidc_issuer: "https://sso.{{ telos_domain }}/realms/telos"
+    secrets_openbao_baseline_oidc_ca: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.crt') }}"
+    secrets_openbao_baseline_oidc_redirects:
+      - http://localhost:8250/oidc/callback
+      - "https://openbao.ops.{{ telos_domain }}/ui/vault/auth/oidc/oidc/callback"
+  block:
+    - name: 인증 마운트 목록
+      ansible.builtin.uri:
+        url: "{{ secrets_openbao_baseline_oidc_api }}/sys/auth"
+        headers: "{{ secrets_openbao_baseline_oidc_headers }}"
+        return_content: true
+      register: secrets_openbao_baseline_oidc_auths
+      no_log: true
+
+    - name: OIDC 마운트
+      ansible.builtin.uri:
+        url: "{{ secrets_openbao_baseline_oidc_api }}/sys/auth/oidc"
+        method: POST
+        headers: "{{ secrets_openbao_baseline_oidc_headers }}"
+        body_format: json
+        body: { type: oidc, description: "운영자 Keycloak OIDC (5-3d)" }
+        status_code: [200, 204]
+      when: "'oidc/' not in secrets_openbao_baseline_oidc_auths.json"
+      changed_when: true
+      no_log: true
+
+    - name: OIDC 마운트 accessor
+      ansible.builtin.uri:
+        url: "{{ secrets_openbao_baseline_oidc_api }}/sys/auth"
+        headers: "{{ secrets_openbao_baseline_oidc_headers }}"
+        return_content: true
+      register: secrets_openbao_baseline_oidc_auths_after
+      no_log: true
+
+    - name: OIDC 설정 현재 값
+      ansible.builtin.uri:
+        url: "{{ secrets_openbao_baseline_oidc_api }}/auth/oidc/config"
+        headers: "{{ secrets_openbao_baseline_oidc_headers }}"
+        status_code: [200, 400, 404]
+        return_content: true
+      register: secrets_openbao_baseline_oidc_config
+      no_log: true
+
+    # client secret 은 읽어 비교할 수 없다. 주소·client·CA·기본 역할이 다를 때만 쓴다 (secret 을 바꾸면 이 조건을 손으로 만족시킨다)
+    - name: OIDC 설정 쓰기 (다를 때만)
+      ansible.builtin.uri:
+        url: "{{ secrets_openbao_baseline_oidc_api }}/auth/oidc/config"
+        method: POST
+        headers: "{{ secrets_openbao_baseline_oidc_headers }}"
+        body_format: json
+        body:
+          oidc_discovery_url: "{{ secrets_openbao_baseline_oidc_issuer }}"
+          oidc_discovery_ca_pem: "{{ secrets_openbao_baseline_oidc_ca }}"
+          oidc_client_id: openbao
+          oidc_client_secret: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/oidc-openbao') }}"
+          default_role: operator
+        status_code: [200, 204]
+      when: >-
+        secrets_openbao_baseline_oidc_config.status != 200
+        or secrets_openbao_baseline_oidc_config.json.data.oidc_discovery_url != secrets_openbao_baseline_oidc_issuer
+        or secrets_openbao_baseline_oidc_config.json.data.oidc_client_id != 'openbao'
+        or secrets_openbao_baseline_oidc_config.json.data.default_role != 'operator'
+        or (secrets_openbao_baseline_oidc_config.json.data.oidc_discovery_ca_pem | trim) != (secrets_openbao_baseline_oidc_ca | trim)
+      changed_when: true
+      no_log: true
+
+    - name: OIDC 역할 현재 값
+      ansible.builtin.uri:
+        url: "{{ secrets_openbao_baseline_oidc_api }}/auth/oidc/role/operator"
+        headers: "{{ secrets_openbao_baseline_oidc_headers }}"
+        status_code: [200, 404]
+        return_content: true
+      register: secrets_openbao_baseline_oidc_role
+
+    # 운영자 그룹 사용자만 로그인할 수 있다. 권한은 역할이 아니라 외부 그룹 → 정책으로 붙는다. 세션 8시간 (design.md §3.13.2)
+    - name: OIDC 역할 기대 값
+      ansible.builtin.set_fact:
+        secrets_openbao_baseline_oidc_role_spec:
+          role_type: oidc
+          user_claim: preferred_username
+          groups_claim: groups
+          oidc_scopes: [profile, email, groups]
+          bound_audiences: [openbao]
+          bound_claims: { groups: "{{ identity_keycloak_baseline_groups | default(['telos-viewers', 'telos-operators']) }}" }
+          allowed_redirect_uris: "{{ secrets_openbao_baseline_oidc_redirects }}"
+          token_ttl: 28800
+          token_max_ttl: 28800
+          token_policies: []
+
+    - name: OIDC 역할 쓰기 (다를 때만)
+      ansible.builtin.uri:
+        url: "{{ secrets_openbao_baseline_oidc_api }}/auth/oidc/role/operator"
+        method: POST
+        headers: "{{ secrets_openbao_baseline_oidc_headers }}"
+        body_format: json
+        body: "{{ secrets_openbao_baseline_oidc_role_spec }}"
+        status_code: [200, 204]
+      when: >-
+        secrets_openbao_baseline_oidc_role.status == 404
+        or secrets_openbao_baseline_oidc_role.json.data.user_claim != 'preferred_username'
+        or secrets_openbao_baseline_oidc_role.json.data.groups_claim != 'groups'
+        or secrets_openbao_baseline_oidc_role.json.data.bound_audiences != ['openbao']
+        or (secrets_openbao_baseline_oidc_role.json.data.allowed_redirect_uris | sort) != (secrets_openbao_baseline_oidc_redirects | sort)
+        or (secrets_openbao_baseline_oidc_role.json.data.bound_claims.groups | default([]) | sort)
+           != (secrets_openbao_baseline_oidc_role_spec.bound_claims.groups | sort)
+        or secrets_openbao_baseline_oidc_role.json.data.token_ttl != 28800
+      changed_when: true
+
+    - name: 운영자 외부 그룹
+      ansible.builtin.include_tasks: oidc-group.yml
+      loop: [telos-viewers, telos-operators]
+      loop_control:
+        loop_var: secrets_openbao_baseline_oidc_group
+  always:
+    - name: Port-forward 정리
+      ansible.builtin.command: kill {{ port_forward_pid }}
+      changed_when: false
+      failed_when: false

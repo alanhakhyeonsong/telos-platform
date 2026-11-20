@@ -31,10 +31,10 @@
   loop_control: { label: "{{ item.kvPath }}" }
   no_log: true
 
-- name: 기반 설정 토큰 읽기
-  ansible.builtin.slurp:
-    src: "{{ secrets_handoff_state_dir }}/bootstrap-token"
-  register: secrets_handoff_token
+# 토큰은 secrets_openbao_baseline 이 만든 플레이 공용 값이다 (AppRole 또는 전환 전 telos-bootstrap)
+- name: 기반 설정 토큰
+  ansible.builtin.set_fact:
+    secrets_handoff_token_value: "{{ secrets_openbao_baseline_token }}"
   no_log: true
 
 - name: OpenBao API 연결
@@ -51,7 +51,7 @@
     - name: 현재 KV 값
       ansible.builtin.uri:
         url: "{{ port_forward_url }}/v1/kv/data/{{ item.key }}"
-        headers: { X-Vault-Token: "{{ secrets_handoff_token.content | b64decode | trim }}" }
+        headers: { X-Vault-Token: "{{ secrets_handoff_token_value }}" }
         status_code: [200, 404]
         return_content: true
       loop: "{{ secrets_handoff_kv | dict2items }}"
@@ -63,7 +63,7 @@
       ansible.builtin.uri:
         url: "{{ port_forward_url }}/v1/kv/data/{{ item.item.key }}"
         method: POST
-        headers: { X-Vault-Token: "{{ secrets_handoff_token.content | b64decode | trim }}" }
+        headers: { X-Vault-Token: "{{ secrets_handoff_token_value }}" }
         body_format: json
         body: { data: "{{ item.item.value }}" }
         status_code: [200, 204]

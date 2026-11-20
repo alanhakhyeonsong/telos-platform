@@ -13,3 +13,12 @@ path "kv/data/*" { capabilities = ["create", "read", "update"] }
 path "kv/metadata/*" { capabilities = ["read", "list"] }
 # 이미지 서명 키 (5-2). 개인키는 내보내지 않는다. 공개키 읽기와 키 생성만
 path "transit/keys/*" { capabilities = ["create", "read", "update"] }
+# Keycloak OIDC 운영자 그룹 매핑 (5-3d): 외부 identity group 과 alias
+path "identity/group" { capabilities = ["create", "update"] }
+path "identity/group/name/*" { capabilities = ["create", "read", "update"] }
+path "identity/group-alias" { capabilities = ["create", "update"] }
+path "identity/group-alias/id/*" { capabilities = ["read", "update"] }
+# AppRole telos-ansible 의 고정 role_id (ADR 0020)
+path "auth/approle/role/+/role-id" { capabilities = ["read", "update"] }
+# 실행 끝에 자기 토큰 폐기
+path "auth/token/revoke-self" { capabilities = ["update"] }

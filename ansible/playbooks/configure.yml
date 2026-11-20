@@ -37,6 +37,24 @@
         namespace: telos-harbor
         rootUrl: "https://harbor.{{ telos_domain }}"
         redirectUris: ["https://harbor.{{ telos_domain }}/c/oidc/callback"]
+      # OpenBao 운영자 로그인 (5-3d). CLI(bao login -method=oidc)와 UI 콜백
+      - clientId: openbao
+        kvPath: platform/secrets/oidc
+        namespace: telos-openbao
+        rootUrl: "https://openbao.ops.{{ telos_domain }}"
+        redirectUris:
+          - http://localhost:8250/oidc/callback
+          - "https://openbao.ops.{{ telos_domain }}/ui/vault/auth/oidc/oidc/callback"
+      # ops Gateway 앞단 SSO (5-3c, Envoy Gateway SecurityPolicy). 보호 라우트마다 /oauth2/callback
+      - clientId: ops-gateway
+        kvPath: platform/ingress-gateway/oidc
+        namespace: telos-gateway
+        rootUrl: "https://argocd.ops.{{ telos_domain }}"
+        redirectUris:
+          - "https://argocd.ops.{{ telos_domain }}/oauth2/callback"
+          - "https://jenkins.ops.{{ telos_domain }}/oauth2/callback"
+          - "https://openbao.ops.{{ telos_domain }}/oauth2/callback"
+          - "https://harbor.{{ telos_domain }}/oauth2/callback"
   pre_tasks:
     - name: 인벤토리 읽기
       ansible.builtin.set_fact:
@@ -73,6 +91,11 @@
       loop: "{{ telos_oidc_clients }}"
       loop_control: { label: "{{ item.clientId }}" }
       when: telos_capabilities['identity'].enabled | default(false)
+    - name: 운영자 사용자 목록 (profiles/<프로필>/operators.yaml, 5-3d)
+      ansible.builtin.set_fact:
+        telos_operators: >-
+          {{ (lookup('ansible.builtin.file', playbook_dir ~ '/../../profiles/' ~ telos_profile ~ '/operators.yaml', errors='ignore')
+              | default('', true) | from_yaml | default({}, true)).operators | default([]) }}
     - name: 대상 클러스터 (인벤토리 role=target)
       ansible.builtin.set_fact:
         telos_target_clusters: "{{ telos_clusters | selectattr('role', 'equalto', 'target') | list }}"
@@ -140,3 +163,38 @@
     # Keycloak 기반 설정 (5-3, ADR 0021). 관리자·DB 비밀번호를 secrets_handoff 가 KV 에 넣은 뒤에 돈다
     - role: identity_keycloak_baseline
       when: telos_capabilities['identity'].enabled | default(false) and telos_capabilities['identity'].provider == 'keycloak'
+  tasks:
+    # OpenBao 운영자 OIDC 로그인 (5-3d). Keycloak 기반 설정 뒤라야 discovery 를 읽을 수 있다
+    - name: OpenBao OIDC 연결
+      ansible.builtin.include_role:
+        name: secrets_openbao_baseline
+        tasks_from: oidc.yml
+      when: >-
+        (telos_capabilities['identity'].enabled | default(false)) and (telos_capabilities['secrets'].enabled | default(false))
+        and telos_capabilities['secrets'].provider == 'openbao'
+  post_tasks:
+    # AppRole 토큰은 이 실행에서만 쓴다 (ADR 0020). telos-bootstrap 토큰은 폐기 전까지 재사용하므로 두지 않는다
+    - name: AppRole 토큰 폐기
+      when: (secrets_openbao_baseline_token_source | default('')) == 'approle'
+      block:
+        - name: OpenBao API 연결 (폐기)
+          ansible.builtin.include_role:
+            name: port_forward
+          vars:
+            port_forward_name: openbao-revoke
+            port_forward_namespace: telos-openbao
+            port_forward_target: svc/openbao
+            port_forward_remote_port: 8200
+        - name: Revoke-self
+          ansible.builtin.uri:
+            url: "{{ port_forward_url }}/v1/auth/token/revoke-self"
+            method: POST
+            headers: { X-Vault-Token: "{{ secrets_openbao_baseline_token }}" }
+            status_code: [200, 204]
+          changed_when: false
+          no_log: true
+      always:
+        - name: Port-forward 정리 (폐기)
+          ansible.builtin.command: kill {{ port_forward_pid }}
+          changed_when: false
+          failed_when: false
