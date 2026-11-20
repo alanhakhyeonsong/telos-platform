@@ -219,6 +219,8 @@ verify_reachability() {
   alpha_api="${alpha_ip}:6443"
 
   # 대조군: 빌드 네임스페이스 밖(telos-verify)의 Pod 는 Alpha API 에 닿는다 (4단계 Argo CD 전제)
+  # 앞선 검증이 --wait=false 로 지운 네임스페이스가 Terminating 이면 Pod 생성이 거부된다 (lessons-log 2026-11-20). 삭제 완료를 기다린 뒤 만든다
+  kctl "$CTX" delete namespace "$NS_VERIFY" --ignore-not-found --wait=true --timeout=120s >/dev/null
   kctl "$CTX" create namespace "$NS_VERIFY" >/dev/null 2>&1 || true
   kctl "$CTX" -n "$NS_VERIFY" run alpha-reach --image="$PROBE_IMAGE" --restart=Never \
     --overrides='{"spec":{"automountServiceAccountToken":false}}' \

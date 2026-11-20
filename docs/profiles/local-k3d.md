@@ -41,6 +41,7 @@ flowchart LR
     AS -->|"pull (테넌트 pull robot, imagePullSecret)"| Edge
 ```
 
+- 엣지 IP(`172.30.255.250`)는 고정이고 노드 IP 는 아니다. 노드 IP 는 Docker 가 컨테이너 기동 순서대로 배정한다(k3d tools 컨테이너 포함). 엣지는 노드 이름을 10초마다 다시 해석하고, `make start` 는 노드가 뜬 뒤 엣지를 재시작한다.
 - 노드는 `harbor.telos.internal` 을 k3d host-alias 로 엣지 IP 에 묶고, `registries.yaml` 로 로컬 CA 를 신뢰한다. 브라우저와 클러스터가 같은 주소·인증서를 쓴다.
 - Harbor 는 mgmt 클러스터 안(`telos-harbor`)에서 돈다. 공식 이미지 v2.15 는 amd64 전용이라 arm64 를 내는 v2.16.0 이미지로 고정하고, redis 대신 외부 Valkey 를 쓴다 [임시].
 
@@ -223,3 +224,7 @@ GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원�
 | 2026-11-18 | 5-3a k3d 컨테이너 메모리 (빌드 없음) | 합계 약 9.0 GiB: mgmt-agent-0 3.96 GiB (Keycloak·PostgreSQL·CNPG 포함), mgmt-server-0 2.42 GiB, alpha-server-0 2.36 GiB, mgmt-agent-1 0.25 GiB. 증설 판단 기준 14.5 GiB |
 | 2026-11-18 | 5-3 완료 회귀 | 5-3b 뒤 `verify-tenancy` PASS 23, `verify-stage3` PASS 26, `verify-stage4` PASS 27. 5-3c 뒤 `verify-stage2` PASS 30, `verify-tenancy` PASS 23, `verify-stage3` PASS 27 (ops SSO 대조군 추가), `verify-stage4` PASS 27. AppRole 경로 `make configure` 2회 `changed=0` |
 | 2026-11-18 | 5-3 완료 k3d 컨테이너 메모리 (빌드 없음) | 합계 약 9.8 GiB: mgmt-agent-0 4.50 GiB (Keycloak·PostgreSQL 포함), alpha-server-0 2.53 GiB, mgmt-server-0 2.51 GiB, mgmt-agent-1 0.29 GiB. 증설 판단 기준 14.5 GiB |
+| 2026-11-20 | `make stop` → `make start` (엣지 기동 순서·resolve, Jenkins init 복구 반영) | 1차(수정 전) start 446초: 엣지가 k3d 보다 먼저 떠 9회 재시작, 정지 전 `jenkins-0` init `Error`(Unknown 정리로 재생성). 2차(수정 후) stop 뒤 start 401초: 엣지 재시작 0, OpenBao 자동 unseal, alpha 앱 ReplicaSet 1개 재생성. 노드 IP 전후 동일(mgmt-server .3, agent-0 .5, agent-1 .4, alpha-server .8) |
+| 2026-11-20 | 재기동 뒤 회귀 | `verify-stage1` PASS 21 (68초), `verify-stage2` PASS 30 (186초), `verify-tenancy` PASS 23 (125초, Terminating `telos-verify` 에서 시작), `verify-stage3` PASS 27 (282초), `verify-stage4` PASS 27 (365초) |
+| 2026-11-20 | 재기동 뒤 `make configure` (AppRole 경로) | 운영자 OIDC 로그인(임시 비밀번호 변경 포함) 뒤 1회차 `changed=0` (ok 330), 2회차 78초 `changed=0`, 운영자 세션 재사용으로 로그인 없음, 래핑 secret_id 파일 사용 후 삭제 |
+| 2026-11-20 | 재기동 뒤 k3d 컨테이너 메모리 (빌드 없음) | 합계 약 8.8 GiB: mgmt-agent-0 4.15 GiB, alpha-server-0 2.45 GiB, mgmt-server-0 2.00 GiB, mgmt-agent-1 0.17 GiB, 엣지 2.5 MiB |

@@ -103,6 +103,8 @@ verify_network() {
   log "== 2. 네트워크 격리"
   local nsa nsb ip_b ip_v
   nsa="$(ns_build "$TENANT_A")"; nsb="$(ns_build "$TENANT_B")"
+  # 앞선 검증이 --wait=false 로 지운 네임스페이스가 Terminating 이면 Pod 생성이 거부된다 (lessons-log 2026-11-20). 삭제 완료를 기다린 뒤 만든다
+  kctl "$CTX" delete namespace "$NS_VERIFY" --ignore-not-found --wait=true --timeout=120s >/dev/null
   kctl "$CTX" create namespace "$NS_VERIFY" >/dev/null 2>&1 || true
   start_probe "$nsa" probe-a
   start_probe "$nsb" probe-b

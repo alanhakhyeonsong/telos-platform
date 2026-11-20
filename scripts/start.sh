@@ -21,12 +21,6 @@ readonly UNKNOWN_GRACE_SEC=120
 for cluster in "${TELOS_CLUSTERS[@]}"; do
   cluster_exists "$cluster" || die "클러스터 $cluster 가 없습니다 (make up)"
 done
-# 엣지를 먼저 켠다. 클러스터 안 어드미션(Kyverno 가 Harbor 를 읽는다)과 ESO 가 엣지를 거친다
-if docker inspect "$TELOS_EDGE_CONTAINER" >/dev/null 2>&1; then
-  docker start "$TELOS_EDGE_CONTAINER" >/dev/null
-else
-  "$ROOT_DIR/scripts/local-edge.sh"
-fi
 # k3d cluster start 는 서버 준비 신호를 기다리다 돌아오지 않을 때가 있다 (2026-11-18 alpha 에서 24분 대기, lessons-log).
 # 시간 제한을 두고, 넘기면 컨테이너가 떠 있는지만 보고 넘어간다. 실제 준비는 아래 노드 Ready 확인이 판정한다
 readonly K3D_START_TIMEOUT=180s
@@ -43,6 +37,16 @@ for cluster in "${TELOS_CLUSTERS[@]}"; do
     log "k3d 대기 시간 초과 ($K3D_START_TIMEOUT), 컨테이너 $running/$total 실행 중이라 계속한다"
   fi
 done
+
+# 엣지는 노드 컨테이너가 모두 IP 를 받은 뒤 (다시) 켠다. 클러스터 안 어드미션(Kyverno 가 Harbor 를 읽는다)과 ESO 가 엣지를 거친다.
+# 노드 IP 는 재시작 순서에 따라 바뀐다. 엣지가 먼저 뜨면 이름을 못 찾아 재시작을 반복했다 (2026-11-20, lessons-log).
+# Docker Desktop 재시작 때는 restart 정책으로 엣지가 먼저 떠 있을 수 있어 재시작으로 맞춘다. 이후 IP 변경은 nginx resolve 가 따라간다
+if docker inspect "$TELOS_EDGE_CONTAINER" >/dev/null 2>&1; then
+  log "엣지 프록시 (재)시작: $TELOS_EDGE_CONTAINER"
+  docker restart "$TELOS_EDGE_CONTAINER" >/dev/null
+else
+  "$ROOT_DIR/scripts/local-edge.sh"
+fi
 
 # ---------------------------------------------------------------- 2. 이름 해석·에이전트
 "$ROOT_DIR/scripts/cluster-hosts.sh"
@@ -131,6 +135,24 @@ for cluster in "${TELOS_CLUSTERS[@]}"; do
 done
 
 # ---------------------------------------------------------------- 6. 확인
+# Jenkins 차트 init 은 같은 Pod 안에서 다시 돌면 공유 플러그인 볼륨의 덮어쓰기 확인(yes n | cp -i)에 걸려 종료 코드 1로 끝난다.
+# kubelet 은 실패한 init 만 재시도하므로 앞의 clear-shared-plugins 가 다시 돌지 않는다 (lessons-log 2026-11-18, 2026-11-20).
+# init 이 한 번이라도 실패한 Jenkins Pod 는 지워 새 emptyDir 로 처음부터 돌게 한다. 같은 Pod(UID)는 한 번만 지운다
+JENKINS_RECOVERED_UIDS=" "
+recover_jenkins_init() {
+  local uid name
+  while read -r uid name; do
+    [[ -n "$name" ]] || continue
+    [[ "$JENKINS_RECOVERED_UIDS" == *" $uid "* ]] && continue
+    log "Jenkins init 실패 Pod 재생성: telos-jenkins/$name (init 재시도는 cp -i 덮어쓰기 거절로 실패한다)"
+    kctl "$MGMT_CTX" -n telos-jenkins delete pod "$name" --wait=false >/dev/null || true
+    JENKINS_RECOVERED_UIDS+="$uid "
+  done < <(kctl "$MGMT_CTX" -n telos-jenkins get pods -l app.kubernetes.io/component=jenkins-controller -o json 2>/dev/null \
+    | jq -r '.items[]
+        | select(any(.status.initContainerStatuses[]?; .name == "init"
+            and ((.restartCount // 0) > 0 or .state.terminated.reason == "Error" or .lastState.terminated.reason == "Error")))
+        | "\(.metadata.uid) \(.metadata.name)"' || true)
+}
 unhealthy_pods() {
   local cluster
   for cluster in "${TELOS_CLUSTERS[@]}"; do
@@ -146,7 +168,9 @@ unhealthy_apps() {
 }
 log "Pod Ready 와 Argo CD 앱 상태 대기 (최대 ${WAIT_PODS_SEC}초, Jenkins 는 플러그인을 다시 받아 10분 이상 걸릴 수 있다)"
 deadline=$((SECONDS + WAIT_PODS_SEC))
+recover_jenkins_init
 while [[ -n "$(unhealthy_pods)$(unhealthy_apps)" ]]; do
+  recover_jenkins_init
   if (( SECONDS >= deadline )); then
     log "시간 안에 정상이 되지 않았습니다"
     unhealthy_pods | sed 's/^/  Pod  /'

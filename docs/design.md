@@ -1485,7 +1485,7 @@ trace:
 
 | 프로필 | 방식 |
 |---|---|
-| `local` | `telos-local` 네트워크에 고정 IP 엣지 프록시(nginx stream, SNI 라우팅)를 두어 대상 환경의 "DNS → LB VIP" 를 흉내 낸다. `*.ops.<도메인>`·`harbor.<도메인>` → mgmt `ops` Gateway, `*.apps.<도메인>` → alpha `public` Gateway, 나머지 → mgmt `public` Gateway. 엣지는 호스트 443 만 열어 브라우저 URL 에 포트가 붙지 않는다. 노드·Pod 는 k3d `--host-alias` 로 같은 이름을 엣지 IP 로 찾는다. Gateway 는 ServiceLB 로 노드 포트(`public` 443, `ops` 8443)를 쓴다 (라이브 미검증) |
+| `local` | `telos-local` 네트워크에 고정 IP 엣지 프록시(nginx stream, SNI 라우팅)를 두어 대상 환경의 "DNS → LB VIP" 를 흉내 낸다. `*.ops.<도메인>`·`harbor.<도메인>` → mgmt `ops` Gateway, `*.apps.<도메인>` → alpha `public` Gateway, 나머지 → mgmt `public` Gateway. 엣지는 호스트 443 만 열어 브라우저 URL 에 포트가 붙지 않는다. 노드·Pod 는 k3d `--host-alias` 로 같은 이름을 엣지 IP 로 찾는다. Gateway 는 ServiceLB 로 노드 포트(`public` 443, `ops` 8443)를 쓴다. 엣지는 노드 컨테이너 이름을 Docker 내장 DNS 로 주기적으로 다시 해석한다(`resolve`, 10초). 노드 IP 는 재기동 순서에 따라 바뀌기 때문이다 (2026-11-20 실측: 백엔드 IP 변경 10초 안 전환) (라이브 미검증) |
 | `reference-vm` | MetalLB(L2) 또는 kube-vip, Gateway 마다 IP |
 | `target` | 클라우드 LB (예: NHN Cloud LB, AWS Load Balancer Controller). Gateway 마다 LB |
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 로컬 프로필 엣지 프록시를 (다시) 띄운다. 클러스터 노드 이름을 시작 시점에 찾으므로 클러스터 생성 뒤에 실행한다.
+# 로컬 프로필 엣지 프록시를 (다시) 띄운다. 노드 이름은 Docker 내장 DNS 로 주기적으로 다시 해석하므로(nginx.conf resolve)
+# 노드 IP 가 바뀌어도 따라간다. 그래도 첫 요청부터 upstream 이 차 있도록 클러스터 노드가 뜬 뒤에 실행한다.
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
