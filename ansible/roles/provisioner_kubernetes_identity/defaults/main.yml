@@ -5,3 +5,12 @@ provisioner_kubernetes_identity_namespace: telos-portal
 provisioner_kubernetes_identity_sa: telos-provisioner
 # 대상 클러스터 앱 네임스페이스에 묶을 수 있는 유일한 ClusterRole (target_cluster_registration 이 만든다)
 provisioner_kubernetes_identity_app_deployer_role: telos-argocd-app-deployer
+# Jenkins JCasC 조각 라벨 (차트 config-reload sidecar) 과 네임스페이스. 프로비저너는 앱 조각 jenkins-casc-<t>-app-<a> 만 쓴다 (5-4 P7)
+provisioner_kubernetes_identity_ci_namespace: telos-jenkins
+provisioner_kubernetes_identity_ci_label: jenkins-jenkins-config
+# 대상 클러스터 사용자 앱 Gateway (telos-gateway 차트 gateways.public)
+provisioner_kubernetes_identity_gateway_namespace: telos-gateway
+provisioner_kubernetes_identity_gateway_name: public
+provisioner_kubernetes_identity_gateway_class: telos
+# 테넌트 이름으로 쓰면 시스템 오브젝트와 겹치는 값 (ClusterSecretStore openbao-kyverno 등)
+provisioner_kubernetes_identity_reserved_tenants: [kyverno]

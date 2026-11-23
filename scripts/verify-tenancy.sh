@@ -46,9 +46,14 @@ trap cleanup EXIT
 verify_tenant_resources() {
   log "== 1. tenants/*.yaml 과 실제 상태"
   local f id ns sync health labels jcasc
-  jcasc="$(kctl "$CTX" -n "$NS_JENKINS" get configmap jenkins-jenkins-jcasc-config -o jsonpath='{.data}' 2>/dev/null || true)"
   for f in "$GITOPS_DIR"/tenants/*.yaml; do
     id="$(yq -r '.id' "$f")"; ns="$(ns_build "$id")"
+    # cloud 는 플랫폼 테넌트면 Jenkins 차트 기본 cloud, 그 밖은 build-namespace 차트 조각 jenkins-casc-<tenant> (D4, 5-4 P7)
+    if [[ "$id" == "platform" ]]; then
+      jcasc="$(kctl "$CTX" -n "$NS_JENKINS" get configmap jenkins-jenkins-jcasc-config -o jsonpath='{.data}' 2>/dev/null || true)"
+    else
+      jcasc="$(kctl "$CTX" -n "$NS_JENKINS" get configmap "jenkins-casc-$id" -o jsonpath='{.data}' 2>/dev/null || true)"
+    fi
     sync="$(kctl "$CTX" -n "$NS_ARGOCD" get application "build-$id" -o jsonpath='{.status.sync.status}' 2>/dev/null || true)"
     health="$(kctl "$CTX" -n "$NS_ARGOCD" get application "build-$id" -o jsonpath='{.status.health.status}' 2>/dev/null || true)"
     if [[ "$sync" == "Synced" && "$health" == "Healthy" ]]; then pass "[$id] Application build-$id Synced, Healthy"; else fail "[$id] Application build-$id sync=${sync:-없음} health=${health:-없음}"; fi
@@ -67,7 +72,7 @@ verify_tenant_resources() {
     if grep -q "name: \\\\\"build-$id\\\\\"\|name: \"build-$id\"" <<<"$jcasc" && grep -q "namespace: \\\\\"$ns\\\\\"\|namespace: \"$ns\"" <<<"$jcasc"; then
       pass "[$id] Jenkins cloud build-$id → $ns"
     else
-      fail "[$id] Jenkins cloud build-$id 가 없음 (clusters/mgmt/jenkins/values.yaml additionalClouds 확인)"
+      fail "[$id] Jenkins cloud build-$id 가 없음 (build-namespace 차트 조각 jenkins-casc-$id 확인)"
     fi
   done
   if [[ "$(kctl "$CTX" auth can-i get secrets -n "$(ns_build "$TENANT_B")" --as "system:serviceaccount:${NS_JENKINS}:jenkins" 2>/dev/null || true)" == "no" ]]; then

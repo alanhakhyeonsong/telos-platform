@@ -1,6 +1,10 @@
 # 클러스터 하나의 프로비저너 신원. Management 와 대상 클러스터는 하는 일이 달라 규칙이 다르다 (design.md §3.14.1 소유 이동 표)
-# - Management: 빌드 네임스페이스 ConfigMap telos-build-sources, telos-argocd·telos-jenkins 의 테넌트 ExternalSecret
-# - 대상: 앱 네임스페이스와 그 안의 RoleBinding·ResourceQuota·LimitRange·NetworkPolicy·ExternalSecret
+# - Management: 빌드 네임스페이스 ConfigMap telos-build-sources, telos-argocd 의 테넌트 ExternalSecret,
+#   telos-jenkins 의 앱 JCasC 조각 ConfigMap jenkins-casc-<t>-app-<a> (5-4 P7)
+# - 대상: 앱 네임스페이스와 그 안의 RoleBinding·ResourceQuota·LimitRange·NetworkPolicy·ExternalSecret,
+#   테넌트 오브젝트(ClusterSecretStore openbao-<t>, telos-kyverno/registry-pull-<t>, 검증 정책 telos-verify-<t>·telos-sbom-<t>,
+#   telos-gateway 의 인증서 public-<t>-tls 와 public Gateway 의 리스너 tenant-<t>) (5-4 P7 결정 A안)
+# 정책 본문은 프로비저너의 고정 템플릿이다. 여기서는 이름·대상·모양을 막는다 (Kyverno ClusterPolicy 는 verifyImages 규칙만)
 # 지우기는 5-4 범위가 아니다(orphan 보고만). RBAC 에 delete 를 주지 않고 정책에서도 거부한다
 - name: "프로비저너 규칙 선택: {{ provisioner_kubernetes_identity_cluster.id }}"
   ansible.builtin.set_fact:
@@ -57,7 +61,11 @@
         resources: [clusterroles]
         verbs: [bind]
         resourceNames: ["{{ provisioner_kubernetes_identity_app_deployer_role }}"]
-      - { apiGroups: [external-secrets.io], resources: [externalsecrets], verbs: "{{ provisioner_kubernetes_identity_write }}" }
+      - { apiGroups: [external-secrets.io], resources: [externalsecrets, clustersecretstores], verbs: "{{ provisioner_kubernetes_identity_write }}" }
+      - { apiGroups: [policies.kyverno.io], resources: [imagevalidatingpolicies], verbs: "{{ provisioner_kubernetes_identity_write }}" }
+      - { apiGroups: [kyverno.io], resources: [clusterpolicies], verbs: "{{ provisioner_kubernetes_identity_write }}" }
+      - { apiGroups: [cert-manager.io], resources: [certificates], verbs: "{{ provisioner_kubernetes_identity_write }}" }
+      - { apiGroups: [gateway.networking.k8s.io], resources: [gateways], verbs: "{{ provisioner_kubernetes_identity_write }}" }
 
 - name: "프로비저너 쓰기 범위 정책: {{ provisioner_kubernetes_identity_cluster.id }}"
   kubernetes.core.k8s:
@@ -101,12 +109,22 @@
       - { apiGroups: [""], apiVersions: [v1], operations: "{{ provisioner_kubernetes_identity_ops }}", resources: [namespaces, resourcequotas, limitranges] }
       - { apiGroups: [networking.k8s.io], apiVersions: [v1], operations: "{{ provisioner_kubernetes_identity_ops }}", resources: [networkpolicies] }
       - { apiGroups: [rbac.authorization.k8s.io], apiVersions: [v1], operations: "{{ provisioner_kubernetes_identity_ops }}", resources: [rolebindings] }
-      - { apiGroups: [external-secrets.io], apiVersions: ["*"], operations: "{{ provisioner_kubernetes_identity_ops }}", resources: [externalsecrets] }
+      - apiGroups: [external-secrets.io]
+        apiVersions: ["*"]
+        operations: "{{ provisioner_kubernetes_identity_ops }}"
+        resources: [externalsecrets, clustersecretstores]
+      - { apiGroups: [policies.kyverno.io], apiVersions: ["*"], operations: "{{ provisioner_kubernetes_identity_ops }}", resources: [imagevalidatingpolicies] }
+      - { apiGroups: [kyverno.io], apiVersions: ["*"], operations: "{{ provisioner_kubernetes_identity_ops }}", resources: [clusterpolicies] }
+      - { apiGroups: [cert-manager.io], apiVersions: ["*"], operations: "{{ provisioner_kubernetes_identity_ops }}", resources: [certificates] }
+      - { apiGroups: [gateway.networking.k8s.io], apiVersions: ["*"], operations: "{{ provisioner_kubernetes_identity_ops }}", resources: [gateways] }
     provisioner_kubernetes_identity_common_vars:
       - name: del
         expression: "request.operation == 'DELETE'"
       - name: isES
         expression: "!variables.del && object.kind == 'ExternalSecret'"
+      # 오브젝트가 스스로 밝힌 테넌트 (라벨). 이름·대상이 이 값과 맞아야 한다
+      - name: tenant
+        expression: "variables.del ? '-' : object.metadata.?labels['telos.io/tenant'].orValue('-')"
       # ExternalSecret 이 읽는 KV 키. dataFrom 은 extract 만 허용한다(find·generator 로 경로를 넓히지 못하게)
       - name: esKeys
         expression: >-
@@ -133,14 +151,21 @@
             namespaceObject.metadata.name.startsWith('telos-build-')
             && namespaceObject.metadata.?labels['telos.io/purpose'].orValue('') == 'build'
             && object.metadata.name == 'telos-build-sources')
-        message: "프로비저너 ConfigMap 은 빌드 네임스페이스의 telos-build-sources 만"
+          || (namespaceObject.metadata.name == '{{ provisioner_kubernetes_identity_ci_namespace }}'
+            && variables.tenant != '-'
+            && object.metadata.name.startsWith('jenkins-casc-' + variables.tenant + '-app-')
+            && object.metadata.?labels['{{ provisioner_kubernetes_identity_ci_label }}'].orValue('') == 'true'
+            && object.?data.orValue({}).size() == 1
+            && object.data.all(k, k.startsWith('telos-' + variables.tenant + '-10-app-') && k.endsWith('.yaml'))
+            && !has(object.binaryData))
+        message: >-
+          프로비저너 ConfigMap 은 빌드 네임스페이스의 telos-build-sources, 또는 {{ provisioner_kubernetes_identity_ci_namespace }} 의
+          앱 JCasC 조각 jenkins-casc-<tenant>-app-<app> (키 telos-<tenant>-10-app-*.yaml 하나) 만
       - expression: >-
           !variables.isES || object.spec.secretStoreRef.name == 'openbao-platform' && (
             (namespaceObject.metadata.name == 'telos-argocd' && object.metadata.name.startsWith('repo-gitops-')
-             && variables.esKeys.all(k, k == 'tenants/' + object.metadata.name.substring(12) + '/gitops-repository/argocd-read'))
-            || (namespaceObject.metadata.name == 'telos-jenkins' && object.metadata.name.startsWith('scm-')
-             && variables.esKeys.all(k, k.startsWith('tenants/') && k.contains('/source-control/'))))
-        message: "프로비저너 ExternalSecret 은 telos-argocd/repo-gitops-<tenant>(그 테넌트 argocd-read 키) 또는 telos-jenkins/scm-*(테넌트 source-control 키)만"
+             && variables.esKeys.all(k, k == 'tenants/' + object.metadata.name.substring(12) + '/gitops-repository/argocd-read')))
+        message: "프로비저너 ExternalSecret 은 telos-argocd/repo-gitops-<tenant>(그 테넌트 argocd-read 키)만 (Jenkins 앱 키는 JCasC 조각이 OpenBao 에서 읽는다)"
     provisioner_kubernetes_identity_target_validations:
       - expression: >-
           variables.del || object.kind != 'Namespace' || (
@@ -149,17 +174,77 @@
             && object.metadata.name.startsWith('app-' + object.metadata.?labels['telos.io/tenant'].orValue('-') + '-'))
         message: "프로비저너 Namespace 는 app-<tenant>-<app> 이고 라벨 telos.io/purpose=app, telos.io/tenant=<tenant> 이어야 한다"
       - expression: >-
-          variables.del || object.kind == 'Namespace' || (
-            namespaceObject.metadata.name.startsWith('app-')
-            && namespaceObject.metadata.?labels['telos.io/purpose'].orValue('') == 'app')
-        message: "프로비저너는 앱 네임스페이스(app-*, purpose=app) 안에만 쓴다"
+          variables.del || object.kind in ['Namespace', 'ClusterSecretStore', 'ImageValidatingPolicy', 'ClusterPolicy']
+          || (object.kind == 'ExternalSecret' && namespaceObject.metadata.name == 'telos-kyverno')
+          || (object.kind in ['Certificate', 'Gateway'] && namespaceObject.metadata.name == '{{ provisioner_kubernetes_identity_gateway_namespace }}')
+          || (namespaceObject.metadata.name.startsWith('app-')
+            && namespaceObject.metadata.?labels['telos.io/purpose'].orValue('') == 'app'
+            && !(object.kind in ['Certificate', 'Gateway']))
+        message: >-
+          프로비저너는 앱 네임스페이스(app-*, purpose=app) 안, telos-kyverno 의 ExternalSecret,
+          {{ provisioner_kubernetes_identity_gateway_namespace }} 의 인증서·Gateway 에만 쓴다
+      - expression: >-
+          variables.del || !(object.kind in ['ClusterSecretStore', 'ImageValidatingPolicy', 'ClusterPolicy', 'Certificate'])
+          || (variables.tenant != '-' && !(variables.tenant in {{ provisioner_kubernetes_identity_reserved_tenants | to_json }}))
+        message: "테넌트 오브젝트는 라벨 telos.io/tenant 가 있어야 하고 예약 이름이 아니어야 한다"
+      - expression: >-
+          variables.del || object.kind != 'ClusterSecretStore' || (
+            object.metadata.name == 'openbao-' + variables.tenant
+            && object.spec.provider.vault.server == 'https://openbao.ops.{{ telos_domain }}'
+            && object.spec.provider.vault.auth.jwt.path == 'jwt-telos-{{ provisioner_kubernetes_identity_cluster.id }}'
+            && object.spec.provider.vault.auth.jwt.role == 'eso-' + variables.tenant
+            && object.spec.?conditions.orValue([]).size() > 0
+            && object.spec.conditions.all(c, !has(c.namespaces) && !has(c.namespaceRegexes)
+              && c.namespaceSelector.matchLabels['telos.io/tenant'] == variables.tenant
+              && c.namespaceSelector.matchLabels['telos.io/purpose'] == 'app'))
+        message: "ClusterSecretStore 는 openbao-<tenant>, ESO 역할 eso-<tenant>, 그 테넌트 앱 네임스페이스 조건만"
+      - expression: >-
+          variables.del || object.kind != 'ImageValidatingPolicy' || (
+            object.metadata.name == 'telos-verify-' + variables.tenant
+            && object.spec.matchConstraints.namespaceSelector.matchLabels['telos.io/tenant'] == variables.tenant
+            && object.spec.matchImageReferences.all(r, r.glob.startsWith('{{ telos_registry_host }}/' + variables.tenant + '/'))
+            && object.spec.?credentials.?secrets.orValue([]).all(x, x == 'registry-pull-' + variables.tenant))
+        message: "서명 검증 정책은 telos-verify-<tenant>, 그 테넌트 앱 네임스페이스·레지스트리 프로젝트만"
+      - expression: >-
+          variables.del || object.kind != 'ClusterPolicy' || (
+            object.metadata.name == 'telos-sbom-' + variables.tenant
+            && object.spec.rules.all(r, has(r.verifyImages) && !has(r.mutate) && !has(r.generate) && !has(r.validate)
+              && r.match.any.all(m, m.resources.namespaceSelector.matchLabels['telos.io/tenant'] == variables.tenant)
+              && r.verifyImages.all(v, v.imageReferences.all(i, i.startsWith('{{ telos_registry_host }}/' + variables.tenant + '/')))))
+        message: "SBOM 정책은 telos-sbom-<tenant>, verifyImages 규칙만(mutate·generate·validate 금지), 그 테넌트 앱 네임스페이스·레지스트리 프로젝트만"
+      - expression: >-
+          variables.del || object.kind != 'Certificate' || (
+            object.metadata.name == '{{ provisioner_kubernetes_identity_gateway_name }}-' + variables.tenant + '-tls'
+            && object.spec.secretName == object.metadata.name
+            && object.spec.issuerRef.kind == 'ClusterIssuer' && object.spec.issuerRef.name == 'telos-ca'
+            && object.spec.dnsNames == ['*.' + variables.tenant + '.apps.{{ telos_domain }}'])
+        message: "인증서는 {{ provisioner_kubernetes_identity_gateway_name }}-<tenant>-tls, *.<tenant>.apps.{{ telos_domain }} 하나만"
+      - expression: >-
+          variables.del || object.kind != 'Gateway' || (
+            object.metadata.name == '{{ provisioner_kubernetes_identity_gateway_name }}'
+            && object.spec.gatewayClassName == '{{ provisioner_kubernetes_identity_gateway_class }}'
+            && object.spec.listeners.all(l, !l.name.startsWith('tenant-') || (
+              l.hostname == '*.' + l.name.substring(7) + '.apps.{{ telos_domain }}'
+              && l.tls.certificateRefs.all(c, c.name == '{{ provisioner_kubernetes_identity_gateway_name }}-' + l.name.substring(7) + '-tls')
+              && l.allowedRoutes.namespaces.from == 'Selector'
+              && l.allowedRoutes.namespaces.selector.matchLabels['telos.io/tenant'] == l.name.substring(7)
+              && l.allowedRoutes.namespaces.selector.matchLabels['telos.io/purpose'] == 'app'))
+            && (request.operation == 'CREATE'
+              ? object.spec.listeners.all(l, l.name.startsWith('tenant-'))
+              : object.spec.listeners.filter(l, !l.name.startsWith('tenant-'))
+                == oldObject.spec.listeners.filter(l, !l.name.startsWith('tenant-'))))
+        message: "Gateway 는 {{ provisioner_kubernetes_identity_gateway_name }} 의 테넌트 리스너 tenant-<tenant> 만 (*.<tenant>.apps, 그 테넌트 앱 네임스페이스 라우트, 다른 리스너는 그대로)"
       - expression: >-
           variables.del || object.kind != 'RoleBinding' || (
             object.roleRef.kind == 'ClusterRole' && object.roleRef.name == '{{ provisioner_kubernetes_identity_app_deployer_role }}'
             && object.subjects.all(s, s.kind == 'ServiceAccount' && s.name == 'argocd-deployer' && s.namespace == 'telos-argocd'))
         message: "프로비저너 RoleBinding 은 {{ provisioner_kubernetes_identity_app_deployer_role }} 을 argocd-deployer 에게만"
       - expression: >-
-          !variables.isES || (
+          !variables.isES || (namespaceObject.metadata.name == 'telos-kyverno'
+            && object.metadata.name.startsWith('registry-pull-')
+            && object.spec.secretStoreRef.name == 'openbao-kyverno'
+            && variables.esKeys.all(k, k == 'tenants/' + object.metadata.name.substring(14) + '/container-registry/pull'))
+          || (namespaceObject.metadata.name != 'telos-kyverno' &&
             object.spec.secretStoreRef.name == 'openbao-' + namespaceObject.metadata.?labels['telos.io/tenant'].orValue('-')
             && variables.esKeys.all(k, k.startsWith('tenants/' + namespaceObject.metadata.?labels['telos.io/tenant'].orValue('-') + '/')))
-        message: "프로비저너 ExternalSecret 은 네임스페이스 테넌트의 스토어 openbao-<tenant> 와 그 테넌트 키만"
+        message: "프로비저너 ExternalSecret 은 앱 네임스페이스에서는 그 테넌트 스토어 openbao-<tenant> 와 키만, telos-kyverno 에서는 registry-pull-<tenant> 와 그 테넌트 pull 키만"

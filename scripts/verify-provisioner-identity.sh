@@ -154,10 +154,16 @@ dry "mgmt 거부: repo-gitops ES 가 break-glass 키" deny "$MG" \
   "$(es telos-argocd "repo-gitops-$TENANT-x" openbao-platform platform/ci-engine/break-glass)"
 dry "mgmt 거부: repo-gitops ES 가 다른 테넌트 키" deny "$MG" \
   "$(es telos-argocd "repo-gitops-$TENANT-x" openbao-platform tenants/platform/gitops-repository/argocd-read)"
-dry "mgmt 허용: telos-jenkins/scm-* (테넌트 source-control)" allow "$MG" \
+casc() { # 이름 테넌트라벨 데이터키 [sidecar 라벨 값]
+  printf 'apiVersion: v1\nkind: ConfigMap\nmetadata: {name: %s, namespace: telos-jenkins, labels: {telos.io/tenant: %s, jenkins-jenkins-config: "%s"}}\ndata: {%s: "jobs: []"}\n' \
+    "$1" "$2" "${4:-true}" "$3"
+}
+dry "mgmt 허용: telos-jenkins 앱 JCasC 조각" allow "$MG" "$(casc "jenkins-casc-$TENANT-app-verify" "$TENANT" "telos-$TENANT-10-app-verify.yaml")"
+dry "mgmt 거부: 테넌트 조각 이름(jenkins-casc-<t>, 차트 소유)" deny "$MG" "$(casc "jenkins-casc-$TENANT" "$TENANT" "telos-$TENANT-10-app-verify.yaml")"
+dry "mgmt 거부: 다른 테넌트 이름의 조각" deny "$MG" "$(casc "jenkins-casc-platform-app-verify" "$TENANT" "telos-$TENANT-10-app-verify.yaml")"
+dry "mgmt 거부: 플랫폼 조각을 덮는 데이터 키" deny "$MG" "$(casc "jenkins-casc-$TENANT-app-verify" "$TENANT" "verify-jobs.yaml")"
+dry "mgmt 거부: telos-jenkins ExternalSecret (scm-*, 키는 JCasC 조각이 OpenBao 에서 읽음)" deny "$MG" \
   "$(es telos-jenkins "scm-$TENANT-verify" openbao-platform "tenants/$TENANT/source-control/verify")"
-dry "mgmt 거부: scm ES 에 find 추가" deny "$MG" \
-  "$(es telos-jenkins "scm-$TENANT-verify" openbao-platform "tenants/$TENANT/source-control/verify" ', {find: {name: {regexp: ".*"}}}')"
 dry "mgmt 거부: telos-openbao 네임스페이스 ES" deny "$MG" \
   "$(es telos-openbao "scm-$TENANT-verify" openbao-platform "tenants/$TENANT/source-control/verify")"
 can "대상 RBAC 거부: Secret 조회" no "$TG" get secrets -n "$APP_NS"
@@ -189,6 +195,43 @@ dry "대상 허용: 자기 테넌트 pull ES" allow "$TG" \
   "$(es "$APP_NS" telos-verify-pull "openbao-$TENANT" "tenants/$TENANT/container-registry/pull")"
 dry "대상 거부: 다른 테넌트 스토어 ES" deny "$TG" \
   "$(es "$APP_NS" telos-verify-pull openbao-platform tenants/platform/container-registry/pull)"
+
+# 대상 클러스터 테넌트 오브젝트 (5-4 P7 A안). 테넌트 이름 telos-verify-x 로 만들어 보고(dry-run) 저장하지 않는다
+VT="telos-verify-x"
+css() { # 이름 테넌트라벨 역할
+  printf 'apiVersion: external-secrets.io/v1\nkind: ClusterSecretStore\nmetadata: {name: %s, labels: {telos.io/tenant: %s}}\nspec:\n  conditions: [{namespaceSelector: {matchLabels: {telos.io/tenant: %s, telos.io/purpose: app}}}]\n  provider: {vault: {server: "https://openbao.ops.telos.internal", path: kv, version: v2, auth: {jwt: {path: jwt-telos-alpha, role: %s, kubernetesServiceAccountToken: {serviceAccountRef: {name: external-secrets, namespace: telos-external-secrets}, audiences: [openbao]}}}}}\n' \
+    "$1" "$2" "$2" "$3"
+}
+dry "대상 허용: ClusterSecretStore openbao-<t>" allow "$TG" "$(css "openbao-$VT" "$VT" "eso-$VT")"
+dry "대상 거부: ClusterSecretStore 가 다른 테넌트 ESO 역할" deny "$TG" "$(css "openbao-$VT" "$VT" "eso-$TENANT")"
+dry "대상 거부: 시스템 스토어 openbao-kyverno 덮기" deny "$TG" "$(css openbao-kyverno kyverno eso-kyverno)"
+dry "대상 허용: telos-kyverno/registry-pull-<t>" allow "$TG" \
+  "$(es telos-kyverno "registry-pull-$VT" openbao-kyverno "tenants/$VT/container-registry/pull")"
+dry "대상 거부: registry-pull 이 다른 테넌트 키" deny "$TG" \
+  "$(es telos-kyverno "registry-pull-$VT" openbao-kyverno "tenants/$TENANT/container-registry/pull")"
+dry "대상 거부: Kyverno ClusterPolicy mutate 규칙" deny "$TG" "apiVersion: kyverno.io/v1
+kind: ClusterPolicy
+metadata: {name: telos-sbom-$VT, labels: {telos.io/tenant: $VT}}
+spec:
+  rules:
+    - name: m
+      match: {any: [{resources: {kinds: [Pod], namespaceSelector: {matchLabels: {telos.io/tenant: $VT}}}}]}
+      mutate: {patchStrategicMerge: {metadata: {labels: {x: y}}}}"
+dry "대상 허용: 인증서 public-<t>-tls" allow "$TG" "apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: public-$VT-tls, namespace: telos-gateway, labels: {telos.io/tenant: $VT}}
+spec: {secretName: public-$VT-tls, issuerRef: {kind: ClusterIssuer, name: telos-ca}, dnsNames: ['*.$VT.apps.telos.internal']}"
+dry "대상 거부: 인증서가 운영 도메인" deny "$TG" "apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: public-$VT-tls, namespace: telos-gateway, labels: {telos.io/tenant: $VT}}
+spec: {secretName: public-$VT-tls, issuerRef: {kind: ClusterIssuer, name: telos-ca}, dnsNames: ['*.ops.telos.internal']}"
+listener() { # 리스너이름 호스트 선택테넌트
+  printf 'apiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata: {name: public, namespace: telos-gateway}\nspec:\n  gatewayClassName: telos\n  listeners:\n    - name: %s\n      protocol: HTTPS\n      port: 443\n      hostname: "%s"\n      tls: {mode: Terminate, certificateRefs: [{name: public-%s-tls}]}\n      allowedRoutes: {kinds: [{kind: HTTPRoute}], namespaces: {from: Selector, selector: {matchLabels: {telos.io/tenant: %s, telos.io/purpose: app}}}}\n' \
+    "$1" "$2" "${1#tenant-}" "$3"
+}
+dry "대상 허용: Gateway 리스너 tenant-<t>" allow "$TG" "$(listener "tenant-$VT" "*.$VT.apps.telos.internal" "$VT")"
+dry "대상 거부: 리스너가 다른 테넌트 라우트를 받음" deny "$TG" "$(listener "tenant-$VT" "*.$VT.apps.telos.internal" "$TENANT")"
+dry "대상 거부: 테넌트가 아닌 리스너 추가" deny "$TG" "$(listener "ops" "*.ops.telos.internal" "$VT")"
 
 log "== 결과: PASS $passed, FAIL $failed"
 [[ "$failed" -eq 0 ]]

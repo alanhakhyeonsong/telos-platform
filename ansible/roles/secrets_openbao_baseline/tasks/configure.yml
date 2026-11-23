@@ -77,29 +77,7 @@
   changed_when: true
   no_log: true
 
-# 테넌트 서명 키 cosign-<tenant> 는 프로비저너가 만든다 (D3, design.md §3.14.1). 여기서는 공개키만 읽는다.
-# 키가 없는 테넌트(새 환경에서 프로비저너 실행 전)는 사실값에서 빠지고, 대상 클러스터 검증 정책이 그 테넌트 이미지를 모두 거부한다
-- name: 테넌트 서명 공개키
-  ansible.builtin.uri:
-    url: "{{ secrets_openbao_baseline_api }}/transit/keys/cosign-{{ item.id }}"
-    headers: "{{ secrets_openbao_baseline_headers }}"
-    status_code: [200, 404]
-    return_content: true
-  loop: "{{ telos_tenants }}"
-  loop_control: { label: "{{ item.id }}" }
-  register: secrets_openbao_baseline_sign_pub
-
-# 대상 클러스터 이미지 검증 정책(target_platform_addons)이 쓴다. 공개키라 비밀이 아니다. 최신 키 버전의 공개키만 신뢰한다
-- name: 서명 공개키 사실값 (secrets_openbao_baseline_cosign_public_keys)
-  ansible.builtin.set_fact:
-    secrets_openbao_baseline_cosign_public_keys: >-
-      {%- set found = secrets_openbao_baseline_sign_pub.results | selectattr('status', 'equalto', 200) | list -%}
-      {{ dict(found | map(attribute='item.id') | zip(found | map(attribute='json.data') | map('extract_latest_public_key'))) }}
-
-- name: 서명 키가 없는 테넌트 (make provision 뒤 make configure 를 다시 실행한다)
-  ansible.builtin.debug:
-    msg: "{{ telos_tenants | map(attribute='id') | reject('in', secrets_openbao_baseline_cosign_public_keys) | list }}"
-  when: (telos_tenants | map(attribute='id') | reject('in', secrets_openbao_baseline_cosign_public_keys) | list | length) > 0
+# 테넌트 서명 키 cosign-<tenant> 와 그 공개키를 쓰는 대상 클러스터 검증 정책은 프로비저너가 만든다 (D3, 5-4 P7 A안)
 
 # ---------------------------------------------------------------- 머신 정책
 # ESO 스토어는 소비자 단위로 나눈다 (테넌트 격리, design.md §3.13.7):
@@ -116,8 +94,11 @@
             'path "kv/data/platform/*" { capabilities = ["read"] }\n'
             ~ 'path "kv/data/platform/provisioner/*" { capabilities = ["deny"] }\n'
             ~ 'path "kv/data/clusters/*" { capabilities = ["read"] }\n'
-            ~ 'path "kv/data/tenants/+/gitops-repository/argocd-read" { capabilities = ["read"] }\n'
-            ~ 'path "kv/data/tenants/+/source-control/*" { capabilities = ["read"] }\n'}) -%}
+            ~ 'path "kv/data/tenants/+/gitops-repository/argocd-read" { capabilities = ["read"] }\n'}) -%}
+      {#- 앱 소스 저장소 키(tenants/+/source-control/*)는 ESO 로 꺼내지 않는다. Jenkins 앱 JCasC 조각이 jenkins-scm 으로 읽는다 (5-4 P7) -#}
+      {#- 앱 소스 저장소 읽기 키. 프로비저너가 만드는 앱별 JCasC 조각(Job DSL)이 Controller 에서 읽어 그 Job 범위 자격 증명으로 둔다 (5-4 P7) -#}
+      {%- set _ = p.update({'jenkins-scm':
+            'path "kv/data/tenants/+/source-control/*" { capabilities = ["read"] }\n'}) -%}
       {%- set _ = p.update({'jenkins-publish':
             'path "kv/data/tenants/+/container-registry/ci-push" { capabilities = ["read"] }\n'
             ~ 'path "kv/data/tenants/+/gitops-repository/ci" { capabilities = ["read"] }\n'

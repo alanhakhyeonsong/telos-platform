@@ -1196,11 +1196,13 @@ sequenceDiagram
 | Harbor 테넌트 프로젝트, 태그 불변 규칙, robot `ci-push`·`pull`, 운영자 그룹 멤버 | `tenant_registry_harbor` (`harbor-admin`) | 프로비저너 (Harbor 프로비저너 계정) |
 | 빌드 네임스페이스 ConfigMap `telos-build-sources` | `tenant_registry_harbor`, `tenant_gitops_github` | 프로비저너. 네임스페이스는 계속 GitOps(ApplicationSet `build-namespaces`)가 만든다. 없으면 `BUILD_NAMESPACE_NOT_READY` |
 | 앱 네임스페이스와 그 안의 RoleBinding, ResourceQuota, LimitRange, NetworkPolicy, ExternalSecret `telos-registry-pull` | `tenant_app_namespaces` (로컬 kubeconfig) | 프로비저너 (클러스터별 SA, 2026-11-23 결정). 앱 목록이 테넌트 저장소 `app.yaml` 에 있고 프로비저너가 이미 읽는다. SA 의 쓰기 범위는 ValidatingAdmissionPolicy `telos-provisioner-scope` 로 `app-*`·`telos-build-*` 네임스페이스와 이름·키에 한정한다(D5, Kyverno 웹훅 대신 내장 정책). GitOps(ApplicationSet git 생성기) 안은 Argo CD 가 테넌트 저장소를 읽는 범위와 차트 작업이 늘어 택하지 않았다 |
-| GitOps 저장소 deploy key 2개, 소스 저장소 읽기 key, 해당 KV·ExternalSecret | `tenant_gitops_github`, `tenant_scm_github` (사용자 `gh` 토큰) | 프로비저너 (GitHub App) |
+| GitOps 저장소 deploy key 2개, 소스 저장소 읽기 key, 해당 KV·ExternalSecret | `tenant_gitops_github`, `tenant_scm_github` (사용자 `gh` 토큰) | 프로비저너 (GitHub App). 소스 저장소 읽기 key 는 ExternalSecret 으로 꺼내지 않는다(아래 Jenkins 행) |
 | Keycloak 팀 그룹 `tenant-<id>` | 없음 | 프로비저너 (D1) |
-| OpenBao 테넌트 서명 키 `cosign-<tenant>`, 테넌트 정책, 테넌트 ESO JWT role | `secrets_openbao_baseline` 의 테넌트 루프 | 프로비저너 (D3). 정책은 고정 템플릿으로만 만든다. Ansible 은 공개키만 읽어 대상 클러스터 검증 정책에 쓴다. 키가 아직 없는 테넌트는 검증 정책이 그 테넌트 이미지를 모두 거부한다(fail-closed, 새 환경은 `make provision` 뒤 `make configure`) |
+| OpenBao 테넌트 서명 키 `cosign-<tenant>`, 테넌트 정책, 테넌트 ESO JWT role | `secrets_openbao_baseline` 의 테넌트 루프 | 프로비저너 (D3). 정책은 고정 템플릿으로만 만든다 |
+| 대상 클러스터 테넌트 오브젝트: ClusterSecretStore `openbao-<tenant>`, `telos-kyverno/registry-pull-<tenant>`, 서명 검증 `telos-verify-<tenant>`, SBOM 검증 `telos-sbom-<tenant>`, 인증서 `public-<tenant>-tls`, `public` Gateway 리스너 `tenant-<tenant>` | `target_platform_addons` 의 테넌트 루프 | 프로비저너 (2026-11-23 결정 A안). 서명 키를 만든 다음 단계(`TARGET_CLUSTER`)에서 공개키를 넣는다. Gateway 는 리스너마다 필드 관리자를 나눈다(`telos-provisioner-tenant-<tenant>`). 같은 관리자로 다른 리스너를 보내면 server-side apply 가 앞 리스너를 지운다(2026-11-23 실측). 대상 클러스터 승인 정책이 이름·대상·모양(ClusterPolicy 는 verifyImages 규칙만)을 막는다. Ansible 은 리스너가 없는 Gateway 를 만들지 않는다 |
 | Argo CD 감시 네임스페이스 목록 (클러스터 Secret `cluster-<id>` 의 `namespaces`) | Ansible 이 테넌트 저장소 작업 사본의 `app.yaml` 을 읽어 `kv/clusters/<id>/argocd` 에 토큰과 함께 | 프로비저너 (2026-11-23 결정). 목록만 `kv/clusters/<id>/argocd-namespaces` 로 나누고 프로비저너는 그 경로만 쓴다(토큰 경로 거부). 앱 네임스페이스를 만들 때 더하기만 한다. ExternalSecret `cluster-<id>` 가 두 경로를 합치고 1분마다 갱신한다. Ansible 은 경로가 없을 때 초기값만 넣는다 |
-| Jenkins 테넌트 cloud, 폴더, SCM 자격 증명 | `telos-gitops` Jenkins values 에 손으로 | 테넌트별 JCasC 파일을 `build-namespaces` 차트가 만들고 sidecar 가 읽는다 (Git, D4) |
+| Jenkins 테넌트 cloud, 폴더 | `telos-gitops` Jenkins values 에 손으로 | `telos-build-namespace` 차트가 JCasC 조각 ConfigMap `telos-jenkins/jenkins-casc-<tenant>` 을 만들고 config-reload sidecar 가 읽는다 (Git, D4) |
+| Jenkins 앱 Job(multibranch `<tenant>/<app>`)과 소스 저장소 읽기 자격 증명 | Jenkins values 의 Job DSL 과 시스템 범위 자격 증명(Secret 마운트) | 프로비저너 (2026-11-23 결정). 앱마다 JCasC 조각 ConfigMap `jenkins-casc-<tenant>-app-<app>`. Job DSL 이 Controller 신원(OpenBao 역할 `jenkins-scm`)으로 KV 의 deploy key 를 읽어 그 Job 범위 자격 증명으로 둔다(다른 Job·폴더에서 보이지 않고, 새 앱마다 Jenkins 재시작이 없다). Job DSL 은 SYSTEM 권한으로 돌므로 `source.repo` 는 `git@github.com:<owner>/<repo>.git` 형식만 받는다 (`SOURCE_REPOSITORY_INVALID`) |
 
 **결정 (2026-11-20)**
 

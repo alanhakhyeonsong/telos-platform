@@ -67,6 +67,8 @@
                             'policy': 'eso-telos-' ~ secrets_openbao_baseline_cluster.id ~ '-platform'}) -%}
       {%- set _ = r.append({'name': 'jenkins-controller', 'subject': 'system:serviceaccount:telos-jenkins:jenkins',
                             'policy': 'jenkins-publish'}) -%}
+      {%- set _ = r.append({'name': 'jenkins-scm', 'subject': 'system:serviceaccount:telos-jenkins:jenkins',
+                            'policy': 'jenkins-scm'}) -%}
       {%- else -%}
       {%- set _ = r.append({'name': 'eso-kyverno', 'subject': eso,
                             'policy': 'eso-telos-' ~ secrets_openbao_baseline_cluster.id ~ '-kyverno'}) -%}

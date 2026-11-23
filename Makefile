@@ -1,12 +1,12 @@
 SHELL := /bin/bash
 # mise 로 설치한 shellcheck 는 전역 버전이 없을 수 있어 버전을 명시해 실행한다
 SHELLCHECK ?= mise x shellcheck@0.10.0 -- shellcheck
-SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/cluster-hosts.sh scripts/stop.sh scripts/start.sh scripts/openbao-ansible-login.sh scripts/provisioner-login.sh scripts/provision.sh scripts/verify-provisioner-identity.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/verify-stage3.sh scripts/verify-stage4.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh scripts/chart-publish.sh pipeline-library/resources/io/telos/publish.sh pipeline-library/resources/io/telos/oci-tag.sh
+SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/cluster-hosts.sh scripts/stop.sh scripts/start.sh scripts/openbao-ansible-login.sh scripts/provisioner-login.sh scripts/provision.sh scripts/verify-provisioner-identity.sh scripts/verify-provisioner.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/verify-stage3.sh scripts/verify-stage4.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh scripts/chart-publish.sh pipeline-library/resources/io/telos/publish.sh pipeline-library/resources/io/telos/oci-tag.sh
 VENV := .venv
 PROFILE ?= local
 ANSIBLE_PLAYBOOK := cd ansible && ../$(VENV)/bin/ansible-playbook -i localhost,
 
-.PHONY: help tools gitops-deploy-key provisioner-login provision verify-provisioner-identity preflight cluster stop start bootstrap configure chart-publish up status verify-stage1 verify-stage2 verify-tenancy verify-stage3 verify-stage4 down lint
+.PHONY: help tools gitops-deploy-key provisioner-login provision verify-provisioner-identity verify-provisioner preflight cluster stop start bootstrap configure chart-publish up status verify-stage1 verify-stage2 verify-tenancy verify-stage3 verify-stage4 down lint
 
 help:
 	@echo "make tools              Ansible 실행 환경 (.venv, 컬렉션) 설치"
@@ -28,6 +28,7 @@ help:
 	@echo "make provisioner-login  프로비저너 머신 신원 준비 (AppRole secret_id, SA 토큰 kubeconfig, ADR 0022)"
 	@echo "make provision          프로비저너 대조 (TARGET=all|tenants/<t>|tenants/<t>/apps/<a>, DRY_RUN=true 기본, false 면 적용)"
 	@echo "make verify-provisioner-identity  프로비저너 도구 권한 대조군 (provisioner-login 뒤)"
+	@echo "make verify-provisioner 프로비저너 완료 기준 (새 테넌트 team-prove 등록·빌드·배포·테넌트 간 거부, 약 15분)"
 	@echo "make down CONFIRM=yes   로컬 프로필 리소스 삭제"
 	@echo "make lint               셸·Ansible 정적 검사"
 	@echo ""
@@ -90,6 +91,9 @@ provision:
 
 verify-provisioner-identity:
 	@scripts/verify-provisioner-identity.sh
+
+verify-provisioner:
+	@scripts/verify-provisioner.sh
 
 down:
 	@if [ "$(CONFIRM)" != "yes" ]; then echo "make down CONFIRM=yes 로 실행하세요."; exit 1; fi

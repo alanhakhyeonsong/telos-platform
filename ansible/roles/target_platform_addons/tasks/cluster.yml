@@ -84,24 +84,34 @@
     wait: true
     timeout: 10m
 
-# 로컬 차트는 helm 모듈이 버전으로 비교하지 못해 매번 upgrade 한다. 렌더링해서 apply 로 적용한다 (멱등)
-- name: "Gateway 렌더링 (테넌트 리스너): {{ target.id }}"
+# 로컬 차트는 helm 모듈이 버전으로 비교하지 못해 매번 upgrade 한다. 렌더링해서 적용한다 (멱등)
+# 테넌트 리스너(tenant-<t>)와 인증서는 프로비저너가 public Gateway 에 server-side apply 한다 (5-4 P7 A안).
+# 여기서는 테넌트 목록을 넣지 않고, 리스너가 하나도 없는 Gateway(public)는 건너뛴다. 나머지도 server-side apply 로 자기 필드만 가진다
+- name: "Gateway 렌더링: {{ target.id }}"
   ansible.builtin.command:
     argv: "{{ ['helm', 'template', 'gateway', telos_gitops_dir ~ '/charts/telos-gateway', '-n', 'telos-gateway',
-              '-f', telos_gitops_dir ~ '/clusters/' ~ target.id ~ '/platform/gateway/values.yaml',
-              '--set', 'gateways.public.tenantListeners.domain=apps.' ~ telos_domain,
-              '--set', 'gateways.public.tenantListeners.tenants={' ~ (telos_tenants | selectattr('gitopsRepo', 'defined')
-                                                                        | map(attribute='id') | join(',')) ~ '}'] }}"
+              '-f', telos_gitops_dir ~ '/clusters/' ~ target.id ~ '/platform/gateway/values.yaml'] }}"
   register: target_platform_addons_gateway
   changed_when: false
 
-- name: "Gateway 적용: {{ target.id }}"
+- name: "Gateway 적용 (server-side apply): {{ target.id }}"
   kubernetes.core.k8s:
     kubeconfig: "{{ telos_kubeconfig }}"
     context: "{{ target.context }}"
     state: present
     namespace: telos-gateway
-    definition: "{{ target_platform_addons_gateway.stdout | from_yaml_all | select | list }}"
+    apply: true
+    server_side_apply:
+      field_manager: telos-ansible
+      force_conflicts: true
+    definition: "{{ item }}"
+  loop: >-
+    {{ target_platform_addons_gateway.stdout | from_yaml_all | select
+       | rejectattr('kind', 'equalto', 'Gateway') | list
+       + (target_platform_addons_gateway.stdout | from_yaml_all | select | selectattr('kind', 'equalto', 'Gateway')
+          | selectattr('spec.listeners') | list) }}
+  loop_control:
+    label: "{{ item.kind }}/{{ item.metadata.name }}"
 
 # ---------------------------------------------------------------- ESO (5-1, design.md §3.13.7)
 # alpha ESO 는 ops Gateway(openbao.ops.<도메인>) 로 Management OpenBao 에 들어온다. TLS 는 프로필 CA 로 검증한다 (공개 인증서만)
@@ -136,49 +146,6 @@
 
 # 테넌트마다 스토어 하나. 그 테넌트 앱 네임스페이스(플랫폼이 붙인 라벨)만 쓸 수 있고, OpenBao 역할도 그 테넌트 경로만 읽는다.
 # 테넌트 앱이 다른 테넌트의 비밀값을 ExternalSecret 으로 꺼내지 못하게 한다
-- name: "테넌트 ClusterSecretStore: {{ target.id }}"
-  kubernetes.core.k8s:
-    kubeconfig: "{{ telos_kubeconfig }}"
-    context: "{{ target.context }}"
-    state: present
-    definition:
-      apiVersion: external-secrets.io/v1
-      kind: ClusterSecretStore
-      metadata:
-        name: "openbao-{{ item.id }}"
-        labels:
-          telos.io/tenant: "{{ item.id }}"
-      spec:
-        conditions:
-          - namespaceSelector:
-              matchLabels:
-                telos.io/tenant: "{{ item.id }}"
-                telos.io/purpose: app
-        provider:
-          vault:
-            server: "https://openbao.ops.{{ telos_domain }}"
-            path: kv
-            version: v2
-            caProvider:
-              type: ConfigMap
-              name: telos-ca-bundle
-              namespace: telos-external-secrets
-              key: ca.crt
-            auth:
-              jwt:
-                path: "jwt-telos-{{ target.id }}"
-                role: "eso-{{ item.id }}"
-                kubernetesServiceAccountToken:
-                  serviceAccountRef:
-                    name: external-secrets
-                    namespace: telos-external-secrets
-                  audiences: [openbao]
-                  expirationSeconds: 600
-  loop: "{{ telos_tenants }}"
-  loop_control:
-    label: "{{ item.id }}"
-  when: telos_capabilities['secrets'].enabled | default(false)
-
 # ---------------------------------------------------------------- 이미지 서명 검증 (5-2, design.md §3.8)
 # 1) 이미지 출처: 테넌트 앱 네임스페이스는 그 테넌트 레지스트리 프로젝트의 digest 참조만 (Kubernetes 기본 ValidatingAdmissionPolicy)
 # 2) 서명: 테넌트별 ImageValidatingPolicy 가 그 테넌트 cosign 공개키(OpenBao Transit)로 검증 (Kyverno)
@@ -262,32 +229,6 @@
                   audiences: [openbao]
                   expirationSeconds: 600
 
-- name: "Kyverno 테넌트 pull 자격 증명: {{ target.id }}"
-  kubernetes.core.k8s:
-    kubeconfig: "{{ telos_kubeconfig }}"
-    context: "{{ target.context }}"
-    state: present
-    definition:
-      apiVersion: external-secrets.io/v1
-      kind: ExternalSecret
-      metadata:
-        name: "registry-pull-{{ item.id }}"
-        namespace: telos-kyverno
-        labels: { telos.io/tenant: "{{ item.id }}" }
-      spec:
-        refreshInterval: 1h
-        secretStoreRef: { kind: ClusterSecretStore, name: openbao-kyverno }
-        target:
-          name: "registry-pull-{{ item.id }}"
-          creationPolicy: Owner
-          template:
-            type: kubernetes.io/dockerconfigjson
-        dataFrom:
-          - extract: { key: "tenants/{{ item.id }}/container-registry/pull" }
-  loop: "{{ telos_tenants }}"
-  loop_control:
-    label: "{{ item.id }}"
-
 # 프로필 CA(공개 인증서)를 values 파일로 만든다. 인라인 values 로 넘기면 helm 모듈이 매번 upgrade 한다 (2026-11-17 실측)
 - name: "Kyverno CA values 파일: {{ target.id }}"
   ansible.builtin.copy:
@@ -311,140 +252,6 @@
     wait: true
     timeout: 10m
 
-- name: "테넌트 이미지 서명 검증 정책: {{ target.id ~ ' (' ~ target_platform_addons_image_verify_action ~ ')' }}"
-  kubernetes.core.k8s:
-    kubeconfig: "{{ telos_kubeconfig }}"
-    context: "{{ target.context }}"
-    state: present
-    definition:
-      apiVersion: policies.kyverno.io/v1
-      kind: ImageValidatingPolicy
-      metadata:
-        name: "telos-verify-{{ item.id }}"
-        labels: { telos.io/tenant: "{{ item.id }}" }
-      spec:
-        validationActions: ["{{ target_platform_addons_image_verify_action }}"]
-        failurePolicy: Fail
-        webhookConfiguration: { timeoutSeconds: 15 }
-        matchConstraints:
-          namespaceSelector:
-            matchLabels: { telos.io/tenant: "{{ item.id }}", telos.io/purpose: app }
-          resourceRules:
-            - { apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods] }
-        matchImageReferences:
-          - glob: "{{ telos_registry_host }}/{{ item.id }}/*"
-        credentials:
-          secrets: ["registry-pull-{{ item.id }}"]
-        attestors:
-          - name: cosign
-            cosign:
-              key:
-                data: "{{ secrets_openbao_baseline_cosign_public_keys[item.id] }}"
-              # 키 기반 서명이고 투명성 로그(Rekor)를 쓰지 않는다 (design.md §3.8)
-              ctlog:
-                insecureIgnoreTlog: true
-        validationConfigurations:
-          mutateDigest: false
-          verifyDigest: true
-          required: true
-        validations:
-          - expression: >-
-              images.containers.map(image, verifyImageSignatures(image, [attestors.cosign])).all(e, e > 0)
-            message: "테넌트 서명 키로 서명된 이미지가 아니다 (OpenBao Transit cosign-{{ item.id }})"
-  loop: "{{ telos_tenants | selectattr('id', 'in', secrets_openbao_baseline_cosign_public_keys) | list }}"
-  loop_control:
-    label: "{{ item.id }}"
-
-# 서명 키가 아직 없는 테넌트(프로비저너 실행 전)는 그 테넌트 이미지를 모두 거부한다. 검증 없이 열어 두지 않는다
-- name: "테넌트 이미지 서명 검증 정책 (서명 키 없음, 전부 거부): {{ target.id }}"
-  kubernetes.core.k8s:
-    kubeconfig: "{{ telos_kubeconfig }}"
-    context: "{{ target.context }}"
-    state: present
-    definition:
-      apiVersion: policies.kyverno.io/v1
-      kind: ImageValidatingPolicy
-      metadata:
-        name: "telos-verify-{{ item.id }}"
-        labels: { telos.io/tenant: "{{ item.id }}" }
-      spec:
-        validationActions: [Deny]
-        failurePolicy: Fail
-        matchConstraints:
-          namespaceSelector:
-            matchLabels: { telos.io/tenant: "{{ item.id }}", telos.io/purpose: app }
-          resourceRules:
-            - { apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods] }
-        matchImageReferences:
-          - glob: "{{ telos_registry_host }}/{{ item.id }}/*"
-        validations:
-          - expression: "false"
-            message: "테넌트 서명 키 cosign-{{ item.id }} 가 아직 없다 (make provision 뒤 make configure)"
-  loop: "{{ telos_tenants | rejectattr('id', 'in', secrets_openbao_baseline_cosign_public_keys) | list }}"
-  loop_control:
-    label: "{{ item.id }}"
-
-# SBOM attestation 요구 (design.md §3.8). 서명 정책과 분리해 동작(Audit·Deny)을 따로 올린다.
-# ImageValidatingPolicy 는 insecureIgnoreTlog 에서 attestation 을 항상 실패로 판정한다 (Kyverno 1.19.2~1.20.0, kyverno#17109).
-# 그래서 이 검사만 레거시 ClusterPolicy verifyImages 로 둔다. 상위 수정이 나오면 ImageValidatingPolicy 로 되돌린다 (lessons-log 2026-11-17)
-- name: "이전 SBOM ImageValidatingPolicy 제거: {{ target.id }}"
-  kubernetes.core.k8s:
-    kubeconfig: "{{ telos_kubeconfig }}"
-    context: "{{ target.context }}"
-    state: absent
-    api_version: policies.kyverno.io/v1
-    kind: ImageValidatingPolicy
-    name: "telos-sbom-{{ item.id }}"
-  loop: "{{ telos_tenants }}"
-  loop_control:
-    label: "{{ item.id }}"
-
-- name: "테넌트 SBOM attestation 정책: {{ target.id ~ ' (' ~ target_platform_addons_sbom_verify_action ~ ')' }}"
-  kubernetes.core.k8s:
-    kubeconfig: "{{ telos_kubeconfig }}"
-    context: "{{ target.context }}"
-    state: present
-    definition:
-      apiVersion: kyverno.io/v1
-      kind: ClusterPolicy
-      metadata:
-        name: "telos-sbom-{{ item.id }}"
-        labels: { telos.io/tenant: "{{ item.id }}" }
-      spec:
-        validationFailureAction: "{{ 'Enforce' if target_platform_addons_sbom_verify_action == 'Deny' else 'Audit' }}"
-        failurePolicy: Fail
-        webhookTimeoutSeconds: 20
-        background: false
-        rules:
-          - name: sbom
-            match:
-              any:
-                - resources:
-                    kinds: [Pod]
-                    operations: [CREATE, UPDATE]
-                    namespaceSelector:
-                      matchLabels: { telos.io/tenant: "{{ item.id }}", telos.io/purpose: app }
-            verifyImages:
-              - imageReferences: ["{{ telos_registry_host }}/{{ item.id }}/*"]
-                imageRegistryCredentials:
-                  secrets: ["registry-pull-{{ item.id }}"]
-                mutateDigest: false
-                verifyDigest: true
-                # required 는 서명 검증 주석 요구다. 서명은 telos-verify-<tenant> 가 맡는다
-                required: false
-                attestations:
-                  - type: https://cyclonedx.org/bom
-                    attestors:
-                      - entries:
-                          - keys:
-                              publicKeys: "{{ secrets_openbao_baseline_cosign_public_keys[item.id] }}"
-                              rekor: { ignoreTlog: true }
-                              ctlog: { ignoreSCT: true }
-                    conditions:
-                      - all:
-                          - key: "{{ '{{' }} bomFormat {{ '}}' }}"
-                            operator: Equals
-                            value: CycloneDX
-  loop: "{{ telos_tenants | selectattr('id', 'in', secrets_openbao_baseline_cosign_public_keys) | list }}"
-  loop_control:
-    label: "{{ item.id }}"
+# 테넌트 오브젝트(ClusterSecretStore openbao-<t>, telos-kyverno/registry-pull-<t>, 서명 검증 telos-verify-<t>,
+# SBOM 검증 telos-sbom-<t>, Gateway 리스너·인증서)는 프로비저너가 만든다 (5-4 P7 A안, design.md §3.14.1).
+# 검증 동작(Deny·Audit)은 프로비저너 설정 imageVerifyAction·sbomVerifyAction 이다 (defaults 주석)
