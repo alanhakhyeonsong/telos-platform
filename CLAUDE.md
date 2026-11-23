@@ -64,7 +64,7 @@ make down CONFIRM=yes
 - helm 은 Argo CD 내부 Helm 과 같은 v3 를 쓴다. helm 설정·캐시는 `env.sh` 가 프로필 상태 디렉토리로 격리한다.
 - `make bootstrap` 은 `telos-gitops` 작업 사본이 깨끗하고 원격 main 과 같을 때만 돈다. Argo CD 는 원격을 읽는다.
 - 팀·앱 단위 오브젝트는 프로비저너가 만든다(5-4, `make provision`, 기본 드라이런. 적용은 `DRY_RUN=false`). `make configure` 는 테넌트 저장소 작업 사본을 읽지 않는다. 새 환경은 `make configure` 뒤 `make provision DRY_RUN=false` 다. 대상 클러스터 테넌트 오브젝트(스토어, 검증 정책, Gateway 리스너)도 프로비저너가 만든다.
-- 프로비저너 실행에는 `telos-portal` 작업 사본(작업 공간)과 JDK 21 이 필요하다.
+- 프로비저너 실행에는 `telos-portal` 작업 사본(작업 공간)과 JDK 25 가 필요하다 (`TELOS_JAVA_HOME` 또는 macOS `java_home -v 25`).
 - 공유 라이브러리는 이 저장소의 `pipeline-library/` 다. Jenkins 는 원격 main 을 읽으므로, 고친 뒤 push 해야 빌드에 반영된다.
 
 ## 6. 코드 규칙
