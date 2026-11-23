@@ -12,6 +12,11 @@ path "kv/data/platform/provisioner/*" { capabilities = ["read"] }
 path "kv/data/tenants/*" { capabilities = ["create", "read", "update"] }
 path "kv/metadata/tenants/*" { capabilities = ["read", "list"] }
 
+# Argo CD 감시 네임스페이스 목록 (대상 클러스터별). 같은 클러스터의 토큰 경로 clusters/<id>/argocd 는 주지 않는다
+{% for c in telos_clusters if c.role != 'management' %}
+path "kv/data/clusters/{{ c.id }}/argocd-namespaces" { capabilities = ["create", "read", "update"] }
+{% endfor %}
+
 # 테넌트 서명 키 (D3). 내보내기·서명·삭제 경로는 주지 않는다
 path "transit/keys/cosign-*" { capabilities = ["create", "read", "update"] }
 

@@ -71,7 +71,7 @@
       changed_when: false
 
     # 사람 로그인은 Keycloak OIDC (5-3b, ADR 0017). admin(break-glass)은 OIDC 모드에서도 로컬 로그인을 유지하고, robot 은 영향 없다.
-    # 관리자 그룹은 매핑하지 않는다. 운영자 그룹은 프로젝트 멤버로 붙인다 (tenant_registry_harbor, 결정 Q4)
+    # 관리자 그룹은 매핑하지 않는다. 운영자 그룹은 프로젝트 멤버로 붙인다 (프로비저너, 결정 Q4)
     - name: OIDC 인증 (Keycloak)
       ansible.builtin.uri:
         url: "{{ container_registry_harbor_baseline_api }}/configurations"

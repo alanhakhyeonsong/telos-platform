@@ -64,11 +64,37 @@
   register: target_cluster_registration_ca
   changed_when: false
 
-- name: "감시 네임스페이스: {{ target.id }}"
+# 감시 네임스페이스 목록의 원본은 프로비저너다 (앱 네임스페이스를 만들 때 KV clusters/<id>/argocd-namespaces 에 더한다, design.md §3.14.1).
+# 여기서는 그 경로가 없을 때의 초기값만 정한다: 지금 클러스터 Secret 의 값, 없으면 권한 없는 telos-argocd 하나
+# (목록이 비면 Argo CD 가 클러스터 전체를 감시한다)
+- name: "현재 Argo CD 클러스터 Secret: {{ target.id }}"
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    kind: Secret
+    namespace: telos-argocd
+    name: "cluster-{{ target.id }}"
+  register: target_cluster_registration_current
+  no_log: true
+
+- name: "감시 네임스페이스 초기값: {{ target.id }}"
   ansible.builtin.set_fact:
-    # 비어 있으면 Argo CD 가 클러스터 전체를 감시하므로 권한 없는 telos-argocd 하나를 둔다
     target_cluster_registration_namespaces: >-
-      {{ (telos_app_targets | selectattr('clusterId', 'equalto', target.id) | map(attribute='namespace') | list) or ['telos-argocd'] }}
+      {{ ((target_cluster_registration_current.resources[0].data | default({})).namespaces | default('') | b64decode)
+         or 'telos-argocd' }}
+
+- name: "Argo CD 감시 네임스페이스 KV 초기값: {{ target.id }}"
+  ansible.builtin.include_role:
+    name: secrets_handoff
+    tasks_from: register.yml
+  vars:
+    secrets_handoff_secret:
+      name: "cluster-{{ target.id }}-namespaces"
+      kvOnly: true
+      kvSeedOnly: true
+      kvPath: "clusters/{{ target.id }}/argocd-namespaces"
+      data: { namespaces: "{{ target_cluster_registration_namespaces }}" }
+  when: telos_capabilities['secrets'].enabled | default(false)
 
 - name: "Argo CD 클러스터 Secret: {{ target.id }}"
   ansible.builtin.include_role:
@@ -90,11 +116,15 @@
       store: openbao-platform
       # 토큰 회전(Runbook R3)은 이 경로의 config 를 바꾼다
       kvPath: "clusters/{{ target.id }}/argocd"
+      extraKvPaths: ["clusters/{{ target.id }}/argocd-namespaces"]
+      externalKeys: [namespaces]
+      directData: { namespaces: "{{ target_cluster_registration_namespaces }}" }
+      # 프로비저너가 감시 목록을 바꾸면 빨리 반영되게 짧게 둔다 (토큰 회전에도 쓰인다)
+      refreshInterval: 1m
       data:
         name: "{{ target.id }}"
         # 로컬 프로필: Management Pod 가 Docker 네트워크 이름으로 대상 API 에 닿는다 (API 인증서 SAN 에 포함)
         server: "https://k3d-{{ target.k3d }}-server-0:6443"
-        namespaces: "{{ target_cluster_registration_namespaces | join(',') }}"
         clusterResources: "false"
         config: >-
           {{ {'bearerToken': lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/argocd-cluster-' ~ target.id ~ '.token'),

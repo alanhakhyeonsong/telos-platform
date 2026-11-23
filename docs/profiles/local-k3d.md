@@ -99,16 +99,15 @@ GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원�
 
 ## 4단계 구성과 검증 (`make verify-stage4`)
 
-1. 테넌트 GitOps 저장소 `telos-gitops-<tenant>` 를 만들고 작업 공간에 clone 한다(5단계 전 임시. `make configure` 가 `apps/*/app.yaml` 을 읽는다).
+1. 테넌트 GitOps 저장소 `telos-gitops-<tenant>` 를 만들고 GitHub App `telos-provisioner-<프로필>` 을 설치한다. 프로비저너가 원격 main 의 `apps/*/app.yaml` 을 읽는다(5-4, `make provision`).
 2. `make configure` (Ansible):
    - `chart_repository_harbor`: `telos-charts` 프로젝트(모든 태그 불변), robot `publish`·`argocd`, Argo CD OCI 저장소 자격 증명과 레지스트리 CA
    - `ci_library_github`: Jenkins 가 공유 라이브러리(`telos-platform/pipeline-library`)를 읽는 키
-   - `tenant_gitops_github`: Argo CD 읽기 키, CI 게시 쓰기 키(`telos-gitops-push`), `telos-build-sources` 에 `GITOPS_REPO`·`DEPLOY_ENV`·`ssh_known_hosts`
    - `target_platform_addons`: alpha 에 cert-manager, Gateway API·Envoy Gateway, 테넌트 리스너 Gateway (§3.3.2 1안)
-   - `target_cluster_registration`: alpha `argocd-deployer` 토큰과 Argo CD 클러스터 Secret (감시 범위 = 앱 네임스페이스)
-   - `tenant_app_namespaces`: `app-<tenant>-<app>` (PSS restricted, pull secret, RoleBinding, 쿼터, NetworkPolicy)
-3. `make chart-publish`: `telos-app` 을 `oci://harbor.telos.internal/telos-charts` 로 게시
-4. Argo CD: `tenant-gitops` ApplicationSet → `tenant-<id>` (AppProject, 앱 ApplicationSet) → `<tenant>-<app>-<CLUSTER_ID>`
+   - `target_cluster_registration`: alpha `argocd-deployer` 토큰과 Argo CD 클러스터 Secret (감시 범위 = 앱 네임스페이스, 목록은 프로비저너가 쓴다)
+3. `make provision DRY_RUN=false` (5-4 프로비저너): Argo CD 읽기 키, CI 게시 쓰기 키, `telos-build-sources`, `app-<tenant>-<app>` (PSS restricted, pull secret, RoleBinding, 쿼터, NetworkPolicy), Argo CD 감시 네임스페이스 목록
+4. `make chart-publish`: `telos-app` 을 `oci://harbor.telos.internal/telos-charts` 로 게시
+5. Argo CD: `tenant-gitops` ApplicationSet → `tenant-<id>` (AppProject, 앱 ApplicationSet) → `<tenant>-<app>-<CLUSTER_ID>`
 
 | §7.1 기준 | 시험 | 통과 조건 |
 |---|---|---|

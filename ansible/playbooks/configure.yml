@@ -17,8 +17,6 @@
     telos_registry_host: "harbor.{{ telos_domain }}"
     # 표준 앱 차트 OCI 프로젝트 (ADR 0014)
     telos_chart_project: telos-charts
-    # 세 저장소를 묶은 작업 공간. 테넌트 GitOps 저장소 작업 사본도 여기 둔다 (5단계 전 임시)
-    telos_workspace_dir: "{{ playbook_dir ~ '/../../..' }}"
     # 도구 OIDC client (5-3b, design.md §3.13.8). secret 은 secrets_handoff 가 KV 에, Keycloak client 는 identity_keycloak_baseline 이 만든다.
     # namespace 는 프로필 CA ConfigMap(telos-ca)을 넣을 도구 네임스페이스다
     telos_oidc_clients:
@@ -117,47 +115,6 @@
     - name: 대상 클러스터 (인벤토리 role=target)
       ansible.builtin.set_fact:
         telos_target_clusters: "{{ telos_clusters | selectattr('role', 'equalto', 'target') | list }}"
-    # [임시] 테넌트 앱 목록은 테넌트 GitOps 저장소 작업 사본에서 읽는다. 5단계에서 프로비저너가 저장소 이벤트로 받는다
-    - name: 테넌트 GitOps 작업 사본 확인
-      ansible.builtin.stat:
-        path: "{{ telos_workspace_dir }}/{{ item.gitopsRepo | basename | regex_replace('\\.git$', '') }}/apps"
-      loop: "{{ telos_tenants | selectattr('gitopsRepo', 'defined') | list }}"
-      loop_control:
-        label: "{{ item.id }}"
-      register: telos_tenant_repo_dirs
-    - name: 작업 사본이 없으면 중단
-      ansible.builtin.assert:
-        that: item.stat.exists
-        fail_msg: "테넌트 {{ item.item.id }} 의 GitOps 저장소를 작업 공간에 clone 하세요: git clone {{ item.item.gitopsRepo }}"
-        quiet: true
-      loop: "{{ telos_tenant_repo_dirs.results }}"
-      loop_control:
-        label: "{{ item.item.id }}"
-    - name: 테넌트 앱 메타데이터 (apps/*/app.yaml)
-      ansible.builtin.find:
-        paths: "{{ item.stat.path }}"
-        patterns: app.yaml
-        recurse: true
-        depth: 2
-      loop: "{{ telos_tenant_repo_dirs.results }}"
-      loop_control:
-        label: "{{ item.item.id }}"
-      register: telos_tenant_app_files
-    - name: 앱 배포 대상 (테넌트 × 앱 × 환경)
-      ansible.builtin.set_fact:
-        telos_app_targets: >-
-          {%- set out = [] -%}
-          {%- for r in telos_tenant_app_files.results -%}
-          {%- for f in r.files | map(attribute='path') | sort -%}
-          {%- set app = f.split('/')[-2] -%}
-          {%- for e in (lookup('ansible.builtin.file', f) | from_yaml).environments | default([]) -%}
-          {%- set _ = out.append({'tenant': r.item.item.id, 'app': app, 'clusterId': e.clusterId,
-                                  'namespace': 'app-' ~ r.item.item.id ~ '-' ~ app}) -%}
-          {%- endfor -%}{%- endfor -%}{%- endfor -%}
-          {{ out }}
-    - name: 앱 배포 대상 확인
-      ansible.builtin.debug:
-        msg: "{{ telos_app_targets | map(attribute='namespace') | list }}"
   roles:
     - guard
     # OpenBao 기반 설정이 먼저다. 이후 단계(5-1c)의 비밀값 이관이 OpenBao 를 원본으로 쓴다
@@ -165,18 +122,13 @@
       when: telos_capabilities['secrets'].enabled | default(false) and telos_capabilities['secrets'].provider == 'openbao'
     - role: container_registry_harbor_baseline
       when: telos_capabilities['container-registry'].enabled and telos_capabilities['container-registry'].provider == 'harbor'
-    - role: tenant_registry_harbor
-      when: telos_capabilities['container-registry'].enabled and telos_capabilities['container-registry'].provider == 'harbor'
     - role: chart_repository_harbor
       when: telos_capabilities['container-registry'].enabled and telos_capabilities['container-registry'].provider == 'harbor'
     - role: ci_library_github
-    - role: tenant_scm_github
-    - role: tenant_gitops_github
     - role: target_platform_addons
     - role: target_cluster_registration
     # 프로비저너 Kubernetes 신원 (5-4, ADR 0022). 앱 배포 ClusterRole(target_cluster_registration)을 bind 대상으로 쓴다
     - role: provisioner_kubernetes_identity
-    - role: tenant_app_namespaces
     # 앞 역할들이 쌓은 비밀값을 OpenBao KV 와 ExternalSecret 으로 넘긴다 (5-1). 마지막에 둔다
     - role: secrets_handoff
       when: telos_capabilities['secrets'].enabled | default(false) and telos_capabilities['secrets'].provider == 'openbao'

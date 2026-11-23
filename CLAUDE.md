@@ -54,6 +54,7 @@ make verify-tenancy     # 멀티테넌시 실증 (약 2분)
 make verify-stage3      # 3단계 완료 기준 (약 13분, 샘플 앱 빌드 2회)
 make chart-publish      # 표준 앱 차트 OCI 게시 (telos-gitops 커밋 기준, 같은 버전 재게시는 내용이 같을 때만)
 make verify-stage4      # 4단계 완료 기준 (약 15분, 샘플 앱 빈 커밋·배포·revert 를 남긴다)
+make provision          # 프로비저너 대조 (TARGET=all 기본, DRY_RUN=true 기본)
 make lint               # 커밋 전 필수: bash -n, shellcheck, ansible-lint
 make down CONFIRM=yes
 ```
@@ -61,7 +62,8 @@ make down CONFIRM=yes
 - 버전은 고정한다: `mise.toml`(kubectl 1.35, helm 3.19.5), `ansible/requirements.txt`, `ansible/requirements.yml`, k3d 정의의 k3s 이미지.
 - helm 은 Argo CD 내부 Helm 과 같은 v3 를 쓴다. helm 설정·캐시는 `env.sh` 가 프로필 상태 디렉토리로 격리한다.
 - `make bootstrap` 은 `telos-gitops` 작업 사본이 깨끗하고 원격 main 과 같을 때만 돈다. Argo CD 는 원격을 읽는다.
-- `make configure` 는 테넌트 GitOps 저장소(`telos-gitops-<tenant>`)의 작업 사본을 작업 공간에서 읽는다(5단계 전 임시). 없으면 clone 하라고 멈춘다.
+- 팀·앱 단위 오브젝트는 프로비저너가 만든다(5-4, `make provision`, 기본 드라이런. 적용은 `DRY_RUN=false`). `make configure` 는 테넌트 저장소 작업 사본을 읽지 않는다. 새 환경은 `make configure` → `make provision DRY_RUN=false` → `make configure` 순서다(테넌트 서명 키를 프로비저너가 만든다).
+- 프로비저너 실행에는 `telos-portal` 작업 사본(작업 공간)과 JDK 21 이 필요하다.
 - 공유 라이브러리는 이 저장소의 `pipeline-library/` 다. Jenkins 는 원격 main 을 읽으므로, 고친 뒤 push 해야 빌드에 반영된다.
 
 ## 6. 코드 규칙

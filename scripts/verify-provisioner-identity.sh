@@ -69,6 +69,8 @@ ob "허용 (테넌트 platform 도 테넌트)" "kv/data/tenants/platform/contain
 ob "허용" "transit/keys/cosign-$TENANT" "create,read,update"
 ob "허용" "sys/policies/acl/eso-telos-alpha-$TENANT" "create,read,update"
 ob "허용" "auth/jwt-telos-alpha/role/eso-$TENANT" "create,read,update"
+ob "허용 (Argo CD 감시 네임스페이스 목록)" "kv/data/clusters/alpha/argocd-namespaces" "create,read,update"
+ob "거부 (Argo CD 클러스터 토큰)" "kv/data/clusters/alpha/argocd" "deny"
 ob "거부 (break-glass)" "kv/data/platform/ci-engine/break-glass" "deny"
 ob "거부 (Management 플랫폼 소비자 정책)" "sys/policies/acl/eso-telos-mgmt-platform" "deny"
 ob "거부 (Management ESO 역할)" "auth/jwt-telos-mgmt/role/eso-platform" "deny"

@@ -31,6 +31,12 @@
   loop_control: { label: "{{ item.kvPath }}" }
   no_log: true
 
+# kvSeedOnly 경로는 없을 때만 쓴다. 이후 원본은 다른 주체(프로비저너)다 (예: clusters/<id>/argocd-namespaces)
+- name: 없을 때만 쓰는 KV 경로
+  ansible.builtin.set_fact:
+    secrets_handoff_kv_seed_only: >-
+      {{ secrets_handoff_items | selectattr('kvSeedOnly', 'defined') | selectattr('kvSeedOnly') | map(attribute='kvPath') | list }}
+
 # 토큰은 secrets_openbao_baseline 이 만든 플레이 공용 값이다 (AppRole 또는 전환 전 telos-bootstrap)
 - name: 기반 설정 토큰
   ansible.builtin.set_fact:
@@ -69,7 +75,7 @@
         status_code: [200, 204]
       loop: "{{ secrets_handoff_kv_current.results }}"
       loop_control: { label: "{{ item.item.key }}" }
-      when: item.status == 404 or item.json.data.data != item.item.value
+      when: item.status == 404 or (item.item.key not in secrets_handoff_kv_seed_only and item.json.data.data != item.item.value)
       changed_when: true
       no_log: true
   always:

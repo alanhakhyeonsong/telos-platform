@@ -1,7 +1,0 @@
----
-# 빌드 태그·배포 태그 불변 규칙 패턴 (design.md §4.4.1, ADR 0013)
-tenant_registry_harbor_immutable_pattern: "*-*-*"
-# 운영자 OIDC 그룹의 테넌트 프로젝트 멤버 역할 (reviews/tool-access-model.md 결정 Q4). 5: limitedGuest, 3: guest
-tenant_registry_harbor_operator_members:
-  - { group: telos-viewers, roleId: 5 }
-  - { group: telos-operators, roleId: 3 }

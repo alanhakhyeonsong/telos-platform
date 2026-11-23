@@ -70,10 +70,7 @@
       {%- else -%}
       {%- set _ = r.append({'name': 'eso-kyverno', 'subject': eso,
                             'policy': 'eso-telos-' ~ secrets_openbao_baseline_cluster.id ~ '-kyverno'}) -%}
-      {%- for t in telos_tenants -%}
-      {%- set _ = r.append({'name': 'eso-' ~ t.id, 'subject': eso,
-                            'policy': 'eso-telos-' ~ secrets_openbao_baseline_cluster.id ~ '-' ~ t.id}) -%}
-      {%- endfor -%}
+      {#- 테넌트 역할 eso-<tenant> 는 프로비저너가 쓴다 (D3) -#}
       {%- endif -%}
       {{ r }}
 

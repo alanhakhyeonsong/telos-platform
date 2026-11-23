@@ -77,33 +77,13 @@
   changed_when: true
   no_log: true
 
-- name: 테넌트 서명 키 현재 상태
-  ansible.builtin.uri:
-    url: "{{ secrets_openbao_baseline_api }}/transit/keys/cosign-{{ item.id }}"
-    headers: "{{ secrets_openbao_baseline_headers }}"
-    status_code: [200, 404]
-    return_content: true
-  loop: "{{ telos_tenants }}"
-  loop_control: { label: "{{ item.id }}" }
-  register: secrets_openbao_baseline_sign_keys
-
-- name: 테넌트 서명 키 생성 (없을 때만)
-  ansible.builtin.uri:
-    url: "{{ secrets_openbao_baseline_api }}/transit/keys/cosign-{{ item.item.id }}"
-    method: POST
-    headers: "{{ secrets_openbao_baseline_headers }}"
-    body_format: json
-    body: { type: ecdsa-p256, exportable: false, allow_plaintext_backup: false }
-    status_code: [200, 204]
-  loop: "{{ secrets_openbao_baseline_sign_keys.results }}"
-  loop_control: { label: "{{ item.item.id }}" }
-  when: item.status == 404
-  changed_when: true
-
+# 테넌트 서명 키 cosign-<tenant> 는 프로비저너가 만든다 (D3, design.md §3.14.1). 여기서는 공개키만 읽는다.
+# 키가 없는 테넌트(새 환경에서 프로비저너 실행 전)는 사실값에서 빠지고, 대상 클러스터 검증 정책이 그 테넌트 이미지를 모두 거부한다
 - name: 테넌트 서명 공개키
   ansible.builtin.uri:
     url: "{{ secrets_openbao_baseline_api }}/transit/keys/cosign-{{ item.id }}"
     headers: "{{ secrets_openbao_baseline_headers }}"
+    status_code: [200, 404]
     return_content: true
   loop: "{{ telos_tenants }}"
   loop_control: { label: "{{ item.id }}" }
@@ -113,11 +93,13 @@
 - name: 서명 공개키 사실값 (secrets_openbao_baseline_cosign_public_keys)
   ansible.builtin.set_fact:
     secrets_openbao_baseline_cosign_public_keys: >-
-      {{ dict(secrets_openbao_baseline_sign_pub.results
-              | map(attribute='item.id')
-              | zip(secrets_openbao_baseline_sign_pub.results
-                    | map(attribute='json.data')
-                    | map('extract_latest_public_key'))) }}
+      {%- set found = secrets_openbao_baseline_sign_pub.results | selectattr('status', 'equalto', 200) | list -%}
+      {{ dict(found | map(attribute='item.id') | zip(found | map(attribute='json.data') | map('extract_latest_public_key'))) }}
+
+- name: 서명 키가 없는 테넌트 (make provision 뒤 make configure 를 다시 실행한다)
+  ansible.builtin.debug:
+    msg: "{{ telos_tenants | map(attribute='id') | reject('in', secrets_openbao_baseline_cosign_public_keys) | list }}"
+  when: (telos_tenants | map(attribute='id') | reject('in', secrets_openbao_baseline_cosign_public_keys) | list | length) > 0
 
 # ---------------------------------------------------------------- 머신 정책
 # ESO 스토어는 소비자 단위로 나눈다 (테넌트 격리, design.md §3.13.7):
@@ -143,11 +125,7 @@
       {%- else -%}
       {%- set _ = p.update({'eso-telos-' ~ c.id ~ '-kyverno':
             'path "kv/data/tenants/+/container-registry/pull" { capabilities = ["read"] }\n'}) -%}
-      {%- for t in telos_tenants -%}
-      {%- set _ = p.update({'eso-telos-' ~ c.id ~ '-' ~ t.id:
-            'path "kv/data/tenants/' ~ t.id ~ '/container-registry/pull" { capabilities = ["read"] }\n'
-            ~ 'path "kv/data/tenants/' ~ t.id ~ '/apps/*" { capabilities = ["read"] }\n'}) -%}
-      {%- endfor -%}
+      {#- 테넌트 정책 eso-telos-<cluster>-<tenant> 는 프로비저너가 쓴다 (D3) -#}
       {%- endif -%}
       {%- endfor -%}
       {#- 사람·기반 설정 정책 (ADR 0017·0020, reviews/tool-access-model.md §4.1) -#}

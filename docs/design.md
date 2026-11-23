@@ -179,8 +179,8 @@ stringData:
 
 플랫폼 애드온의 권한 처리는 **1안으로 확정한다** (4단계, 2026-11-17). [확정]
 - 플랫폼 애드온(cert-manager, Gateway API·Envoy Gateway, 테넌트 리스너 Gateway, 이후 ESO·Kyverno)은 부트스트랩(`make configure` 의 `target_platform_addons`)이 helm 으로 설치한다. values 는 `telos-gitops/clusters/<CLUSTER_ID>/platform/` 에 두되 Argo CD 가 동기화하지 않는다(§6.4 범위 밖 목록).
-- Argo CD 에는 `telos-argocd/argocd-deployer` 의 기한 있는 토큰(720시간, 20일마다 재발급)만 등록한다. 클러스터 Secret 의 `namespaces` 를 앱 네임스페이스 목록으로, `clusterResources: false` 로 둬 감시 범위도 앱 네임스페이스로 줄인다.
-- 앱 네임스페이스는 플랫폼이 미리 만든다(라벨, PSS `restricted`, pull secret, `telos-argocd-app-deployer` RoleBinding, 쿼터, 기본 한도, 기본 차단 NetworkPolicy). 5단계 전에는 임시 Ansible 역할 `tenant_app_namespaces`, 이후 프로비저너.
+- Argo CD 에는 `telos-argocd/argocd-deployer` 의 기한 있는 토큰(720시간, 20일마다 재발급)만 등록한다. 클러스터 Secret 의 `namespaces` 를 앱 네임스페이스 목록으로, `clusterResources: false` 로 둬 감시 범위도 앱 네임스페이스로 줄인다. 목록은 프로비저너가 `kv/clusters/<id>/argocd-namespaces` 에 쓴다(§3.14.1).
+- 앱 네임스페이스는 플랫폼이 미리 만든다(라벨, PSS `restricted`, pull secret, `telos-argocd-app-deployer` RoleBinding, 쿼터, 기본 한도, 기본 차단 NetworkPolicy). 5-4 부터 프로비저너가 만든다(§3.14.1, 그 전에는 임시 Ansible 역할).
 - 2안(플랫폼 SA 하나로 등록하고 AppProject 로 좁힘)은 대상 클러스터 RBAC 한 겹이 사라져 채택하지 않았다.
 
 #### 3.3.3 토큰 수명과 회전
@@ -1195,10 +1195,11 @@ sequenceDiagram
 |---|---|---|
 | Harbor 테넌트 프로젝트, 태그 불변 규칙, robot `ci-push`·`pull`, 운영자 그룹 멤버 | `tenant_registry_harbor` (`harbor-admin`) | 프로비저너 (Harbor 프로비저너 계정) |
 | 빌드 네임스페이스 ConfigMap `telos-build-sources` | `tenant_registry_harbor`, `tenant_gitops_github` | 프로비저너. 네임스페이스는 계속 GitOps(ApplicationSet `build-namespaces`)가 만든다. 없으면 `BUILD_NAMESPACE_NOT_READY` |
-| 앱 네임스페이스와 그 안의 RoleBinding, ResourceQuota, LimitRange, NetworkPolicy, ExternalSecret `telos-registry-pull` | `tenant_app_namespaces` (로컬 kubeconfig) | 프로비저너 (클러스터별 SA, 2026-11-23 결정). 앱 목록이 테넌트 저장소 `app.yaml` 에 있고 프로비저너가 이미 읽는다. SA 의 쓰기 범위는 Kyverno 로 `app-*`·`telos-build-*` 네임스페이스에 한정한다(D5). GitOps(ApplicationSet git 생성기) 안은 Argo CD 가 테넌트 저장소를 읽는 범위와 차트 작업이 늘어 택하지 않았다 |
+| 앱 네임스페이스와 그 안의 RoleBinding, ResourceQuota, LimitRange, NetworkPolicy, ExternalSecret `telos-registry-pull` | `tenant_app_namespaces` (로컬 kubeconfig) | 프로비저너 (클러스터별 SA, 2026-11-23 결정). 앱 목록이 테넌트 저장소 `app.yaml` 에 있고 프로비저너가 이미 읽는다. SA 의 쓰기 범위는 ValidatingAdmissionPolicy `telos-provisioner-scope` 로 `app-*`·`telos-build-*` 네임스페이스와 이름·키에 한정한다(D5, Kyverno 웹훅 대신 내장 정책). GitOps(ApplicationSet git 생성기) 안은 Argo CD 가 테넌트 저장소를 읽는 범위와 차트 작업이 늘어 택하지 않았다 |
 | GitOps 저장소 deploy key 2개, 소스 저장소 읽기 key, 해당 KV·ExternalSecret | `tenant_gitops_github`, `tenant_scm_github` (사용자 `gh` 토큰) | 프로비저너 (GitHub App) |
 | Keycloak 팀 그룹 `tenant-<id>` | 없음 | 프로비저너 (D1) |
-| OpenBao 테넌트 서명 키 `cosign-<tenant>`, 테넌트 정책, 테넌트 ESO JWT role | `secrets_openbao_baseline` 의 테넌트 루프 | 프로비저너 (D3). 정책은 고정 템플릿으로만 만든다 |
+| OpenBao 테넌트 서명 키 `cosign-<tenant>`, 테넌트 정책, 테넌트 ESO JWT role | `secrets_openbao_baseline` 의 테넌트 루프 | 프로비저너 (D3). 정책은 고정 템플릿으로만 만든다. Ansible 은 공개키만 읽어 대상 클러스터 검증 정책에 쓴다. 키가 아직 없는 테넌트는 검증 정책이 그 테넌트 이미지를 모두 거부한다(fail-closed, 새 환경은 `make provision` 뒤 `make configure`) |
+| Argo CD 감시 네임스페이스 목록 (클러스터 Secret `cluster-<id>` 의 `namespaces`) | Ansible 이 테넌트 저장소 작업 사본의 `app.yaml` 을 읽어 `kv/clusters/<id>/argocd` 에 토큰과 함께 | 프로비저너 (2026-11-23 결정). 목록만 `kv/clusters/<id>/argocd-namespaces` 로 나누고 프로비저너는 그 경로만 쓴다(토큰 경로 거부). 앱 네임스페이스를 만들 때 더하기만 한다. ExternalSecret `cluster-<id>` 가 두 경로를 합치고 1분마다 갱신한다. Ansible 은 경로가 없을 때 초기값만 넣는다 |
 | Jenkins 테넌트 cloud, 폴더, SCM 자격 증명 | `telos-gitops` Jenkins values 에 손으로 | 테넌트별 JCasC 파일을 `build-namespaces` 차트가 만들고 sidecar 가 읽는다 (Git, D4) |
 
 **결정 (2026-11-20)**

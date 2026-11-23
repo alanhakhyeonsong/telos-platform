@@ -351,7 +351,36 @@
           - expression: >-
               images.containers.map(image, verifyImageSignatures(image, [attestors.cosign])).all(e, e > 0)
             message: "테넌트 서명 키로 서명된 이미지가 아니다 (OpenBao Transit cosign-{{ item.id }})"
-  loop: "{{ telos_tenants }}"
+  loop: "{{ telos_tenants | selectattr('id', 'in', secrets_openbao_baseline_cosign_public_keys) | list }}"
+  loop_control:
+    label: "{{ item.id }}"
+
+# 서명 키가 아직 없는 테넌트(프로비저너 실행 전)는 그 테넌트 이미지를 모두 거부한다. 검증 없이 열어 두지 않는다
+- name: "테넌트 이미지 서명 검증 정책 (서명 키 없음, 전부 거부): {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: policies.kyverno.io/v1
+      kind: ImageValidatingPolicy
+      metadata:
+        name: "telos-verify-{{ item.id }}"
+        labels: { telos.io/tenant: "{{ item.id }}" }
+      spec:
+        validationActions: [Deny]
+        failurePolicy: Fail
+        matchConstraints:
+          namespaceSelector:
+            matchLabels: { telos.io/tenant: "{{ item.id }}", telos.io/purpose: app }
+          resourceRules:
+            - { apiGroups: [""], apiVersions: [v1], operations: [CREATE, UPDATE], resources: [pods] }
+        matchImageReferences:
+          - glob: "{{ telos_registry_host }}/{{ item.id }}/*"
+        validations:
+          - expression: "false"
+            message: "테넌트 서명 키 cosign-{{ item.id }} 가 아직 없다 (make provision 뒤 make configure)"
+  loop: "{{ telos_tenants | rejectattr('id', 'in', secrets_openbao_baseline_cosign_public_keys) | list }}"
   loop_control:
     label: "{{ item.id }}"
 
@@ -416,6 +445,6 @@
                           - key: "{{ '{{' }} bomFormat {{ '}}' }}"
                             operator: Equals
                             value: CycloneDX
-  loop: "{{ telos_tenants }}"
+  loop: "{{ telos_tenants | selectattr('id', 'in', secrets_openbao_baseline_cosign_public_keys) | list }}"
   loop_control:
     label: "{{ item.id }}"
