@@ -25,7 +25,7 @@
 | [0019](0019-single-organization-tenancy.md) | 테넌트 범위는 단일 조직이고, 여러 조직 전환 여지는 테넌트 정의 필드와 Port 로 남긴다 | 채택 |
 | [0020](0020-ansible-openbao-approle.md) | Ansible 기반 설정은 OpenBao AppRole 로 하고, secret_id 는 운영자가 실행마다 발급한다 | 채택 |
 | [0021](0021-postgresql-and-keycloak-packaging.md) | PostgreSQL 은 CloudNativePG, Keycloak 은 keycloakx 차트로 올린다 | 채택 |
-| [0022](0022-provisioner-machine-identity-and-github-app.md) | 프로비저너는 전용 머신 신원으로 로컬에서 먼저 돌고, GitHub 는 저장소별로 설치한 App 으로 연결한다 | 제안 |
+| [0022](0022-provisioner-machine-identity-and-github-app.md) | 프로비저너는 전용 머신 신원으로 로컬에서 먼저 돌고, GitHub 는 저장소별로 설치한 App 으로 연결한다 | 채택 |
 
 ## 형식
 

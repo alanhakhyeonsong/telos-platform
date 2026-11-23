@@ -52,6 +52,8 @@ done
 ```bash
 # 4단계 샘플 앱 (형식: <app>.<tenant>.apps.telos.internal)
 echo "127.0.0.1 sample-app.team-sample.apps.telos.internal" | sudo tee -a /etc/hosts
+# 5-4 시험 테넌트 앱 (make provision 이 Gateway 리스너를 만든 뒤)
+echo "127.0.0.1 prove-app.team-prove.apps.telos.internal" | sudo tee -a /etc/hosts
 ```
 
 ### 3.2 로컬 CA 신뢰
@@ -107,9 +109,11 @@ read -rs pw && (umask 077; printf '%s' "$pw" > ~/.telos/local/secrets/keycloak-u
 | OpenBao UI | `https://openbao.ops.telos.internal/ui/` | 로그인 방식 OIDC, role `operator`. AppRole secret_id 발급만. 비밀값·정책 읽기는 거부 |
 | Keycloak 계정 화면 | `https://sso.telos.internal/realms/telos/account/` | 자기 비밀번호 변경 |
 | 샘플 앱 (alpha) | `https://sample-app.team-sample.apps.telos.internal/version` | 로그인 없음 |
+| 시험 테넌트 앱 (alpha, 5-4) | `https://prove-app.team-prove.apps.telos.internal/version` | 로그인 없음 |
 
 - `telos-viewers` 그룹은 같은 도구에서 조회만 된다. 어느 그룹에도 없는 사용자는 Keycloak 로그인은 되지만 `ops` 도구는 403 이다.
 - 사용자(개발자) 화면은 Telos 포털 하나다(design.md §3.11). 여기 도구 UI 는 운영자가 구축·검증할 때 쓴다.
+- Jenkins 의 테넌트 폴더·cloud 와 앱 Job 은 화면이나 Jenkins values 에서 만들지 않는다. 빌드 네임스페이스 차트와 프로비저너(`make provision`)가 JCasC 조각 ConfigMap 으로 만들고, 손으로 고친 내용은 다음 설정 다시 읽기에서 덮어써진다.
 
 ### 4.3 break-glass 계정 (긴급 시에만)
 

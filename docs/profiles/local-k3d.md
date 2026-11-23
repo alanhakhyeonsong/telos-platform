@@ -103,9 +103,9 @@ GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원�
 2. `make configure` (Ansible):
    - `chart_repository_harbor`: `telos-charts` 프로젝트(모든 태그 불변), robot `publish`·`argocd`, Argo CD OCI 저장소 자격 증명과 레지스트리 CA
    - `ci_library_github`: Jenkins 가 공유 라이브러리(`telos-platform/pipeline-library`)를 읽는 키
-   - `target_platform_addons`: alpha 에 cert-manager, Gateway API·Envoy Gateway, 테넌트 리스너 Gateway (§3.3.2 1안)
+   - `target_platform_addons`: alpha 에 cert-manager, Gateway API·Envoy Gateway, 공용 Gateway (§3.3.2 1안). 테넌트 리스너는 만들지 않는다 (server-side apply, 필드 관리자 `telos-ansible`)
    - `target_cluster_registration`: alpha `argocd-deployer` 토큰과 Argo CD 클러스터 Secret (감시 범위 = 앱 네임스페이스, 목록은 프로비저너가 쓴다)
-3. `make provision DRY_RUN=false` (5-4 프로비저너): Argo CD 읽기 키, CI 게시 쓰기 키, `telos-build-sources`, `app-<tenant>-<app>` (PSS restricted, pull secret, RoleBinding, 쿼터, NetworkPolicy), Argo CD 감시 네임스페이스 목록
+3. `make provision DRY_RUN=false` (5-4 프로비저너): Argo CD 읽기 키, CI 게시 쓰기 키, `telos-build-sources`, 대상 클러스터 테넌트 오브젝트(ClusterSecretStore `openbao-<tenant>`, Kyverno pull, 서명·SBOM 검증 정책, 인증서, `public` Gateway 리스너 `tenant-<tenant>`), Jenkins 앱 Job(JCasC 조각 `jenkins-casc-<tenant>-app-<app>`), `app-<tenant>-<app>` (PSS restricted, pull secret, RoleBinding, 쿼터, NetworkPolicy), Argo CD 감시 네임스페이스 목록
 4. `make chart-publish`: `telos-app` 을 `oci://harbor.telos.internal/telos-charts` 로 게시
 5. Argo CD: `tenant-gitops` ApplicationSet → `tenant-<id>` (AppProject, 앱 ApplicationSet) → `<tenant>-<app>-<CLUSTER_ID>`
 
@@ -118,6 +118,21 @@ GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원�
 
 - 로컬은 GitHub 웹훅이 들어오지 않아 Argo CD 폴링 주기를 60초로 둔다(`timeout.reconciliation`).
 - 앱 주소는 `https://<app>.<tenant>.apps.telos.internal` 이다. 엣지가 `*.apps` 를 alpha Gateway 로 보내고, 테넌트 리스너(`*.<tenant>.apps.telos.internal`)가 자기 테넌트 라우트만 받는다.
+
+## 새 테넌트·앱 추가 (5-4 프로비저너, `make verify-provisioner`)
+
+1. 사람이 GitHub 에 테넌트 GitOps 저장소 `telos-gitops-<tenant>` 와 소스 저장소를 만들고 GitHub App `telos-provisioner-local` 설치 범위에 더한다.
+2. 테넌트 저장소에 `apps/<app>/app.yaml`(`source.repo: git@github.com:<owner>/<repo>.git`), `values.yaml`, `envs/<CLUSTER_ID>/values.yaml` 을 push 한다.
+3. `telos-gitops/tenants/<tenant>.yaml` 을 push 한다. ApplicationSet 이 빌드 네임스페이스 `telos-build-<tenant>` 와 Jenkins cloud·폴더 JCasC 조각 `jenkins-casc-<tenant>` 를 만든다. Jenkins values 에 테넌트 cloud·폴더·앱 Job 을 손으로 넣지 않는다.
+4. `make provisioner-login` 뒤 `make provision` 으로 드라이런 차이를 보고, `make provision DRY_RUN=false` 로 적용한다. `make configure` 는 필요 없다. JCasC 조각이 아직 없으면 `CI_ENGINE_NOT_READY` 로 멈추고, 다음 실행이 이어서 맞춘다.
+5. `make verify-provisioner` 로 확인한다.
+
+| 시험 | 통과 조건 |
+|---|---|
+| 등록 | Harbor 프로젝트·robot, Keycloak 팀 그룹, OpenBao 서명 키·정책·역할, 대상 클러스터 테넌트 오브젝트, Gateway 리스너, Jenkins 폴더·cloud·앱 Job, 앱 네임스페이스, Argo CD 감시 목록이 있다 |
+| 멱등 | `make provision` 두 번째 실행 변경 0 |
+| 빌드·배포 | 시험 앱 빌드 SUCCESS, 게시, Argo CD 동기화, `/version` 의 sourceSha 가 빌드 커밋 |
+| 테넌트 간 거부 | 다른 테넌트 KV·스토어·이미지(dry-run) 거부, Jenkins 폴더는 자기 cloud 만, 앱 Job 자격 증명은 그 Job 에서만 보임 (대조군 허용) |
 
 ## 메모리 예산 (추정, 실측으로 갱신)
 
@@ -227,3 +242,4 @@ GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원�
 | 2026-11-20 | 재기동 뒤 회귀 | `verify-stage1` PASS 21 (68초), `verify-stage2` PASS 30 (186초), `verify-tenancy` PASS 23 (125초, Terminating `telos-verify` 에서 시작), `verify-stage3` PASS 27 (282초), `verify-stage4` PASS 27 (365초) |
 | 2026-11-20 | 재기동 뒤 `make configure` (AppRole 경로) | 운영자 OIDC 로그인(임시 비밀번호 변경 포함) 뒤 1회차 `changed=0` (ok 330), 2회차 78초 `changed=0`, 운영자 세션 재사용으로 로그인 없음, 래핑 secret_id 파일 사용 후 삭제 |
 | 2026-11-20 | 재기동 뒤 k3d 컨테이너 메모리 (빌드 없음) | 합계 약 8.8 GiB: mgmt-agent-0 4.15 GiB, alpha-server-0 2.45 GiB, mgmt-server-0 2.00 GiB, mgmt-agent-1 0.17 GiB, 엣지 2.5 MiB |
+| 2026-11-23 | 5-4 프로비저너 완료 회귀 (시험 테넌트 team-prove) | `make verify-provisioner` PASS 29, `verify-provisioner-identity` PASS 63, `verify-tenancy` PASS 28, `verify-stage3` PASS 27, `verify-stage4` PASS 27, `make configure` 변경 0, `make provision` 두 번째 실행 변경 0 |
