@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# 포털 BFF 로컬 개발 실행 (5-5 P2~P6, design.md §3.11.5). Management 배포(P7) 전까지 운영자 Mac 에서 띄운다.
+#   1. telos-portal 의 portal-app 실행 파일을 만든다 (Gradle, 바뀐 것이 없으면 그대로)
+#   2. 운영자 OpenBao 세션으로 AppRole telos-portal 의 secret_id 를 래핑 발급하고 풀어 로그인한다
+#   3. KV kv/platform/portal/* 에서 DB 비밀번호와 OIDC client secret 을 읽어 configtree 디렉토리(0700, 파일 0600)에 둔다.
+#      값은 화면·로그·프로세스 인자·환경 변수에 남기지 않는다. 포털 토큰은 읽은 뒤 바로 폐기한다
+#   4. PostgreSQL 에 port-forward 를 열고 portal-app 을 프로필 portal-local 로 127.0.0.1:<localDevPort> 에 띄운다 (Ctrl-C 로 끝낸다)
+#   5. JVM 은 프로필 CA 를 더한 신뢰 저장소를 쓴다 (sso.<도메인> 은 프로필 CA 로 서명돼 있다)
+# 브라우저: http://127.0.0.1:<localDevPort>/oauth2/authorization/keycloak 로 로그인하면 /api/me 로 돌아온다
+# 먼저: make configure (운영자 OpenBao 세션 $TELOS_STATE_DIR/openbao/operator-token)
+# TELOS_PORTAL_DIR: telos-portal 작업 사본 (기본: 작업 공간의 telos-portal)
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+require_cmd jq "brew install jq"
+guard_kubeconfig
+
+JAVA_BIN="$(java25_bin)"
+readonly JAVA_BIN
+KEYTOOL="$(dirname "$JAVA_BIN")/keytool"
+readonly KEYTOOL
+PORTAL_DIR="${TELOS_PORTAL_DIR:-$ROOT_DIR/../telos-portal}"
+readonly PORTAL_DIR
+readonly OPERATOR_TOKEN="$TELOS_STATE_DIR/openbao/operator-token"
+readonly OUT_DIR="$TELOS_STATE_DIR/portal"
+readonly APP_LOG="$OUT_DIR/portal-dev.log"
+readonly PORTAL_YAML="$ROOT_DIR/profiles/$TELOS_PROFILE/portal.yaml"
+
+[[ -x "$PORTAL_DIR/gradlew" ]] || die "telos-portal 작업 사본이 없습니다 ($PORTAL_DIR). TELOS_PORTAL_DIR 로 지정하세요"
+[[ -s "$OPERATOR_TOKEN" ]] || die "$OPERATOR_TOKEN 이 없습니다. make configure 로 운영자 세션을 먼저 만드세요"
+DEV_PORT="$(sed -n 's/^localDevPort: *\([0-9]*\).*/\1/p' "$PORTAL_YAML" 2>/dev/null || true)"
+DEV_PORT="${DEV_PORT:-18080}"
+readonly DEV_PORT
+if lsof -nP -iTCP:"$DEV_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+  die "127.0.0.1:$DEV_PORT 를 이미 쓰고 있습니다 (Keycloak redirect URI 가 이 포트로 고정돼 있다)"
+fi
+
+log "portal-app 실행 파일 (Gradle bootJar)"
+(cd "$PORTAL_DIR" && ./gradlew -q :portal-app:bootJar) || die "portal-app 빌드 실패"
+readonly APP_JAR="$PORTAL_DIR/portal-app/build/libs/app.jar"
+[[ -s "$APP_JAR" ]] || die "$APP_JAR 가 없습니다"
+
+(umask 077; mkdir -p "$OUT_DIR")
+chmod 700 "$OUT_DIR"
+WORK="$(mktemp -d "$OUT_DIR/dev.XXXXXX")"
+chmod 700 "$WORK"
+readonly SECRETS_DIR="$WORK/secrets"
+(umask 077; mkdir -p "$SECRETS_DIR")
+
+APP_PID=""
+cleanup() {
+  if [[ -n "$APP_PID" ]]; then
+    kill "$APP_PID" 2>/dev/null || true
+    wait "$APP_PID" 2>/dev/null || true
+  fi
+  rm -rf "$WORK"
+  pf_close_all
+}
+trap cleanup EXIT INT TERM
+
+pf_open OB "$TELOS_CTX_MGMT" telos-openbao svc/openbao 8200
+
+log "OpenBao: AppRole telos-portal 로그인 (운영자 세션으로 secret_id 래핑 발급)"
+(umask 077; printf 'X-Vault-Token: %s\nX-Vault-Wrap-TTL: 5m\n' "$(tr -d '\n' < "$OPERATOR_TOKEN")" > "$WORK/op.hdr")
+wrap="$(curl -s -X POST -H @"$WORK/op.hdr" "$OB/v1/auth/approle/role/telos-portal/secret-id" | jq -r '.wrap_info.token // empty' || true)"
+rm -f "$WORK/op.hdr"
+[[ -n "$wrap" ]] || die "secret_id 발급 실패 (운영자 세션이 만료됐으면 make configure 또는 scripts/openbao-ansible-login.sh)"
+(umask 077; printf 'X-Vault-Token: %s\n' "$wrap" > "$WORK/wrap.hdr")
+unset wrap
+curl -s -X POST -H @"$WORK/wrap.hdr" "$OB/v1/sys/wrapping/unwrap" \
+  | jq '{role_id: "telos-portal", secret_id: .data.secret_id}' > "$WORK/login.json"
+token="$(curl -s -X POST --data @"$WORK/login.json" "$OB/v1/auth/approle/login" | jq -r '.auth.client_token // empty' || true)"
+rm -f "$WORK/wrap.hdr" "$WORK/login.json"
+[[ -n "$token" ]] || die "AppRole telos-portal 로그인 실패"
+(umask 077; printf 'X-Vault-Token: %s\n' "$token" > "$WORK/ob.hdr")
+unset token
+
+kv_to_file() { # KV경로 속성 파일이름(=Spring 속성 이름)
+  local v
+  v="$(curl -s -H @"$WORK/ob.hdr" "$OB/v1/kv/data/$1" | jq -r ".data.data.$2 // empty" || true)"
+  [[ -n "$v" ]] || die "KV $1 의 $2 를 읽지 못했습니다 (make configure 로 포털 비밀값을 먼저 넣으세요)"
+  (umask 077; printf '%s' "$v" > "$SECRETS_DIR/$3")
+}
+kv_to_file platform/portal/database password spring.datasource.password
+kv_to_file platform/portal/oidc clientSecret spring.security.oauth2.client.registration.keycloak.client-secret
+curl -s -o /dev/null -X POST -H @"$WORK/ob.hdr" "$OB/v1/auth/token/revoke-self" || true
+rm -f "$WORK/ob.hdr"
+
+log "JVM 신뢰 저장소 (JDK cacerts + 프로필 CA)"
+JAVA_HOME_25="$(cd "$(dirname "$JAVA_BIN")/.." && pwd)"
+cp "$JAVA_HOME_25/lib/security/cacerts" "$WORK/truststore.p12"
+chmod 600 "$WORK/truststore.p12"
+# JDK 기본 cacerts 비밀번호(changeit)는 공개된 기본값이다. 신뢰 저장소에는 공개 인증서만 있다
+"$KEYTOOL" -importcert -noprompt -alias telos-profile-ca -file "$TELOS_STATE_DIR/pki/ca.crt" \
+  -keystore "$WORK/truststore.p12" -storepass changeit >/dev/null 2>&1 || die "프로필 CA 를 신뢰 저장소에 넣지 못했습니다"
+
+pf_open PG "$TELOS_CTX_MGMT" telos-postgresql svc/telos-postgresql-rw 5432
+
+(umask 077; : > "$APP_LOG")
+log "portal-app 시작 (http://127.0.0.1:$DEV_PORT, 프로필 portal-local, 로그 $APP_LOG)"
+log "로그인: http://127.0.0.1:$DEV_PORT/oauth2/authorization/keycloak (끝내려면 Ctrl-C)"
+TELOS_PORTAL_PORT="$DEV_PORT" TELOS_PORTAL_DB_PORT="${PG##*:}" TELOS_PORTAL_SECRETS_DIR="$SECRETS_DIR" \
+  SPRING_PROFILES_ACTIVE=portal-local \
+  "$JAVA_BIN" -Djavax.net.ssl.trustStore="$WORK/truststore.p12" -Djavax.net.ssl.trustStoreType=PKCS12 \
+  -Djavax.net.ssl.trustStorePassword=changeit -jar "$APP_JAR" >> "$APP_LOG" 2>&1 &
+APP_PID=$!
+
+ready=""
+for _ in $(seq 1 60); do
+  if ! kill -0 "$APP_PID" 2>/dev/null; then break; fi
+  if [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DEV_PORT/api/me" || true)" == "401" ]]; then ready=1; break; fi
+  sleep 2
+done
+if [[ -z "$ready" ]]; then
+  tail -n 40 "$APP_LOG" >&2 || true
+  die "portal-app 이 뜨지 않았습니다 (로그 $APP_LOG)"
+fi
+# 비밀값 파일은 기동 때 읽었으므로 지운다 (configtree 는 기동 때만 읽는다)
+rm -rf "$SECRETS_DIR"
+log "준비됨: 미인증 /api/me → 401. 로그인 후 /api/me 로 돌아온다"
+wait "$APP_PID"

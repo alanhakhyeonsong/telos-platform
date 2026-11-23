@@ -14,19 +14,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 require_cmd jq "brew install jq"
 guard_kubeconfig
 
-# portal-app 은 JDK 25 로 빌드·실행한다 (5-5, 가상 스레드). TELOS_JAVA_HOME > macOS java_home -v 25 > PATH 의 java 순서
-JAVA_HOME_25="${TELOS_JAVA_HOME:-}"
-if [[ -z "$JAVA_HOME_25" && -x /usr/libexec/java_home ]]; then
-  JAVA_HOME_25="$(/usr/libexec/java_home -v 25 2>/dev/null || true)"
-fi
-if [[ -n "$JAVA_HOME_25" ]]; then
-  JAVA_BIN="$JAVA_HOME_25/bin/java"
-else
-  JAVA_BIN="$(command -v java || true)"
-fi
-[[ -n "$JAVA_BIN" && -x "$JAVA_BIN" ]] || die "JDK 25 를 찾지 못했습니다. 설치하거나 TELOS_JAVA_HOME 을 지정하세요"
-JAVA_MAJOR="$("$JAVA_BIN" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.specification.version = //p')"
-[[ "${JAVA_MAJOR:-0}" -ge 25 ]] 2>/dev/null || die "JDK 25 이상이 필요합니다 ($JAVA_BIN: ${JAVA_MAJOR:-알 수 없음})"
+JAVA_BIN="$(java25_bin)"
 readonly JAVA_BIN
 
 readonly TARGET="${1:-all}"

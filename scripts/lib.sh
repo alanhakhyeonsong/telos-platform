@@ -96,3 +96,17 @@ pf_close_all() {
   for p in ${PF_PIDS[@]+"${PF_PIDS[@]}"}; do kill "$p" 2>/dev/null || true; done
   PF_PIDS=()
 }
+
+# portal-app 은 JDK 25 로 빌드·실행한다 (5-5, 가상 스레드). TELOS_JAVA_HOME > macOS java_home -v 25 > PATH 의 java 순서.
+# java 실행 파일 경로를 출력한다. 25 미만이면 멈춘다
+java25_bin() {
+  local home="${TELOS_JAVA_HOME:-}" bin major
+  if [[ -z "$home" && -x /usr/libexec/java_home ]]; then
+    home="$(/usr/libexec/java_home -v 25 2>/dev/null || true)"
+  fi
+  if [[ -n "$home" ]]; then bin="$home/bin/java"; else bin="$(command -v java || true)"; fi
+  [[ -n "$bin" && -x "$bin" ]] || die "JDK 25 를 찾지 못했습니다. 설치하거나 TELOS_JAVA_HOME 을 지정하세요"
+  major="$("$bin" -XshowSettings:properties -version 2>&1 | sed -n 's/^ *java.specification.version = //p')"
+  [[ "${major:-0}" -ge 25 ]] 2>/dev/null || die "JDK 25 이상이 필요합니다 ($bin: ${major:-알 수 없음})"
+  echo "$bin"
+}
