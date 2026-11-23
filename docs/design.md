@@ -703,15 +703,17 @@ flowchart LR
 | `portal-web` | `frontend/` 빌드 결과 정적 파일(HTML·JS·CSS) | nginx 계열 비루트 이미지로 정적 파일만 서빙, 자체 Service. 이미지 안에 비밀값·환경별 설정을 넣지 않는다 |
 
 - 별도 이미지로 두는 이유: FE 변경이 BE 재기동을 부르지 않고, 두 이미지의 취약점 표면(JRE 대 nginx)과 자원 요구가 다르며, 저장소 CI 를 경로별로 나눈 것(ADR 0018)과 맞는다. 두 이미지 모두 같은 서명·검증 경로(§3.8)를 탄다.
-- 같은 소스 커밋에서 만든 두 이미지를 한 배포 단위로 묶을지(같은 앱 차트 values 에 digest 두 개)와 API 호환 범위는 5-5 에서 정한다. [미결정]
-- 브라우저가 API 에 닿는 길 [미결정]:
+- 배포 단위 [확정] (2026-11-23): 두 이미지는 **배포 단위도 따로** 둔다. 앱 디렉토리·values·digest·Argo CD Application 이 이미지마다 하나씩이고, 빌드·게시·롤백도 따로 일어난다.
+- 그 결과 API 호환 규칙 [제안]: `portal-api` 는 지금 배포된 `portal-web` 이 쓰는 API 를 깨지 않는다. 필드·엔드포인트 추가는 자유이고, 제거·의미 변경은 `portal-web` 이 새 계약으로 옮겨 배포된 뒤에 한다. 롤백도 같은 규칙이라 한쪽만 되돌려도 동작해야 한다. OpenAPI 계약 차이를 CI 에서 검사한다.
+- 브라우저가 API 에 닿는 길 [확정] (2026-11-23): **B. BFF 경유 세션**. 아래 표는 검토한 선택지다.
 
 | 선택지 | 내용 | 고를 기준 |
 |---|---|---|
 | A. 같은 호스트 경로 분기 | Gateway HTTPRoute 가 `/api/*` 는 `portal-api`, 나머지는 `portal-web` 으로 보낸다. 토큰은 브라우저가 들고 API 를 직접 부른다 | 구성이 가장 단순하고 CORS 가 없다. 브라우저에 access token 을 두는 것을 받아들일 때 |
-| B. BFF 경유 세션 | `portal-api` 가 OIDC 로그인을 맡고 브라우저에는 HttpOnly 세션 쿠키만 준다. 경로 분기는 A 와 같다 | 브라우저에 토큰을 두지 않으려 할 때(권장 방향). 세션 저장소와 CSRF 방어가 필요하다 |
+| **B. BFF 경유 세션 (채택)** | `portal-api` 가 OIDC 로그인(Authorization Code + PKCE, confidential client)을 맡고 브라우저에는 HttpOnly·Secure·SameSite 세션 쿠키만 준다. 경로 분기는 A 와 같다 | 브라우저에 토큰을 두지 않는다. 세션 저장소와 CSRF 방어가 필요하다 |
 | C. 서로 다른 호스트 | `portal.<domain>` 과 `api.portal.<domain>` | 외부 자동화(팀 서비스 계정)가 API 호스트를 따로 써야 할 때. CORS 와 쿠키 범위 설정이 늘어난다 |
 
+- BFF 세션 규칙 [제안]: Keycloak 토큰(access·refresh)은 `portal-api` 세션에만 두고 브라우저에 내려보내지 않는다. 세션 저장소는 포털 PostgreSQL 이다(`portal-api` 를 여러 개 띄워도 세션이 이어진다). 상태를 바꾸는 요청은 CSRF 토큰을 요구한다. 세션 만료는 Keycloak refresh 토큰 수명을 넘지 않고, 로그아웃은 세션 삭제와 Keycloak 로그아웃을 함께 한다.
 - 구현 기술 [확정] ([ADR 0018](adr/0018-portal-stack-and-scm-ports.md)):
 
 | 영역 | 선택 |
@@ -872,12 +874,13 @@ metadata:
   name: team-developer
 statements:
   - effect: Allow
-    actions: ["repo:Read", "build:*", "deploy:Read", "deploy:Rollback", "image:Read", "runtime:*", "observe:*"]
+    actions: ["build:*", "runtime:*", "observe:*"]   # viewer 의 *:Read 는 계층으로 물려받는다
     resources: ["trn:telos:*:*:app/*"]
     condition: "resource.team in principal.teams"   # CEL. 생략하면 항상 참
-  - effect: Deny                       # 명시적 거부가 Allow 보다 우선
+  - effect: Allow                      # Prod 는 Allow 를 주지 않는다 (Deny 를 쓰지 않는다, 아래 계층 규칙)
     actions: ["deploy:Rollback"]
-    resources: ["trn:telos:prod:*:*"]
+    resources: ["trn:telos:alpha:*:app/*", "trn:telos:beta:*:app/*"]
+    condition: "resource.team in principal.teams"
 ---
 apiVersion: iam.telos.io/v1
 kind: PolicyBinding
@@ -891,11 +894,14 @@ policies: ["team-developer"]
 
 | 기본 역할 (정책 묶음) | 내용 |
 |---|---|
-| `viewer` | 팀 리소스 `*:Read` |
-| `developer` | 위 예시. 빌드, Alpha 롤백, 런타임·관측 조회 |
-| `release-manager` | `developer` + `deploy:Promote` (Beta·Prod는 PR 생성까지. 병합은 보호 브랜치 승인자) |
-| `team-admin` | `release-manager` + `iam:ManageBinding` (자기 팀 그룹 안에서만) |
-| `platform-operator` | `platform:*`. 사용자 앱 배포 권한과는 분리한다 |
+| `viewer` | 팀 리소스 `*:Read` (`iam:Read`, `console:Read` 포함) |
+| `developer` | `viewer` + 위 예시. 빌드, Alpha·Beta 롤백, 런타임 로그·관측 조회 |
+| `release-manager` | `developer` + `deploy:Promote`, Prod `deploy:Rollback` (Beta·Prod 는 PR 생성까지. 병합은 보호 브랜치 승인자) (2026-11-23 결정) |
+| `team-admin` | `release-manager` + `iam:ManageBinding` (자기 팀 그룹 안에서만), `repo:Connect` (2026-11-23 결정) |
+| `platform-operator` | `platform:*`. 사용자 앱 배포 권한과는 분리한다. 아래 계층에 들지 않는다 |
+
+- 역할 계층 [확정] (2026-11-23): `viewer` ⊂ `developer` ⊂ `release-manager` ⊂ `team-admin`. 상위 역할은 하위 역할 권한을 모두 가진다. 바인딩은 역할 하나만 걸고, 평가기는 그 역할과 하위 역할의 정책을 함께 적용한다.
+- 계층 역할 정책에는 Deny 를 두지 않는다. Deny 는 상위 역할로 물려 올라가 상위 권한까지 막기 때문이다. 하위 역할에서 빼려는 권한은 Allow 를 주지 않는 것으로 표현한다. Deny 는 팀이 바인딩에 따로 거는 제한 정책(예: 특정 환경 로그 차단)에만 쓴다. 정책 회귀 시험이 이 규칙을 검사한다.
 
 - 평가 순서: 일치하는 Deny가 있으면 거부, 없고 Allow가 있으면 허용, 둘 다 없으면 거부. [제안]
 - 정책과 바인딩은 Git에 두고 PR로만 바꾼다. 포털의 "구성원 관리" 화면도 결과물은 PR이다. 감사 이력이 Git에 남는다. [제안]
@@ -925,10 +931,10 @@ policies: ["team-developer"]
 | 앱 상세 > 런타임 | `runtime:Read` | `trn:telos:<env>:<team>:app/<app>` | 로그 탭 (`runtime:ReadLogs`). Pod 재시작·exec 같은 쓰기 버튼은 두지 않는다 (§3.11.1) |
 | 앱 상세 > 도구 진단 링크 | `console:Read` | `trn:telos:*:<team>:console/<tool>` | 팀이 `developer-viewer` 를 연 도구만 (§3.13.8). 주 경로가 아니므로 탭이 아니라 링크로 둔다 |
 | 저장소 연결 (팀 메뉴) | `repo:Connect` | `trn:telos:mgmt:<team>:app/*` | 연결 요청 (`repo:Connect`). 결과는 GitOps PR 과 프로비저너 대조다 |
-| 구성원 (팀 메뉴) | `iam:Read` | `trn:telos:*:<team>:iam/*` [미결정: `iam` 리소스 타입 이름] | 구성원 변경 PR (`iam:ManageBinding`) |
+| 구성원 (팀 메뉴) | `iam:Read` | `trn:telos:*:<team>:iam/*` (타입 이름 `iam`, 2026-11-23 결정) | 구성원 변경 PR (`iam:ManageBinding`) |
 | 산출물·품질 (앱 상세 탭) | 테넌트에 선택 역할(`package-repository`, `code-quality`)이 켜져 있고 `artifact:Read`·`quality:Read` 허용 (§3.16) | `trn:telos:mgmt:<team>:app/<app>` | 게시 계정 발급 (`artifact:Publish`) |
 | 관측 (앱 상세 탭) | `observe:*` 중 하나 | `trn:telos:<env>:<team>:app/<app>` | 6단계. MVP 에서는 메뉴를 만들지 않는다 |
-| 운영 (최상위, 별도 영역) | `platform:*` | `trn:telos:*:*:platform/*` [미결정: 타입 이름] | 테넌트 목록과 대조 실행(프로비저너), 클러스터 등록. 사용자 앱 버튼과 섞지 않는다 |
+| 운영 (최상위, 별도 영역) | `platform:*` | `trn:telos:*:*:platform/*` (타입 이름 `platform`, 2026-11-23 결정) | 테넌트 목록과 대조 실행(프로비저너), 클러스터 등록. 사용자 앱 버튼과 섞지 않는다 |
 
 **버튼별 리소스와 환경 범위**
 
@@ -939,8 +945,8 @@ policies: ["team-developer"]
 | 승격 | `deploy:Promote` (대상 환경 TRN) | 해당 없음 (Alpha 는 CI 게시가 반영) | 같은 digest 승격 PR 생성 |
 | 런타임 로그 | `runtime:ReadLogs` | 팀 앱 네임스페이스 최근 로그 | 같음. Prod 로그를 막을지는 팀 정책에서 Deny 로 정한다 |
 
-- 버튼은 같은 화면이라도 환경 행마다 판정한다. 예: `team-developer` 는 Alpha·Beta 롤백 버튼이 켜지고 Prod 롤백 버튼은 꺼진다(§3.13.4 예시의 Prod Deny).
-- §3.13.4 예시대로면 `release-manager`·`team-admin` 도 `developer` 의 Prod 롤백 Deny 를 물려받는다. Prod 롤백 PR 을 누가 만들 수 있는지는 [미결정] 이다(6단계 Beta·Prod 등록 전 승인자 결정과 함께).
+- 버튼은 같은 화면이라도 환경 행마다 판정한다. 예: `developer` 는 Alpha·Beta 롤백 버튼이 켜지고 Prod 롤백 버튼은 꺼진다(Prod Allow 없음).
+- Prod 롤백 PR 은 `release-manager` 이상이 만든다 [확정] (2026-11-23). 병합 승인자는 보호 브랜치 규칙이 정하고, 6단계 Beta·Prod 등록 전에 정한다.
 
 **기본 역할별 허용 (§3.13.4 역할에서 파생)**
 
@@ -948,16 +954,16 @@ policies: ["team-developer"]
 |---|---|---|---|---|---|
 | `repo:Read`, `build:Read`, `deploy:Read`, `image:Read`, `runtime:Read` | 허용 | 허용 | 허용 | 허용 | 아니오 |
 | `build:Run`, `build:Cancel` | 아니오 | 허용 | 허용 | 허용 | 아니오 |
-| `deploy:Rollback` | 아니오 | Alpha·Beta 허용, Prod 거부 | `developer` 와 같음 | `developer` 와 같음 | 아니오 |
+| `deploy:Rollback` | 아니오 | Alpha·Beta 허용, Prod 없음 | Alpha·Beta·Prod 허용 (Beta·Prod 는 PR 까지) | `release-manager` 와 같음 | 아니오 |
 | `deploy:Promote` | 아니오 | 아니오 | 허용 (PR 까지) | 허용 (PR 까지) | 아니오 |
 | `runtime:ReadLogs` | 아니오 | 허용 | 허용 | 허용 | 아니오 |
-| `repo:Connect` | 아니오 | 아니오 | 아니오 | [미결정] (제안: 허용) | 아니오 |
-| `iam:Read`, `console:Read` | 허용 | [미결정] | [미결정] | [미결정] | 아니오 |
+| `repo:Connect` | 아니오 | 아니오 | 아니오 | 허용 | 아니오 |
+| `iam:Read`, `console:Read` | 허용 | 허용 (계층) | 허용 (계층) | 허용 (계층) | 아니오 |
 | `iam:ManageBinding` | 아니오 | 아니오 | 아니오 | 허용 (자기 팀 그룹 안) | 아니오 |
 | `platform:*` | 아니오 | 아니오 | 아니오 | 아니오 | 허용 |
 
 - `viewer` 의 `*:Read` 는 액션 이름이 `Read` 인 것만 맞는다. `runtime:ReadLogs` 는 포함되지 않는다. 로그는 별도 권한이다.
-- §3.13.4 의 `developer` 예시에는 `iam:Read`, `console:Read` 가 없다. 역할이 `viewer` 를 포함하는 계층인지, 바인딩에서 `viewer` 를 함께 거는지는 [미결정] 이다.
+- 표의 "(계층)" 은 하위 역할에서 물려받은 권한이다(§3.13.4 역할 계층).
 - `platform-operator` 는 사용자 앱 권한이 없다(§3.13.4). 운영자가 팀 앱 화면을 보려면 그 팀 바인딩이 따로 있어야 한다.
 
 **숨김과 비활성**
@@ -966,7 +972,7 @@ policies: ["team-developer"]
 |---|---|---|
 | 메뉴(제품)에 허용 액션이 하나도 없다 | 메뉴를 숨긴다 | 쓸 수 없는 기능을 늘어놓지 않는다 |
 | 리소스는 읽을 수 있고 그 버튼 액션만 없다 | 버튼을 보이되 비활성. 툴팁에 필요한 액션과 요청 경로("팀 관리자에게 `deploy:Promote` 요청") | 기능이 있다는 것과 권한을 얻는 방법을 알린다 |
-| 명시적 Deny 로 막혔다 (예: Prod 롤백) | 비활성. 툴팁은 "정책으로 막힘" 만 보이고 정책 이름은 감사 기록에만 둔다 | 정책 구조를 화면에 드러내지 않는다 |
+| 명시적 Deny 로 막혔다 (예: 팀 제한 정책이 Prod 로그를 막음) | 비활성. 툴팁은 "정책으로 막힘" 만 보이고 정책 이름은 감사 기록에만 둔다 | 정책 구조를 화면에 드러내지 않는다 |
 | 운영 메뉴, 다른 팀 리소스 | 숨긴다 (비활성으로도 보이지 않는다) | 존재 자체를 알릴 필요가 없다 |
 | 권한은 있으나 상태가 맞지 않다 (되돌릴 이전 정상 버전 없음, 빌드 진행 중) | 비활성. 툴팁에 상태 사유 | 권한 사유와 상태 사유를 구분해 보인다 |
 
@@ -979,13 +985,13 @@ policies: ["team-developer"]
   "code": "ACCESS_DENIED",
   "action": "deploy:Rollback",
   "resource": "trn:telos:prod:team-order:app/order-api",
-  "reason": "EXPLICIT_DENY",
+  "reason": "NO_MATCHING_POLICY",
   "requestId": "<요청 ID>"
 }
 ```
 
 - 화면은 거부를 오류 배너로 보이고 요청 ID 를 함께 보인다(운영자 문의 때 감사 기록을 찾는 열쇠). 자동 재시도하지 않는다. 403 을 받으면 권한 캐시를 버리고 다시 받아 버튼 상태를 맞춘다.
-- 다른 팀 리소스 요청은 존재를 알리지 않도록 404 로 돌려줄지 [미결정] 이다 (감사 기록에는 거부로 남긴다).
+- 다른 팀 리소스 요청은 존재를 알리지 않도록 **404** (`NOT_FOUND`) 로 돌려준다 [확정] (2026-11-23). 판정은 리소스 TRN 의 `<team>` 이 사용자 팀에 없을 때이고, 리소스가 실제로 없는 경우와 응답 본문·시간이 구분되지 않게 한다. 감사 기록에는 거부(`OTHER_TEAM`)로 남긴다. 403 은 자기 팀 리소스에서 액션이 허용되지 않을 때만 쓴다.
 
 **`GET /me/permissions` 응답 모양**
 
