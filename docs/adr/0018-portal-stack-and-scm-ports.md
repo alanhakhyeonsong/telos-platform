@@ -17,6 +17,7 @@ Spring Boot 3.5 는 2026-06-30 에 OSS 지원이 끝났다(상용 지원만 2032
 | BE | Kotlin + Spring Boot 4.1 |
 | 구조 | 헥사고날(Port & Adapter). 도메인은 도구·벤더 이름을 모른다 |
 | 빌드 | Gradle 멀티 모듈, 버전 카탈로그, 컨벤션 플러그인. 배포(실행) 모듈 구성과 이름은 별도로 정한다 |
+| 저장소 | `telos-portal` 하나에 BE 와 FE 를 둔다(모노레포). BE Gradle 은 루트, FE 는 `frontend/`(Vite). API 계약(OpenAPI)에서 FE 타입을 만든다. CI 는 경로별로 나눈다. 배포 형태(이미지 하나·둘)는 5-5 에서 정한다 (2026-11-23 결정) |
 | 레이어·이름 규칙 | `adapter → application → domain`, domain 은 프레임워크 import 금지, `*InPort`·`*OutPort`·`*UseCase`, 어댑터 패키지 `<기술>In`·`<기술>Out`. ArchUnit 으로 빌드 단계 강제 |
 | 도구 클라이언트 | 공통 모듈로 두고 레이어 규칙에서 뺀다. 업무 모듈 OutPort 어댑터가 쓴다 |
 | Git 작업 | `GitRepositoryOutPort` = JGit (clone, commit, push, revert) |

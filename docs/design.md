@@ -695,7 +695,7 @@ flowchart LR
 
 | 영역 | 선택 |
 |---|---|
-| FE | React + TypeScript |
+| FE | React + TypeScript. BE 와 같은 저장소 `telos-portal` 의 `frontend/` (모노레포, ADR 0018) |
 | BE | Kotlin + Spring Boot 4.1 (3.5 는 2026-06-30 OSS 지원 종료) |
 | 구조 | 헥사고날(Port & Adapter). 도메인(배포 기록, 정책 평가, 테넌트)은 도구·벤더를 모른다. 도구마다 Port 를 두고 어댑터로 구현한다 (§3.16 역할 계약을 코드로 옮긴 것) |
 | 빌드 | Gradle 멀티 모듈, 버전 카탈로그로 의존성 버전 중앙 관리, 공통 빌드 설정은 컨벤션 플러그인. 배포(실행) 모듈의 구성과 이름은 별도로 정한다 |
