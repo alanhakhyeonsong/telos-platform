@@ -640,7 +640,11 @@ flowchart LR
 | **배포 추적** | 커밋 하나의 여정: CI 성공 → GitOps 반영 → 배포 정상 | 아래 배포 기록을 모아 표시 | **5 (MVP 핵심)** |
 | 롤백 | "이전 정상 버전으로" 버튼 | GitOps 저장소에 revert 커밋(Alpha) 또는 PR(Beta·Prod) | 5 |
 | 이미지 | digest, 서명 여부, 취약점 요약 | Harbor API 조회 | 5 |
-| 런타임 상태 | Pod 상태, 이벤트, 최근 로그 | 대상 클러스터 읽기 전용 조회 (해당 팀 네임스페이스만) | 6 |
+| 런타임 상태 | Pod 상태, 이벤트, 최근 로그 | 대상 클러스터 읽기 전용 조회 (해당 팀 앱 네임스페이스 `app-<tenant>-*` 만). 로그는 `runtime:ReadLogs` 를 따로 요구한다 | 5 (MVP 포함, 2026-11-23 결정) |
+
+- 런타임 상태는 MVP 에 넣는다(2026-11-23 결정, 이전 안은 6단계). 포털은 클러스터에 쓰지 않는다는 원칙(§3.11.1)과 충돌하지 않는다. 포털 계정은 대상 클러스터 팀 앱 네임스페이스의 `pods`, `pods/log`, `events`, `deployments`, `replicasets` 읽기(`get`·`list`·`watch`)만 받는다(§3.11.4, §3.13.6). `pods/exec`, `pods/portforward`, Secret 읽기는 주지 않는다. [확정]
+- 로그는 앱이 남긴 개인정보·토큰이 섞일 수 있어 조회와 분리한다. 로그 화면은 `runtime:ReadLogs` 가 있어야 열리고, 요청마다 감사 기록을 남긴다. 한 번에 가져오는 양은 최근 줄 수와 바이트 상한으로 자르고(예: 500줄, 256 KiB), 포털 DB 에 로그를 저장하지 않는다. [제안]
+- 6단계 관측(Prometheus·Loki·Tempo 조회, `observe:*`)과는 다르다. MVP 런타임 상태는 Kubernetes API 의 현재 상태와 컨테이너 최근 로그만 보여 준다. [제안]
 
 #### 3.11.3 구조
 
@@ -680,7 +684,7 @@ flowchart LR
 |---|---|
 | 인가는 포털이 결정 | 포털 API가 매 요청마다 §3.13.4 정책을 평가한다(제품·액션·리소스). 일치하는 Allow가 없으면 거부한다. 메뉴 노출도 같은 정책에서 계산한다(§3.13.5) |
 | 도구별 계정 분리 | Jenkins(Job 실행·조회), GitHub App(GitOps 앱 경로 쓰기), Argo CD(읽기 전용 프로젝트 역할), Harbor(읽기 전용 robot), 대상 클러스터(팀 네임스페이스 읽기)를 각각 다른 계정으로 쓴다 |
-| 클러스터 쓰기 권한 없음 | 포털 계정은 어떤 대상 클러스터에도 쓰기 권한이 없다. 배포는 Git으로만 일어난다 |
+| 클러스터 쓰기 권한 없음 | 포털 계정은 어떤 대상 클러스터에도 쓰기 권한이 없다. 배포는 Git으로만 일어난다. 읽기도 팀 앱 네임스페이스의 런타임 상태 조회 대상(§3.13.6 의 pods, `pods/log`, events, deployments, replicasets)으로 좁힌다(§3.11.2). 다른 팀 네임스페이스 요청은 포털 평가기가 먼저 거부하고, 클러스터 RBAC 도 한 번 더 막는다 |
 | 비밀값 | 도구 계정 자격 증명은 OpenBao에서 받는다(동적·단기 우선). 포털 DB에는 저장하지 않는다 |
 | 사용자 자격 증명 | 사용자는 Keycloak 토큰 하나만 가진다. 도구 계정·토큰을 사용자에게 발급하거나 보여 주지 않는다 |
 | 감사 | 사용자 요청과 포털이 실행한 하위 호출을 같은 요청 ID로 기록한다 |
@@ -691,16 +695,33 @@ flowchart LR
 
 - 새 저장소 `telos-portal` 에서 개발한다. [제안]
 - 포털 자체도 Telos 파이프라인으로 빌드해 Management에 배포한다. 플랫폼이 자기 앱을 같은 경로로 배포해 보는 첫 사례가 된다. 포털이 배포 경로 밖에 있으므로 순환 의존은 생기지 않는다.
+- 배포 형태 [확정] (2026-11-23 결정, ADR 0018): BE 와 FE 를 **별도 이미지**로 만들고 따로 배포한다.
+
+| 이미지 | 내용 | 실행 |
+|---|---|---|
+| `portal-api` | Spring Boot 실행 jar (BE, 포털 API·BFF) | 비루트, readiness·liveness probe, 자체 Service |
+| `portal-web` | `frontend/` 빌드 결과 정적 파일(HTML·JS·CSS) | nginx 계열 비루트 이미지로 정적 파일만 서빙, 자체 Service. 이미지 안에 비밀값·환경별 설정을 넣지 않는다 |
+
+- 별도 이미지로 두는 이유: FE 변경이 BE 재기동을 부르지 않고, 두 이미지의 취약점 표면(JRE 대 nginx)과 자원 요구가 다르며, 저장소 CI 를 경로별로 나눈 것(ADR 0018)과 맞는다. 두 이미지 모두 같은 서명·검증 경로(§3.8)를 탄다.
+- 같은 소스 커밋에서 만든 두 이미지를 한 배포 단위로 묶을지(같은 앱 차트 values 에 digest 두 개)와 API 호환 범위는 5-5 에서 정한다. [미결정]
+- 브라우저가 API 에 닿는 길 [미결정]:
+
+| 선택지 | 내용 | 고를 기준 |
+|---|---|---|
+| A. 같은 호스트 경로 분기 | Gateway HTTPRoute 가 `/api/*` 는 `portal-api`, 나머지는 `portal-web` 으로 보낸다. 토큰은 브라우저가 들고 API 를 직접 부른다 | 구성이 가장 단순하고 CORS 가 없다. 브라우저에 access token 을 두는 것을 받아들일 때 |
+| B. BFF 경유 세션 | `portal-api` 가 OIDC 로그인을 맡고 브라우저에는 HttpOnly 세션 쿠키만 준다. 경로 분기는 A 와 같다 | 브라우저에 토큰을 두지 않으려 할 때(권장 방향). 세션 저장소와 CSRF 방어가 필요하다 |
+| C. 서로 다른 호스트 | `portal.<domain>` 과 `api.portal.<domain>` | 외부 자동화(팀 서비스 계정)가 API 호스트를 따로 써야 할 때. CORS 와 쿠키 범위 설정이 늘어난다 |
+
 - 구현 기술 [확정] ([ADR 0018](adr/0018-portal-stack-and-scm-ports.md)):
 
 | 영역 | 선택 |
 |---|---|
-| FE | React + TypeScript. BE 와 같은 저장소 `telos-portal` 의 `frontend/` (모노레포, ADR 0018) |
+| FE | React + TypeScript. BE 와 같은 저장소 `telos-portal` 의 `frontend/` (모노레포, ADR 0018). 배포는 BE 와 다른 정적 파일 이미지 `portal-web` (2026-11-23 결정) |
 | BE | Kotlin + Spring Boot 4.1 (3.5 는 2026-06-30 OSS 지원 종료) |
 | 구조 | 헥사고날(Port & Adapter). 도메인(배포 기록, 정책 평가, 테넌트)은 도구·벤더를 모른다. 도구마다 Port 를 두고 어댑터로 구현한다 (§3.16 역할 계약을 코드로 옮긴 것) |
 | 빌드 | Gradle 멀티 모듈, 버전 카탈로그로 의존성 버전 중앙 관리, 공통 빌드 설정은 컨벤션 플러그인. 배포(실행) 모듈의 구성과 이름은 별도로 정한다 |
 | 레이어 규칙 | 의존 방향 `adapter → application → domain`. domain 은 Spring·JPA 를 import 하지 않는다. application 은 adapter 를 참조하지 않는다. 패키지 순환 금지. ArchUnit 으로 빌드 단계에서 강제하고 위반 시 빌드 실패 |
-| 패키지·이름 규칙 | `application/<기능>/port/inbound` 의 `*InPort`, `port/outbound` 의 `*OutPort`(OutPort 는 InPort 를 의존하지 않는다), `service` 의 공개 클래스는 `*UseCase`(분리한 협력 컴포넌트는 `service/components`), `domain/<기능>/{model, vo, enums}`, 어댑터는 `adapter/<기능>/<기술>In`·`<기술>Out`(예: `restIn`, `jgitOut`, `githubOut`) |
+| 패키지·이름 규칙 | 포트는 `application/port/inbound/<기능>` 의 `*InPort`, `application/port/outbound/<기능>` 의 `*OutPort` 와 그 포트가 주고받는 모델(OutPort 는 InPort 를 의존하지 않는다). `service` 의 공개 클래스는 `*UseCase`, 대조 단계는 `service/step`, 단계가 함께 쓰는 보조는 `service/support`. `domain/{model, exception}`. 어댑터는 `adapter/<기능>/<기술>In`·`<기술>Out`(예: `restIn`, `jgitOut`, `githubOut`)이고 나가는 어댑터의 `<기능>` 은 outbound 포트의 `<기능>` 과 같다. 상세와 파일 배치는 `telos-portal/CLAUDE.md` (2026-11-23) |
 | 도구 클라이언트 | 도구 API 클라이언트(Jenkins, Argo CD, Harbor, OpenBao, Keycloak, Git 벤더)는 공통 모듈로 두고 레이어 규칙 대상에서 뺀다. 업무 모듈의 OutPort 어댑터가 이 클라이언트를 쓴다 |
 | Git 작업 | `GitRepositoryOutPort` 를 JGit 으로 구현한다(clone, commit, push, revert). 벤더 중립 |
 | SCM 벤더 API | `ScmVendorOutPort` 를 GitHub·GitLab·Gitea 어댑터로 구현한다(PR·MR 생성, 웹훅 서명 검증, 읽기 자격 증명 발급, 저장소 생성·연결 확인). JGit 은 Git 프로토콜만 다루므로 이 부분을 대신하지 못한다 |
@@ -885,17 +906,119 @@ policies: ["team-developer"]
 
 #### 3.13.5 포털 제품 RBAC (메뉴·버튼)
 
-메뉴 권한을 별도 표로 두지 않고 §3.13.4 정책에서 계산한다. [제안]
+메뉴 권한을 별도 표로 두지 않고 §3.13.4 정책에서 계산한다. 아래 표는 정책에서 화면을 어떻게 파생하는지 정한 규칙이고, 권한을 새로 주는 표가 아니다. [제안] (상세안 2026-11-23)
 
-| 화면 요소 | 보이는 조건 |
+**원칙**
+
+- 포털 UI 는 `GET /me/permissions` 결과를 화면에만 쓴다. **인가는 매 API 요청에서 다시 평가한다.** 메뉴 숨김과 버튼 비활성은 보안 통제가 아니다. [확정]
+- 화면 요소 하나는 (액션, 리소스 TRN) 한 쌍에 묶는다. 같은 버튼이 환경마다 다른 리소스를 가리키면 환경마다 따로 판정한다.
+- 리소스 TRN 의 클러스터 부분은 그 리소스가 실제로 있는 클러스터다. 앱 배포·런타임은 대상 클러스터(`alpha`, `beta`, `prod` 의 `CLUSTER_ID`), 빌드·이미지·저장소 연결은 Management(`mgmt`, Jenkins·Harbor·GitHub App 이 있는 곳)다. [제안]
+
+**메뉴 트리와 필요한 액션**
+
+| 메뉴 (위치) | 보이는 조건 | 리소스 TRN | 안의 버튼 (필요한 액션) |
+|---|---|---|---|
+| 앱 목록 (첫 화면) | 로그인한 사용자 | 사용자 팀의 `app/*` | 앱 행은 그 앱 TRN 에 `*:Read` 계열 액션이 하나라도 허용될 때만 보인다 |
+| 앱 상세 > 배포 추적 (기본 탭) | `deploy:Read` | `trn:telos:<env>:<team>:app/<app>` (환경마다) | 롤백 (`deploy:Rollback`), 승격 (`deploy:Promote`, 승격 대상 환경 TRN) |
+| 앱 상세 > 빌드 | `build:Read` | `trn:telos:mgmt:<team>:app/<app>` | 실행 (`build:Run`), 중단 (`build:Cancel`), 로그 보기 (`build:Read`) |
+| 앱 상세 > 이미지 | `image:Read` | `trn:telos:mgmt:<team>:app/<app>` | 없음 (digest, 서명, 취약점 요약 조회) |
+| 앱 상세 > 런타임 | `runtime:Read` | `trn:telos:<env>:<team>:app/<app>` | 로그 탭 (`runtime:ReadLogs`). Pod 재시작·exec 같은 쓰기 버튼은 두지 않는다 (§3.11.1) |
+| 앱 상세 > 도구 진단 링크 | `console:Read` | `trn:telos:*:<team>:console/<tool>` | 팀이 `developer-viewer` 를 연 도구만 (§3.13.8). 주 경로가 아니므로 탭이 아니라 링크로 둔다 |
+| 저장소 연결 (팀 메뉴) | `repo:Connect` | `trn:telos:mgmt:<team>:app/*` | 연결 요청 (`repo:Connect`). 결과는 GitOps PR 과 프로비저너 대조다 |
+| 구성원 (팀 메뉴) | `iam:Read` | `trn:telos:*:<team>:iam/*` [미결정: `iam` 리소스 타입 이름] | 구성원 변경 PR (`iam:ManageBinding`) |
+| 산출물·품질 (앱 상세 탭) | 테넌트에 선택 역할(`package-repository`, `code-quality`)이 켜져 있고 `artifact:Read`·`quality:Read` 허용 (§3.16) | `trn:telos:mgmt:<team>:app/<app>` | 게시 계정 발급 (`artifact:Publish`) |
+| 관측 (앱 상세 탭) | `observe:*` 중 하나 | `trn:telos:<env>:<team>:app/<app>` | 6단계. MVP 에서는 메뉴를 만들지 않는다 |
+| 운영 (최상위, 별도 영역) | `platform:*` | `trn:telos:*:*:platform/*` [미결정: 타입 이름] | 테넌트 목록과 대조 실행(프로비저너), 클러스터 등록. 사용자 앱 버튼과 섞지 않는다 |
+
+**버튼별 리소스와 환경 범위**
+
+| 버튼 | 액션 | Alpha | Beta·Prod |
+|---|---|---|---|
+| 빌드 실행·중단 | `build:Run`, `build:Cancel` | 환경과 무관 (`mgmt` TRN) | 같음 |
+| 롤백 | `deploy:Rollback` | 즉시 revert 커밋. 버튼 문구 "이전 정상 버전으로 되돌리기" | revert PR 생성까지. 병합은 보호 브랜치 승인자. 버튼 문구 "롤백 PR 만들기" |
+| 승격 | `deploy:Promote` (대상 환경 TRN) | 해당 없음 (Alpha 는 CI 게시가 반영) | 같은 digest 승격 PR 생성 |
+| 런타임 로그 | `runtime:ReadLogs` | 팀 앱 네임스페이스 최근 로그 | 같음. Prod 로그를 막을지는 팀 정책에서 Deny 로 정한다 |
+
+- 버튼은 같은 화면이라도 환경 행마다 판정한다. 예: `team-developer` 는 Alpha·Beta 롤백 버튼이 켜지고 Prod 롤백 버튼은 꺼진다(§3.13.4 예시의 Prod Deny).
+- §3.13.4 예시대로면 `release-manager`·`team-admin` 도 `developer` 의 Prod 롤백 Deny 를 물려받는다. Prod 롤백 PR 을 누가 만들 수 있는지는 [미결정] 이다(6단계 Beta·Prod 등록 전 승인자 결정과 함께).
+
+**기본 역할별 허용 (§3.13.4 역할에서 파생)**
+
+| 액션 | `viewer` | `developer` | `release-manager` | `team-admin` | `platform-operator` |
+|---|---|---|---|---|---|
+| `repo:Read`, `build:Read`, `deploy:Read`, `image:Read`, `runtime:Read` | 허용 | 허용 | 허용 | 허용 | 아니오 |
+| `build:Run`, `build:Cancel` | 아니오 | 허용 | 허용 | 허용 | 아니오 |
+| `deploy:Rollback` | 아니오 | Alpha·Beta 허용, Prod 거부 | `developer` 와 같음 | `developer` 와 같음 | 아니오 |
+| `deploy:Promote` | 아니오 | 아니오 | 허용 (PR 까지) | 허용 (PR 까지) | 아니오 |
+| `runtime:ReadLogs` | 아니오 | 허용 | 허용 | 허용 | 아니오 |
+| `repo:Connect` | 아니오 | 아니오 | 아니오 | [미결정] (제안: 허용) | 아니오 |
+| `iam:Read`, `console:Read` | 허용 | [미결정] | [미결정] | [미결정] | 아니오 |
+| `iam:ManageBinding` | 아니오 | 아니오 | 아니오 | 허용 (자기 팀 그룹 안) | 아니오 |
+| `platform:*` | 아니오 | 아니오 | 아니오 | 아니오 | 허용 |
+
+- `viewer` 의 `*:Read` 는 액션 이름이 `Read` 인 것만 맞는다. `runtime:ReadLogs` 는 포함되지 않는다. 로그는 별도 권한이다.
+- §3.13.4 의 `developer` 예시에는 `iam:Read`, `console:Read` 가 없다. 역할이 `viewer` 를 포함하는 계층인지, 바인딩에서 `viewer` 를 함께 거는지는 [미결정] 이다.
+- `platform-operator` 는 사용자 앱 권한이 없다(§3.13.4). 운영자가 팀 앱 화면을 보려면 그 팀 바인딩이 따로 있어야 한다.
+
+**숨김과 비활성**
+
+| 상황 | 화면 처리 | 이유 |
+|---|---|---|
+| 메뉴(제품)에 허용 액션이 하나도 없다 | 메뉴를 숨긴다 | 쓸 수 없는 기능을 늘어놓지 않는다 |
+| 리소스는 읽을 수 있고 그 버튼 액션만 없다 | 버튼을 보이되 비활성. 툴팁에 필요한 액션과 요청 경로("팀 관리자에게 `deploy:Promote` 요청") | 기능이 있다는 것과 권한을 얻는 방법을 알린다 |
+| 명시적 Deny 로 막혔다 (예: Prod 롤백) | 비활성. 툴팁은 "정책으로 막힘" 만 보이고 정책 이름은 감사 기록에만 둔다 | 정책 구조를 화면에 드러내지 않는다 |
+| 운영 메뉴, 다른 팀 리소스 | 숨긴다 (비활성으로도 보이지 않는다) | 존재 자체를 알릴 필요가 없다 |
+| 권한은 있으나 상태가 맞지 않다 (되돌릴 이전 정상 버전 없음, 빌드 진행 중) | 비활성. 툴팁에 상태 사유 | 권한 사유와 상태 사유를 구분해 보인다 |
+
+**거부 응답과 화면**
+
+- API 는 403 과 아래 본문을 돌려주고 감사 기록에 남긴다. 사유는 `EXPLICIT_DENY`(일치한 Deny) 또는 `NO_MATCHING_POLICY`(일치 정책 없음) 둘이다. 일치한 정책 이름은 응답에 넣지 않고 감사 기록에만 둔다.
+
+```json
+{
+  "code": "ACCESS_DENIED",
+  "action": "deploy:Rollback",
+  "resource": "trn:telos:prod:team-order:app/order-api",
+  "reason": "EXPLICIT_DENY",
+  "requestId": "<요청 ID>"
+}
+```
+
+- 화면은 거부를 오류 배너로 보이고 요청 ID 를 함께 보인다(운영자 문의 때 감사 기록을 찾는 열쇠). 자동 재시도하지 않는다. 403 을 받으면 권한 캐시를 버리고 다시 받아 버튼 상태를 맞춘다.
+- 다른 팀 리소스 요청은 존재를 알리지 않도록 404 로 돌려줄지 [미결정] 이다 (감사 기록에는 거부로 남긴다).
+
+**`GET /me/permissions` 응답 모양**
+
+- 요청: `GET /me/permissions?resource=<TRN>&resource=<TRN>...` (화면에 보이는 리소스를 한 번에). 리소스를 빼면 메뉴 계산용 제품 요약만 준다.
+
+```json
+{
+  "subject": "<Keycloak sub>",
+  "teams": ["team-order"],
+  "policyRevision": "<telos-gitops iam/ 커밋 SHA>",
+  "ttlSeconds": 60,
+  "products": { "repo": true, "build": true, "deploy": true, "image": true, "runtime": true, "iam": true, "platform": false },
+  "resources": [
+    {
+      "resource": "trn:telos:alpha:team-order:app/order-api",
+      "allowed": ["deploy:Read", "deploy:Rollback", "runtime:Read", "runtime:ReadLogs"],
+      "denied": ["deploy:Promote"]
+    }
+  ]
+}
+```
+
+- `allowed` 는 화면에 있는 버튼 액션만 판정한 결과다(전체 액션 목록을 펼치지 않는다). `denied` 는 버튼 비활성 툴팁용이며 사유를 담지 않는다.
+
+**캐시와 갱신 시점**
+
+| 계층 | 규칙 |
 |---|---|
-| 메뉴 (빌드, 배포, 이미지, 런타임, 관측, 구성원) | 해당 제품에 허용된 액션이 하나라도 있다 |
-| 버튼 (실행, 롤백, 승격) | 그 리소스에 그 액션이 허용된다 |
-| 앱 목록 | 사용자 팀의 리소스 중 `*:Read` 가 허용된 것 |
-| 운영 메뉴 | `platform:*` 허용 (운영자) |
-
-- 포털 UI는 `GET /me/permissions?resource=<TRN>` 으로 허용 액션 목록을 받아 화면에만 쓴다. **인가는 매 API 요청에서 다시 평가한다.** 메뉴 숨김은 보안 통제가 아니다.
-- 거부 응답은 403과 거부 사유(일치한 Deny 또는 일치 정책 없음)를 돌려주고 감사 기록에 남긴다.
+| 서버 평가기 | 정책 파일을 메모리에 둔다(§3.13.4). 권한 응답은 매 요청 계산하고 따로 캐시하지 않는다 |
+| 브라우저 | 응답을 메모리에만 둔다(`localStorage` 금지). `ttlSeconds` 가 지나면 다음 화면 전환 때 다시 받는다 |
+| 정책 변경 | 모든 API 응답 헤더에 `X-Telos-Policy-Revision` 을 넣는다. 캐시의 `policyRevision` 과 다르면 다시 받는다 |
+| 팀 구성원 변경 | Keycloak 그룹은 토큰에 실리므로 다음 토큰 갱신(access 10분, §3.13.2) 때 반영된다. 최대 지연은 access 토큰 수명이다 |
+| 즉시 다시 받기 | 로그인·토큰 갱신, 팀 전환, 403 수신 |
 
 #### 3.13.6 Kubernetes RBAC
 
@@ -1692,7 +1815,7 @@ Prometheus 3.x, Loki 3.x, Tempo 모두 OTLP를 직접 받으므로 위 스택은
 | 2 | Jenkins, Kubernetes Plugin, GitHub 연동 | 정상·실패 빌드 모두 Agent가 회수된다. 두 번째 동시 요청은 한도에 따라 대기한다. Agent에서 대상 클러스터 접근이 막힌다 |
 | 3 | 테스트, 이미지 빌드, Harbor | 성공한 소스 SHA에 대응하는 index digest를 Harbor에 기록하고 Alpha 의 테넌트 앱 네임스페이스가 그 테넌트 pull robot(imagePullSecret)으로 pull한다. 테스트 실패 시 GitOps 변경이 없다. 메모리 재측정 |
 | 4 | GitOps 저장소, Argo CD, **AppProject 먼저**, 범위 제한 클러스터 등록, Alpha 앱 | 소스 변경 한 건으로 Alpha 응답이 바뀐다. Git revert로 이전 digest 복귀를 확인한다. `tenant-<tenant>` 프로젝트로 클러스터 범위 리소스와 표준 차트 밖 kind 생성이 거부된다 |
-| 5 | 서명·검증, 인증·비밀 관리, Telos 포털 MVP | 서명 없는 이미지가 Alpha에서 거부된다. 사용자가 **OSS 도구 화면에 들어가지 않고 포털에서만** 저장소 연결, 빌드, 배포 추적, 롤백 요청을 끝낸다. 허용되지 않은 앱·환경 요청은 거부된다. 팀 단위 도구 설정을 프로비저너가 넘겨받고 임시 Ansible 팀 단위 역할을 삭제한다 |
+| 5 | 서명·검증, 인증·비밀 관리, Telos 포털 MVP | 서명 없는 이미지가 Alpha에서 거부된다. 사용자가 **OSS 도구 화면에 들어가지 않고 포털에서만** 저장소 연결, 빌드, 배포 추적, 롤백 요청, 런타임 상태(Pod·이벤트·최근 로그) 확인을 끝낸다. 허용되지 않은 앱·환경 요청은 거부되고, 메뉴·버튼이 §3.13.5 규칙대로 숨김·비활성된다. 포털은 BE·FE 별도 이미지로 같은 파이프라인을 거쳐 Management 에 배포된다. 팀 단위 도구 설정을 프로비저너가 넘겨받고 임시 Ansible 팀 단위 역할을 삭제한다 |
 | 6 | 드리프트 알림, 캐시, 관측, 백업 복구 | 수동 변경이 알림과 기록으로 남는다. 캐시 전후 시간, 대기열, 백업 복구 시간을 기록한다. 메모리 재측정. Beta·Prod 등록 전에 승인자·권한·RTO·RPO를 정한다 |
 
 ### 7.2 Runbook
