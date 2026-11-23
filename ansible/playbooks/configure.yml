@@ -43,6 +43,17 @@
         redirectUris:
           - http://localhost:8250/oidc/callback
           - "https://openbao.ops.{{ telos_domain }}/ui/vault/auth/oidc/oidc/callback"
+      # 포털 BFF (5-5, design.md §3.11.5). portal-api 가 code + PKCE 로 로그인하고 브라우저에는 세션 쿠키만 준다.
+      # namespace 는 배포(P7) 전이라 두지 않는다. 로컬 개발 주소는 profiles/<프로필>/portal.yaml localDevPort
+      - clientId: telos-portal
+        kvPath: platform/portal/oidc
+        rootUrl: "https://portal.{{ telos_domain }}"
+        redirectUris:
+          - "https://portal.{{ telos_domain }}/login/oauth2/code/keycloak"
+          - "http://127.0.0.1:{{ (telos_portal | default({})).localDevPort | default(18080) }}/login/oauth2/code/keycloak"
+        postLogoutRedirectUris:
+          - "https://portal.{{ telos_domain }}/*"
+          - "http://127.0.0.1:{{ (telos_portal | default({})).localDevPort | default(18080) }}/*"
       # ops Gateway 앞단 SSO (5-3c, Envoy Gateway SecurityPolicy). 보호 라우트마다 /oauth2/callback
       - clientId: ops-gateway
         kvPath: platform/ingress-gateway/oidc
@@ -102,6 +113,21 @@
         path: "{{ telos_state_dir }}/secrets/keycloak-client-telos-provisioner"
         mode: "0600"
       when: telos_capabilities['identity'].enabled | default(false)
+    # 포털 CI 엔진 도구 계정 client secret (5-5, ADR 0017). Keycloak client(identity_keycloak_baseline)와 KV 이관(secrets_handoff)이 같은 값을 쓴다
+    - name: 포털 도구 계정 client secret 파일 (없으면 생성)
+      ansible.builtin.set_fact:
+        telos_portal_kc_secret_created: >-
+          {{ lookup('ansible.builtin.password', telos_state_dir ~ '/secrets/keycloak-client-' ~ item,
+                    length=40, chars=['ascii_letters', 'digits']) | length > 0 }}
+      loop: [telos-portal-ci-read, telos-portal-ci-run, telos-portal-cd-read]
+      when: telos_capabilities['identity'].enabled | default(false)
+      no_log: true
+    - name: 포털 도구 계정 client secret 파일 권한 0600
+      ansible.builtin.file:
+        path: "{{ telos_state_dir }}/secrets/keycloak-client-{{ item }}"
+        mode: "0600"
+      loop: [telos-portal-ci-read, telos-portal-ci-run, telos-portal-cd-read]
+      when: telos_capabilities['identity'].enabled | default(false)
     - name: 운영자 사용자 목록 (profiles/<프로필>/operators.yaml, 5-3d)
       ansible.builtin.set_fact:
         telos_operators: >-
@@ -111,6 +137,11 @@
       ansible.builtin.set_fact:
         telos_provisioner: >-
           {{ lookup('ansible.builtin.file', playbook_dir ~ '/../../profiles/' ~ telos_profile ~ '/provisioner.yaml', errors='ignore')
+             | default('', true) | from_yaml | default({}, true) }}
+    - name: 포털 프로필 설정 (profiles/<프로필>/portal.yaml, 5-5)
+      ansible.builtin.set_fact:
+        telos_portal: >-
+          {{ lookup('ansible.builtin.file', playbook_dir ~ '/../../profiles/' ~ telos_profile ~ '/portal.yaml', errors='ignore')
              | default('', true) | from_yaml | default({}, true) }}
     - name: 대상 클러스터 (인벤토리 role=target)
       ansible.builtin.set_fact:

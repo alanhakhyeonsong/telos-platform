@@ -1,0 +1,13 @@
+# 포털 프로필 설정 (5-5, design.md §3.11, ADR 0018). 비밀값은 두지 않는다.
+# 비밀값(DB 비밀번호, OIDC client secret)은 make configure 가 프로필 상태 디렉토리(0600)에 만들고 OpenBao kv/platform/portal/* 로 옮긴다
+enabled: true
+# 로컬 개발 실행(운영자 Mac)의 BFF 주소. Keycloak redirect URI 에 들어가므로 고정 포트다 (P2~P6, Management 배포는 P7)
+localDevPort: 18080
+# 테넌트 GitOps 저장소 쓰기용 GitHub App (5-5 P1). 롤백 커밋·PR, 저장소 연결 PR. 권한 contents·pull_requests 쓰기, metadata 읽기.
+# 저장소마다 "Only select repositories" 로 사람이 설치한다 (ADR 0022 와 같은 방식). 설치 ID 는 두지 않는다
+sourceControl:
+  github:
+    appId: 5889418
+    appSlug: telos-portal-local
+    # $TELOS_STATE_DIR 기준 상대 경로. OpenBao kv/platform/portal/source-control 로 옮긴다
+    privateKeyFile: secrets/github-app-telos-portal-local.pem

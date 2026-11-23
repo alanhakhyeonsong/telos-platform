@@ -10,6 +10,23 @@ identity_keycloak_baseline_groups:
   - telos-viewers
   - telos-operators
 
+# 기계 그룹 (5-5). 포털 도구 계정(Keycloak 서비스 계정)이 속하고 도구 권한 매핑에 쓴다. 사람은 넣지 않는다.
+# 운영자 그룹과 따로 둔다: 운영자 그룹 목록은 OpenBao 운영자 로그인 조건(bound_claims)에도 쓰인다
+identity_keycloak_baseline_machine_groups:
+  - telos-portal-ci-read
+  - telos-portal-ci-run
+  - telos-portal-cd-read
+# 시스템 그룹 = 운영자 + 기계. 이 역할이 만들고, 프로비저너는 관리하지 못한다 (FGAP v2 NEGATIVE 정책)
+identity_keycloak_baseline_system_groups: "{{ identity_keycloak_baseline_groups + identity_keycloak_baseline_machine_groups }}"
+
+# 포털 도구 계정 (5-5, ADR 0017: 도구당 조회·실행 분리). Keycloak 서비스 계정(client_credentials)이고,
+# 도구는 토큰의 aud 로 받을지 정하고 groups(기계 그룹)로 권한을 매핑한다. 도구에 장기 토큰을 저장하지 않는다
+#   ci-engine (Jenkins JWT Auth Filter, aud jenkins-api), gitops-cd (Argo CD OIDC allowedAudiences, aud argocd-api)
+identity_keycloak_baseline_portal_tool_clients:
+  - { clientId: telos-portal-ci-read, group: telos-portal-ci-read, audience: jenkins-api }
+  - { clientId: telos-portal-ci-run, group: telos-portal-ci-run, audience: jenkins-api }
+  - { clientId: telos-portal-cd-read, group: telos-portal-cd-read, audience: argocd-api }
+
 # 토큰·세션 수명 (design.md §3.13.2: access 10분, 세션 8시간)
 identity_keycloak_baseline_access_token_lifespan: 600
 identity_keycloak_baseline_sso_session_idle_timeout: 28800

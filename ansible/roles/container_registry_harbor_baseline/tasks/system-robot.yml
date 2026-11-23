@@ -1,0 +1,117 @@
+# 시스템 robot 하나 (main.yml 이 container_registry_harbor_baseline_system_robots 로 반복한다).
+# 권한은 resource:action 목록이고, 시스템 권한(project:create 등)과 모든 프로젝트("*") 권한을 나눠 준다.
+# Harbor 는 robot 비밀값을 다시 보여주지 않으므로 상태 디렉토리 파일(harbor-robot-<이름>, 0600)이 없으면 재발급한다
+- name: "시스템 robot 현재 값: {{ container_registry_harbor_baseline_robot_spec.name }}"
+  ansible.builtin.uri:
+    url: "{{ container_registry_harbor_baseline_api }}/robots?page_size=100"
+    url_username: admin
+    url_password: "{{ container_registry_harbor_baseline_password }}"
+    force_basic_auth: true
+    return_content: true
+  register: container_registry_harbor_baseline_robots
+
+- name: "시스템 robot 기대 값: {{ container_registry_harbor_baseline_robot_spec.name }}"
+  ansible.builtin.set_fact:
+    container_registry_harbor_baseline_robot: >-
+      {{ container_registry_harbor_baseline_robots.json | default([], true)
+         | selectattr('name', 'equalto', 'robot$' ~ container_registry_harbor_baseline_robot_spec.name) | list | first | default({}) }}
+    # 시스템 권한이 없는 robot 은 system 항목을 두지 않는다
+    container_registry_harbor_baseline_robot_permissions: >-
+      {%- set perms = [] -%}
+      {%- for kind, ns, acc in [('system', '/', container_registry_harbor_baseline_robot_spec.systemAccess),
+                                ('project', '*', container_registry_harbor_baseline_robot_spec.projectAccess)] -%}
+      {%- if acc | length > 0 -%}
+      {%- set out = [] -%}
+      {%- for x in acc -%}{%- set _ = out.append({'resource': x.split(':')[0], 'action': x.split(':')[1]}) -%}{%- endfor -%}
+      {%- set _ = perms.append({'kind': kind, 'namespace': ns, 'access': out}) -%}
+      {%- endif -%}
+      {%- endfor -%}{{ perms }}
+    container_registry_harbor_baseline_robot_secret_file: >-
+      {{ telos_state_dir }}/secrets/harbor-robot-{{ container_registry_harbor_baseline_robot_spec.name }}
+
+- name: "시스템 robot 비밀값 파일: {{ container_registry_harbor_baseline_robot_spec.name }}"
+  ansible.builtin.stat:
+    path: "{{ container_registry_harbor_baseline_robot_secret_file }}"
+  register: container_registry_harbor_baseline_robot_secret_stat
+
+- name: "시스템 robot 생성: {{ container_registry_harbor_baseline_robot_spec.name }}"
+  ansible.builtin.uri:
+    url: "{{ container_registry_harbor_baseline_api }}/robots"
+    method: POST
+    body_format: json
+    body:
+      name: "{{ container_registry_harbor_baseline_robot_spec.name }}"
+      description: "{{ container_registry_harbor_baseline_robot_spec.description }}. telos-managed by=ansible"
+      level: system
+      duration: -1
+      disable: false
+      permissions: "{{ container_registry_harbor_baseline_robot_permissions }}"
+    url_username: admin
+    url_password: "{{ container_registry_harbor_baseline_password }}"
+    force_basic_auth: true
+    status_code: [201]
+    return_content: true
+  register: container_registry_harbor_baseline_robot_created
+  when: container_registry_harbor_baseline_robot == {}
+  changed_when: true
+  no_log: true
+
+- name: "시스템 robot 권한 비교: {{ container_registry_harbor_baseline_robot_spec.name }}"
+  ansible.builtin.set_fact:
+    container_registry_harbor_baseline_robot_drift: >-
+      {%- set want = [] -%}{%- set have = [] -%}
+      {%- for p in container_registry_harbor_baseline_robot_permissions -%}{%- for a in p.access -%}
+      {%- set _ = want.append(p.kind ~ '|' ~ p.namespace ~ '|' ~ a.resource ~ ':' ~ a.action) -%}{%- endfor -%}{%- endfor -%}
+      {%- for p in container_registry_harbor_baseline_robot.permissions | default([]) -%}{%- for a in p.access -%}
+      {%- set _ = have.append(p.kind ~ '|' ~ p.namespace ~ '|' ~ a.resource ~ ':' ~ a.action) -%}{%- endfor -%}{%- endfor -%}
+      {{ (want | sort) != (have | sort) or (container_registry_harbor_baseline_robot.disable | default(false)) }}
+  when: container_registry_harbor_baseline_robot != {}
+
+- name: "시스템 robot 권한 갱신 (다를 때만): {{ container_registry_harbor_baseline_robot_spec.name }}"
+  ansible.builtin.uri:
+    url: "{{ container_registry_harbor_baseline_api }}/robots/{{ container_registry_harbor_baseline_robot.id }}"
+    method: PUT
+    body_format: json
+    body:
+      name: "{{ container_registry_harbor_baseline_robot.name }}"
+      description: "{{ container_registry_harbor_baseline_robot.description }}"
+      level: system
+      duration: -1
+      disable: false
+      permissions: "{{ container_registry_harbor_baseline_robot_permissions }}"
+    url_username: admin
+    url_password: "{{ container_registry_harbor_baseline_password }}"
+    force_basic_auth: true
+    status_code: [200]
+  when: container_registry_harbor_baseline_robot != {} and container_registry_harbor_baseline_robot_drift | bool
+  changed_when: true
+
+# Harbor 는 비밀값을 다시 보여주지 않는다. 파일이 없으면 재발급한다 (교체도 파일을 지우고 make configure)
+- name: "시스템 robot 비밀값 재발급 (파일 없을 때만): {{ container_registry_harbor_baseline_robot_spec.name }}"
+  ansible.builtin.uri:
+    url: "{{ container_registry_harbor_baseline_api }}/robots/{{ container_registry_harbor_baseline_robot.id }}"
+    method: PATCH
+    body_format: json
+    body: { secret: "" }
+    url_username: admin
+    url_password: "{{ container_registry_harbor_baseline_password }}"
+    force_basic_auth: true
+    status_code: [200]
+    return_content: true
+  register: container_registry_harbor_baseline_robot_refreshed
+  when: container_registry_harbor_baseline_robot != {} and not container_registry_harbor_baseline_robot_secret_stat.stat.exists
+  changed_when: true
+  no_log: true
+
+- name: "시스템 robot 비밀값 저장 (0600): {{ container_registry_harbor_baseline_robot_spec.name }}"
+  ansible.builtin.copy:
+    dest: "{{ container_registry_harbor_baseline_robot_secret_file }}"
+    content: >-
+      {{ (container_registry_harbor_baseline_robot_created.json.secret
+          if (container_registry_harbor_baseline_robot_created is not skipped)
+          else container_registry_harbor_baseline_robot_refreshed.json.secret) }}
+    mode: "0600"
+  when: >-
+    (container_registry_harbor_baseline_robot_created is not skipped)
+    or (container_registry_harbor_baseline_robot_refreshed is not skipped)
+  no_log: true

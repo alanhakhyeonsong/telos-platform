@@ -79,7 +79,7 @@
     url: "{{ identity_keycloak_baseline_prov_api }}/groups?search={{ item }}&exact=true&briefRepresentation=true"
     headers: "{{ identity_keycloak_baseline_prov_headers }}"
     return_content: true
-  loop: "{{ identity_keycloak_baseline_groups }}"
+  loop: "{{ identity_keycloak_baseline_system_groups }}"
   register: identity_keycloak_baseline_prov_groups
   no_log: true
 

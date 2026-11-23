@@ -1,0 +1,108 @@
+# 포털 도구 계정 (5-5, ADR 0017, design.md §3.11.4). main.yml 의 기반 설정 블록 안에서 provisioner.yml 다음에 부른다.
+# 도구 계정은 Keycloak 서비스 계정(client_credentials)이다. 도구가 토큰의 aud 를 확인하고 groups 클레임(기계 그룹)으로
+# 권한을 매핑한다 (defaults 의 identity_keycloak_baseline_portal_tool_clients). 사람 로그인 흐름은 모두 끈다
+# keycloak_client 는 protocol mapper 가 있으면 Keycloak 이 더한 기본 키 때문에 적용할 때마다 changed 가 난다.
+# groups client scope 와 같이 check 모드(포함 비교)로 먼저 보고 다를 때만 적용한다
+- name: 포털 도구 계정 client 차이 확인
+  community.general.keycloak_client: &identity_keycloak_baseline_portal_tool_client_args
+    realm: "{{ identity_keycloak_baseline_realm }}"
+    client_id: "{{ item.clientId }}"
+    name: "{{ item.clientId }}"
+    description: "Telos 포털 도구 계정 (5-5, ADR 0017)"
+    protocol: openid-connect
+    public_client: false
+    client_authenticator_type: client-secret
+    secret: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/keycloak-client-' ~ item.clientId) }}"
+    standard_flow_enabled: false
+    implicit_flow_enabled: false
+    direct_access_grants_enabled: false
+    service_accounts_enabled: true
+    full_scope_allowed: false
+    default_client_scopes: [basic, groups]
+    optional_client_scopes: []
+    protocol_mappers:
+      - name: "aud-{{ item.audience }}"
+        protocol: openid-connect
+        protocolMapper: oidc-audience-mapper
+        config:
+          included.custom.audience: "{{ item.audience }}"
+          access.token.claim: "true"
+          id.token.claim: "false"
+          introspection.token.claim: "true"
+    state: present
+  loop: "{{ identity_keycloak_baseline_portal_tool_clients }}"
+  loop_control: { label: "{{ item.clientId }}" }
+  check_mode: true
+  register: identity_keycloak_baseline_portal_tool_check
+  no_log: true
+
+- name: 포털 도구 계정 client (서비스 계정만)
+  community.general.keycloak_client: *identity_keycloak_baseline_portal_tool_client_args
+  loop: "{{ identity_keycloak_baseline_portal_tool_check.results | selectattr('changed') | map(attribute='item') | list }}"
+  loop_control: { label: "{{ item.clientId }}" }
+  no_log: true
+
+- name: 포털 도구 계정 client 의 서비스 계정 사용자
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_api }}/clients?clientId={{ item.clientId }}"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    return_content: true
+  loop: "{{ identity_keycloak_baseline_portal_tool_clients }}"
+  loop_control: { label: "{{ item.clientId }}" }
+  register: identity_keycloak_baseline_portal_clients
+  no_log: true
+
+- name: 서비스 계정 사용자 ID
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_api }}/clients/{{ item.json[0].id }}/service-account-user"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    return_content: true
+  loop: "{{ identity_keycloak_baseline_portal_clients.results }}"
+  loop_control: { label: "{{ item.item.clientId }}" }
+  register: identity_keycloak_baseline_portal_sa_users
+  no_log: true
+
+- name: 서비스 계정 사용자의 현재 그룹
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_api }}/users/{{ item.json.id }}/groups?briefRepresentation=true"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    return_content: true
+  loop: "{{ identity_keycloak_baseline_portal_sa_users.results }}"
+  loop_control: { label: "{{ item.item.item.clientId }}" }
+  register: identity_keycloak_baseline_portal_sa_groups
+  no_log: true
+
+- name: 기계 그룹 ID
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_api }}/groups?search={{ item.group }}&exact=true&briefRepresentation=true"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    return_content: true
+  loop: "{{ identity_keycloak_baseline_portal_tool_clients }}"
+  loop_control: { label: "{{ item.group }}" }
+  register: identity_keycloak_baseline_portal_group_ids
+  no_log: true
+
+# 서비스 계정 하나는 기계 그룹 하나에만 속한다. 다른 그룹 소속은 이 역할이 만들지 않으므로 지우지 않고 실패로 알린다
+- name: 서비스 계정 사용자 그룹 소속 (없을 때만)
+  ansible.builtin.uri:
+    url: >-
+      {{ identity_keycloak_baseline_prov_api }}/users/{{ identity_keycloak_baseline_portal_sa_users.results[idx].json.id
+      }}/groups/{{ identity_keycloak_baseline_portal_group_ids.results[idx].json[0].id }}
+    method: PUT
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    status_code: [204]
+  loop: "{{ identity_keycloak_baseline_portal_tool_clients }}"
+  loop_control: { index_var: idx, label: "{{ item.clientId }} -> {{ item.group }}" }
+  when: item.group not in (identity_keycloak_baseline_portal_sa_groups.results[idx].json | map(attribute='name') | list)
+  changed_when: true
+  no_log: true
+
+- name: 서비스 계정 사용자는 기계 그룹 하나에만 속한다
+  ansible.builtin.assert:
+    that: >-
+      identity_keycloak_baseline_portal_sa_groups.results[idx].json | map(attribute='name')
+      | reject('equalto', item.group) | list | length == 0
+    fail_msg: "{{ item.clientId }} 서비스 계정이 {{ item.group }} 밖의 그룹에 속해 있다. 권한이 넓어지므로 Keycloak 에서 확인하세요"
+    quiet: true
+  loop: "{{ identity_keycloak_baseline_portal_tool_clients }}"
+  loop_control: { index_var: idx, label: "{{ item.clientId }}" }

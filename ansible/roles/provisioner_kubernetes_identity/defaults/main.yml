@@ -5,6 +5,10 @@ provisioner_kubernetes_identity_namespace: telos-portal
 provisioner_kubernetes_identity_sa: telos-provisioner
 # 대상 클러스터 앱 네임스페이스에 묶을 수 있는 유일한 ClusterRole (target_cluster_registration 이 만든다)
 provisioner_kubernetes_identity_app_deployer_role: telos-argocd-app-deployer
+# 포털 런타임 조회 (5-5, design.md §3.11.2·§3.13.6). 대상 클러스터마다 SA 와 조회 ClusterRole 을 두고(tasks/portal-runtime.yml),
+# 프로비저너가 앱 네임스페이스마다 같은 이름 RoleBinding 으로 묶는다. 그래서 포털은 팀 앱 네임스페이스만 읽는다
+provisioner_kubernetes_identity_portal_runtime_role: telos-portal-runtime-read
+provisioner_kubernetes_identity_portal_runtime_sa: telos-portal-runtime
 # Jenkins JCasC 조각 라벨 (차트 config-reload sidecar) 과 네임스페이스. 프로비저너는 앱 조각 jenkins-casc-<t>-app-<a> 만 쓴다 (5-4 P7)
 provisioner_kubernetes_identity_ci_namespace: telos-jenkins
 provisioner_kubernetes_identity_ci_label: jenkins-jenkins-config

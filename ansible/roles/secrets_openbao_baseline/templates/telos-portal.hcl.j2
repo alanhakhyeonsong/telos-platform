@@ -1,0 +1,6 @@
+# 포털 BFF (5-5, design.md §3.11.4·§3.13.7). 포털 자기 자격 증명만 읽는다: DB, OIDC client, 도구 계정(조회·실행 분리, ADR 0017).
+# 로컬 개발 실행(P2~P6)은 AppRole telos-portal(운영자가 래핑 발급), Management 배포(P7)는 portal-api SA 의 JWT 역할이 같은 정책을 쓴다.
+# 테넌트 비밀값, 프로비저너 자격 증명, 서명 키는 주지 않는다
+path "auth/token/lookup-self" { capabilities = ["read"] }
+path "auth/token/revoke-self" { capabilities = ["update"] }
+path "kv/data/platform/portal/*" { capabilities = ["read"] }

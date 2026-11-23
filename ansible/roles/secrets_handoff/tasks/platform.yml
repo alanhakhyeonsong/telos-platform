@@ -45,6 +45,94 @@
   when: telos_capabilities['identity'].enabled | default(false)
   no_log: true
 
+# 포털 DB 계정 (5-5, ADR 0021). Keycloak 과 같은 공유 Cluster 에 계정·DB 를 더한다. CNPG 계정 Secret 은 telos-gitops 의 ExternalSecret 이 만든다
+- name: 포털 DB 비밀번호 (없으면 생성)
+  ansible.builtin.set_fact:
+    secrets_handoff_portal_db: "{{ lookup('ansible.builtin.password', telos_state_dir ~ '/secrets/portal-db', length=32, chars=['ascii_letters', 'digits']) }}"
+  when: telos_portal.enabled | default(false)
+  no_log: true
+
+- name: 포털 DB 비밀번호 파일 권한 0600
+  ansible.builtin.file:
+    path: "{{ telos_state_dir }}/secrets/portal-db"
+    mode: "0600"
+  when: telos_portal.enabled | default(false)
+
+- name: 포털 DB 비밀번호 이관 등록 (KV 만)
+  ansible.builtin.set_fact:
+    secrets_handoff_queue: >-
+      {{ secrets_handoff_queue + [{'name': 'portal-db', 'kvOnly': true, 'kvPath': 'platform/portal/database',
+                                   'data': {'username': 'portal', 'password': secrets_handoff_portal_db}}] }}
+  when: telos_portal.enabled | default(false)
+  no_log: true
+
+# 포털 CI 엔진 도구 계정 (5-5, ADR 0017: 조회·실행 분리). Keycloak 서비스 계정 client 자격 증명이다
+- name: 포털 CI 엔진 도구 계정 이관 등록 (KV 만)
+  ansible.builtin.set_fact:
+    secrets_handoff_queue: >-
+      {{ secrets_handoff_queue + [{'name': 'portal-ci-engine-' ~ item, 'kvOnly': true, 'kvPath': 'platform/portal/ci-engine/' ~ item,
+                                   'data': {'clientId': 'telos-portal-ci-' ~ item,
+                                            'clientSecret': lookup('ansible.builtin.file',
+                                              telos_state_dir ~ '/secrets/keycloak-client-telos-portal-ci-' ~ item)}}] }}
+  loop: [read, run]
+  when: telos_portal.enabled | default(false) and telos_capabilities['identity'].enabled | default(false)
+  no_log: true
+
+# 포털 GitOps CD 조회 계정 (5-5). Argo CD 가 Keycloak 서비스 계정 토큰(aud argocd-api)을 받는다
+- name: 포털 GitOps CD 도구 계정 이관 등록 (KV 만)
+  ansible.builtin.set_fact:
+    secrets_handoff_queue: >-
+      {{ secrets_handoff_queue + [{'name': 'portal-gitops-cd-read', 'kvOnly': true, 'kvPath': 'platform/portal/gitops-cd/read',
+                                   'data': {'clientId': 'telos-portal-cd-read',
+                                            'clientSecret': lookup('ansible.builtin.file',
+                                              telos_state_dir ~ '/secrets/keycloak-client-telos-portal-cd-read')}}] }}
+  when: telos_portal.enabled | default(false) and telos_capabilities['identity'].enabled | default(false)
+  no_log: true
+
+# 포털 레지스트리 조회 robot (5-5, ADR 0017). Harbor 기반 설정이 비밀값을 상태 디렉토리(0600)에 둔다
+- name: 포털 레지스트리 robot 비밀값 파일
+  ansible.builtin.stat:
+    path: "{{ telos_state_dir }}/secrets/harbor-robot-telos-portal-read"
+  register: secrets_handoff_portal_robot_file
+  when: telos_portal.enabled | default(false)
+
+- name: 포털 레지스트리 robot 이관 등록 (KV 만)
+  ansible.builtin.set_fact:
+    secrets_handoff_queue: >-
+      {{ secrets_handoff_queue + [{'name': 'portal-container-registry', 'kvOnly': true, 'kvPath': 'platform/portal/container-registry/read',
+                                   'data': {'username': 'robot$telos-portal-read',
+                                            'password': lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/harbor-robot-telos-portal-read')}}] }}
+  when: telos_portal.enabled | default(false) and secrets_handoff_portal_robot_file.stat.exists | default(false)
+  no_log: true
+
+# 포털 GitHub App (5-5). App 생성·설치와 개인키 발급은 사람이 GitHub 화면에서 한다 (프로비저너 App 과 같은 방식)
+- name: 포털 GitHub App 개인키 파일
+  ansible.builtin.stat:
+    path: "{{ telos_state_dir ~ '/' ~ telos_portal.sourceControl.github.privateKeyFile }}"
+  register: secrets_handoff_portal_app_key
+  when: telos_portal.sourceControl.github is defined
+
+- name: 포털 GitHub App 개인키가 있어야 한다
+  ansible.builtin.assert:
+    that:
+      - secrets_handoff_portal_app_key.stat.exists
+      - secrets_handoff_portal_app_key.stat.mode == '0600'
+    fail_msg: >-
+      {{ telos_state_dir ~ '/' ~ telos_portal.sourceControl.github.privateKeyFile }} 가 없거나 0600 이 아니다.
+      GitHub App 설정 화면 Credentials > Key pairs 에서 개인키를 발급해 이 경로에 0600 으로 두세요
+    quiet: true
+  when: telos_portal.sourceControl.github is defined
+
+- name: 포털 GitHub App 이관 등록 (KV 만)
+  ansible.builtin.set_fact:
+    secrets_handoff_queue: >-
+      {{ secrets_handoff_queue + [{'name': 'portal-github-app', 'kvOnly': true, 'kvPath': 'platform/portal/source-control',
+                                   'data': {'appId': telos_portal.sourceControl.github.appId | string,
+                                            'privateKey': lookup('ansible.builtin.file',
+                                              telos_state_dir ~ '/' ~ telos_portal.sourceControl.github.privateKeyFile, rstrip=false)}}] }}
+  when: telos_portal.sourceControl.github is defined
+  no_log: true
+
 # 프로비저너 GitHub App (5-4, ADR 0022). App 생성·설치와 개인키 발급은 사람이 GitHub 화면에서 한다.
 # 설치 ID 는 저장하지 않는다(프로비저너가 저장소마다 조회). ESO 플랫폼 스토어는 이 경로를 읽지 못한다(정책 deny)
 - name: 프로비저너 GitHub App 개인키 파일

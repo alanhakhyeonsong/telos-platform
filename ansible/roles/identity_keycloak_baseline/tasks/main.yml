@@ -44,7 +44,7 @@
         labels: { telos.io/managed-by: ansible }
       data:
         ca.crt: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.crt') }}"
-  loop: "{{ telos_oidc_clients }}"
+  loop: "{{ telos_oidc_clients | selectattr('namespace', 'defined') | list }}"
   loop_control: { label: "{{ item.namespace }}" }
 
 - name: Port-forward
@@ -94,12 +94,12 @@
       community.general.keycloak_realm: *identity_keycloak_baseline_realm_args
       when: identity_keycloak_baseline_realm_check.changed  # noqa: no-handler  check 결과로 같은 블록 안에서 바로 적용한다
 
-    - name: "운영자 그룹 (design.md §3.13.8)"
+    - name: "시스템 그룹: 운영자·기계 (design.md §3.13.8)"
       community.general.keycloak_group:
         realm: "{{ identity_keycloak_baseline_realm }}"
         name: "{{ item }}"
         state: present
-      loop: "{{ identity_keycloak_baseline_groups }}"
+      loop: "{{ identity_keycloak_baseline_system_groups }}"
 
     # 도구 client 가 그룹 소속을 groups 클레임으로 받는다 (Argo CD·Jenkins·Harbor·OpenBao·Envoy, 5-3b~d)
     # keycloak_clientscope 도 실제 적용 때는 Keycloak 이 더한 매퍼 기본 키 때문에 changed 가 난다. check 모드(포함 비교)로 먼저 본다
@@ -147,7 +147,7 @@
         redirect_uris: "{{ item.redirectUris }}"
         web_origins: ["{{ item.rootUrl }}"]
         attributes:
-          post.logout.redirect.uris: "{{ item.rootUrl }}/*"
+          post.logout.redirect.uris: "{{ item.postLogoutRedirectUris | default([item.rootUrl ~ '/*']) | join('##') }}"
           pkce.code.challenge.method: S256
         default_client_scopes: [basic, profile, email, roles, web-origins, acr, groups]
         optional_client_scopes: [offline_access]
@@ -235,6 +235,11 @@
     # 프로비저너 신원 (5-4, ADR 0022)
     - name: 프로비저너 Keycloak 신원
       ansible.builtin.include_tasks: provisioner.yml
+
+    # 포털 도구 계정 (5-5). 프로비저너 단계가 만든 관리 API 토큰을 쓴다
+    - name: 포털 Keycloak 도구 계정
+      ansible.builtin.include_tasks: portal.yml
+      when: telos_portal.enabled | default(false)
   always:
     - name: Port-forward 정리
       ansible.builtin.command: kill {{ port_forward_pid }}

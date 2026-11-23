@@ -60,7 +60,7 @@
       - apiGroups: [rbac.authorization.k8s.io]
         resources: [clusterroles]
         verbs: [bind]
-        resourceNames: ["{{ provisioner_kubernetes_identity_app_deployer_role }}"]
+        resourceNames: ["{{ provisioner_kubernetes_identity_app_deployer_role }}", "{{ provisioner_kubernetes_identity_portal_runtime_role }}"]
       - { apiGroups: [external-secrets.io], resources: [externalsecrets, clustersecretstores], verbs: "{{ provisioner_kubernetes_identity_write }}" }
       - { apiGroups: [policies.kyverno.io], resources: [imagevalidatingpolicies], verbs: "{{ provisioner_kubernetes_identity_write }}" }
       - { apiGroups: [kyverno.io], resources: [clusterpolicies], verbs: "{{ provisioner_kubernetes_identity_write }}" }
@@ -238,7 +238,13 @@
           variables.del || object.kind != 'RoleBinding' || (
             object.roleRef.kind == 'ClusterRole' && object.roleRef.name == '{{ provisioner_kubernetes_identity_app_deployer_role }}'
             && object.subjects.all(s, s.kind == 'ServiceAccount' && s.name == 'argocd-deployer' && s.namespace == 'telos-argocd'))
-        message: "프로비저너 RoleBinding 은 {{ provisioner_kubernetes_identity_app_deployer_role }} 을 argocd-deployer 에게만"
+          || (object.metadata.name == '{{ provisioner_kubernetes_identity_portal_runtime_role }}'
+            && object.roleRef.kind == 'ClusterRole' && object.roleRef.name == '{{ provisioner_kubernetes_identity_portal_runtime_role }}'
+            && object.subjects.all(s, s.kind == 'ServiceAccount' && s.name == '{{ provisioner_kubernetes_identity_portal_runtime_sa }}'
+              && s.namespace == '{{ provisioner_kubernetes_identity_namespace }}'))
+        message: >-
+          프로비저너 RoleBinding 은 {{ provisioner_kubernetes_identity_app_deployer_role }} 을 argocd-deployer 에게,
+          또는 {{ provisioner_kubernetes_identity_portal_runtime_role }} 을 포털 런타임 SA 에게만
       - expression: >-
           !variables.isES || (namespaceObject.metadata.name == 'telos-kyverno'
             && object.metadata.name.startsWith('registry-pull-')
@@ -248,3 +254,8 @@
             object.spec.secretStoreRef.name == 'openbao-' + namespaceObject.metadata.?labels['telos.io/tenant'].orValue('-')
             && variables.esKeys.all(k, k.startsWith('tenants/' + namespaceObject.metadata.?labels['telos.io/tenant'].orValue('-') + '/')))
         message: "프로비저너 ExternalSecret 은 앱 네임스페이스에서는 그 테넌트 스토어 openbao-<tenant> 와 키만, telos-kyverno 에서는 registry-pull-<tenant> 와 그 테넌트 pull 키만"
+
+# 포털 런타임 조회 신원 (5-5). 대상 클러스터에만 둔다
+- name: "포털 런타임 조회 신원: {{ provisioner_kubernetes_identity_cluster.id }}"
+  ansible.builtin.include_tasks: portal-runtime.yml
+  when: not provisioner_kubernetes_identity_is_mgmt and (telos_portal.enabled | default(false))

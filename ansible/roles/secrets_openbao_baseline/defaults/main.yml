@@ -17,12 +17,18 @@ secrets_openbao_baseline_approle_token_ttl: 30m
 secrets_openbao_baseline_approle_token_max_ttl: 1h
 # AppRole telos-provisioner (ADR 0022). 프로비저너 로컬 실행 세션 동안 쓰므로 토큰은 1시간, 최대 8시간
 secrets_openbao_baseline_provisioner_role_id: telos-provisioner
+# AppRole telos-portal (5-5). 포털 로컬 개발 실행 세션 동안 쓴다. 프로비저너와 같은 수명
+secrets_openbao_baseline_portal_role_id: telos-portal
 secrets_openbao_baseline_approles:
   - name: "{{ secrets_openbao_baseline_approle_role_id }}"
     secretIdTtl: "{{ secrets_openbao_baseline_approle_secret_id_ttl }}"
     tokenTtl: "{{ secrets_openbao_baseline_approle_token_ttl }}"
     tokenMaxTtl: "{{ secrets_openbao_baseline_approle_token_max_ttl }}"
   - name: "{{ secrets_openbao_baseline_provisioner_role_id }}"
+    secretIdTtl: 15m
+    tokenTtl: 1h
+    tokenMaxTtl: 8h
+  - name: "{{ secrets_openbao_baseline_portal_role_id }}"
     secretIdTtl: 15m
     tokenTtl: 1h
     tokenMaxTtl: 8h

@@ -23,3 +23,27 @@ container_registry_harbor_baseline_provisioner_project_access:
   - member:update
   - repository:push
   - repository:pull
+
+# 시스템 robot 목록 (tasks/system-robot.yml). 비밀값은 $TELOS_STATE_DIR/secrets/harbor-robot-<이름> (0600) → secrets_handoff 가 KV 로
+container_registry_harbor_baseline_system_robots:
+  - name: "{{ container_registry_harbor_baseline_provisioner_name }}"
+    description: Telos 프로비저너 (ADR 0022)
+    systemAccess: "{{ container_registry_harbor_baseline_provisioner_system_access }}"
+    projectAccess: "{{ container_registry_harbor_baseline_provisioner_project_access }}"
+  # 포털 조회 계정 (5-5, ADR 0017: 도구당 조회·실행 분리, 전 테넌트 공유). 이미지 정보·서명(accessory)·취약점·SBOM 조회만.
+  # 레이어를 내려받지 않으므로 repository:pull 을 주지 않는다
+  - name: telos-portal-read
+    description: Telos 포털 조회 (5-5, ADR 0017)
+    enabled: "{{ telos_portal.enabled | default(false) }}"
+    systemAccess: []
+    projectAccess:
+      - project:read
+      - repository:read
+      - repository:list
+      - artifact:read
+      - artifact:list
+      - tag:list
+      - accessory:list
+      - artifact-addition:read
+      - scan:read
+      - sbom:read
