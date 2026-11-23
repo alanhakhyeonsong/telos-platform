@@ -966,6 +966,7 @@ KV 경로:
 | `kv/platform/container-registry/break-glass` | Harbor 관리자 (KV 만) | Ansible (5-3 부터 AppRole) |
 | `kv/platform/container-registry/charts-argocd` | 차트 저장소 robot (`repo-telos-charts`) | ESO `openbao-platform` |
 | `kv/platform/source-control/pipeline-library` | 공유 라이브러리 읽기 키 (`scm-telos-platform`) | ESO `openbao-platform` |
+| `kv/platform/provisioner/<역할>` | 프로비저너 도구 계정 자격 증명. `source-control` 은 GitHub App(`appId`, `privateKey`) (5-4, ADR 0022) | 프로비저너 (AppRole `telos-provisioner`). ESO 플랫폼 스토어 정책은 이 경로를 `deny` 로 막는다 |
 | `kv/clusters/<CLUSTER_ID>/argocd` | Argo CD 클러스터 Secret (`cluster-<id>`). 토큰 회전(R3)은 이 경로의 `config` 를 바꾼다 | ESO `openbao-platform` |
 | `kv/tenants/<tenant>/source-control/<app>` | 소스 저장소 읽기 키 (`scm-<tenant>-<app>`) | ESO `openbao-platform` |
 | `kv/tenants/<tenant>/gitops-repository/argocd-read` | 테넌트 GitOps 읽기 키 (`repo-gitops-<tenant>`) | ESO `openbao-platform` |
@@ -1107,7 +1108,7 @@ sequenceDiagram
 | # | 경우 | 결정 |
 |---|---|---|
 | E1 | PR 쪽 Jenkinsfile 실행, 판정 위조·우회 | 위 판정 규칙으로 닫는다. GitHub PR head(`ChangeRequestSCMHead`)는 5-4 에서 실측한다 (라이브 미검증) |
-| E2 | 저장소 `main` 보호 | 프로비저너가 저장소 연결 시 branch protection·룰셋을 확인하고, 없으면 그 앱에 발급하지 않는다. 로컬 프로필 예외는 프로필 설정으로 명시한다. 시험 시점 4개 저장소 모두 보호 없음 |
+| E2 | 저장소 `main` 보호 | 프로비저너가 저장소 연결 시 branch protection·룰셋을 확인하고, 없으면 그 앱에 발급하지 않는다. 로컬 프로필 예외는 프로필 설정으로 명시한다. 시험 시점 4개 저장소 모두 보호 없음. 2026-11-23 App 설치 토큰으로 다시 조회해도 `Branch not protected`(404) 였다. 로컬 저장소는 개인 무료 계정의 private 저장소라 보호를 걸 수 없는 것으로 보고 로컬 예외로 둔다 (ADR 0022) |
 | E3 | Replay, 스크립트 콘솔 | head 판정으로 막을 수 없다(실측). `matrix-auth` 로 `Run/Replay`, `Overall/RunScripts` 를 break-glass 계정만 갖게 하고 운영자 그룹에도 주지 않는다 (5-3). 사용은 감사 알림 대상(6-1) |
 | E4 | 태그, release·hotfix 브랜치 | 1차는 `main` 만. 확장은 프로비저너 설정으로 |
 | E5 | 포털 빌드 요청, 파라미터 빌드 | 브랜치·SHA 파라미터를 받지 않는다 |
@@ -1155,7 +1156,7 @@ sequenceDiagram
 | Keycloak | Operator realm 가져오기는 생성 시 1회라 지속 관리에 쓰지 않음 | realm `telos`, 도구별 OIDC client, 기본 그룹. Ansible `community.general.keycloak_*` 모듈 [확정] | 팀 그룹, 구성원. Admin API 로 만든다 [확정] (정책 바인딩은 `iam/` PR, §3.13.4) |
 | OpenBao | 선언 방식 없음 | 인증 마운트(클러스터별 JWT, OIDC), 엔진, 플랫폼 정책. 부트스트랩 신원은 §3.13.7 | 팀 경로와 팀 정책 |
 | Grafana | 데이터소스·대시보드 (ConfigMap sidecar) | OIDC, 운영자 그룹 매핑 | `developer-viewer` 를 연 팀의 팀 폴더 권한 (6단계) |
-| GitHub | 없음 | GitHub App 생성과 설치 범위 | 저장소 연결 확인, GitOps 앱 디렉토리 PR |
+| GitHub | 없음 | 없음. App 생성·저장소별 설치는 사람이 GitHub 화면에서, App 자격 증명의 OpenBao 이관은 Ansible (ADR 0022) | 저장소 연결 확인, 보호 브랜치 확인, deploy key 등록, GitOps 앱 디렉토리 PR |
 
 **규칙** [제안]
 
@@ -1170,6 +1171,60 @@ sequenceDiagram
 
 - **5단계 전 (2~4단계)**: 프로비저너가 없으므로 팀 단위 설정(예: 3단계 샘플 앱의 Harbor 프로젝트·robot)은 Ansible 역할로 임시 처리한다. 이 역할은 디렉토리와 이름에 "팀 단위"를 표시하고, 5단계에서 프로비저너가 넘겨받은 뒤 삭제한다(§7.1).
 - 프로비저너는 포털 백엔드 모듈로 시작한다. 포털 장애 중에는 신규 팀 설정과 드리프트 대조가 멈추지만, 이미 만들어진 도구 상태와 배포 경로는 영향이 없다(§3.11.1). 대조 주기가 중요해지면 별도 컨트롤러로 분리한다. [제안]
+
+#### 3.14.1 프로비저너 구현 (5-4)
+
+5-4 는 임시 역할(`tenant_*`)이 하는 팀·앱 단위 설정을 프로비저너로 넘긴다. 신원과 GitHub 연결은 [ADR 0022](adr/0022-provisioner-machine-identity-and-github-app.md). [제안]
+
+| 항목 | 내용 |
+|---|---|
+| 형태 | `telos-portal`(Kotlin, Spring Boot 4.1, 헥사고날, ADR 0018)의 업무 모듈. 도메인은 도구 이름을 모르고 역할별 OutPort(`ContainerRegistryOutPort`, `IdentityOutPort`, `SecretsOutPort`, `ScmVendorOutPort`, `GitRepositoryOutPort`, 클러스터 Port) 뒤에 구현체 어댑터를 둔다 |
+| 실행 | 5-4 는 운영자 Mac 에서 로컬 실행. 관리 API 는 `127.0.0.1` 전용, 인증 없음. 도구는 port-forward 로 붙는다. Management 배포와 OIDC 는 5-5 |
+| 원하는 상태 | 테넌트는 `telos-gitops/tenants/<tenant>.yaml`, 앱은 테넌트 GitOps 저장소 `apps/<app>/app.yaml`(소스 저장소 주소 `source.repo`). 프로비저너가 JGit 으로 원격 `main` 을 읽는다. 포털 DB 는 두지 않는다 |
+| 대조 | 모든 작업은 "현재 상태 조회 → 차이 계산 → 적용" 이다. 드라이런(차이만 보고)을 기본 제공하고, 같은 요청을 다시 보내면 변경 0 이다. 결과는 단계별 `created`, `updated`, `unchanged`, `skipped(사유)` |
+| 실패 | 단계가 실패하면 그 테넌트·앱의 다음 단계로 가지 않는다. 이미 적용한 것은 되돌리지 않고 다음 대조가 이어서 맞춘다. 전체 대조에서 한 테넌트가 실패해도 나머지는 계속한다 |
+| 삭제 | 5-4 는 지우지 않는다. 원하는 상태에서 빠진 테넌트·앱은 `orphan` 으로 보고만 한다 |
+| 관리 표식 | Kubernetes 라벨 `telos.io/managed-by: telos-provisioner`, Harbor·Keycloak 설명 필드 `telos-managed tenant=<id>` |
+| 넘겨받기 | 임시 역할이 만든 오브젝트(`telos.io/managed-by: ansible-tenant-temporary`)는 지우지 않는다. 내용이 같으면 표식만 바꾸고, 다르면 원하는 상태로 덮어써 `updated` 로 보고한다. KV 경로, Secret 이름, ExternalSecret 이름은 Jenkins·Argo CD·Kyverno 가 참조하므로 그대로 둔다. deploy key 는 KV 의 기존 개인키를 쓰고 공개키 등록만 확인한다(같은 저장소에 키가 둘 생기지 않게) |
+| 비밀값 | 도구가 준 비밀값(robot secret, 새 deploy key 개인키)은 받는 즉시 OpenBao 에 쓴다. 응답·로그·예외 메시지에 넣지 않는다 |
+| 보호 이름 | 테넌트 ID `platform` 은 플랫폼 예약이다(사용자가 등록할 수 없다). 다만 `tenants/platform.yaml` 이 있는 테넌트라 프로비저너가 다른 테넌트와 같이 대조한다. 시스템 오브젝트(Harbor `telos-charts`, Keycloak 운영자 그룹, Management 의 ESO 정책·역할)는 건드리지 않고, 도구 권한으로도 막는다 |
+
+**오브젝트 소유 이동**
+
+| 오브젝트 | 2~4단계 (임시) | 5-4 이후 |
+|---|---|---|
+| Harbor 테넌트 프로젝트, 태그 불변 규칙, robot `ci-push`·`pull`, 운영자 그룹 멤버 | `tenant_registry_harbor` (`harbor-admin`) | 프로비저너 (Harbor 프로비저너 계정) |
+| 빌드 네임스페이스 ConfigMap `telos-build-sources` | `tenant_registry_harbor`, `tenant_gitops_github` | 프로비저너. 네임스페이스는 계속 GitOps(ApplicationSet `build-namespaces`)가 만든다. 없으면 `BUILD_NAMESPACE_NOT_READY` |
+| 앱 네임스페이스와 그 안의 RoleBinding, ResourceQuota, LimitRange, NetworkPolicy, ExternalSecret `telos-registry-pull` | `tenant_app_namespaces` (로컬 kubeconfig) | 프로비저너 (클러스터별 SA, 2026-11-23 결정). 앱 목록이 테넌트 저장소 `app.yaml` 에 있고 프로비저너가 이미 읽는다. SA 의 쓰기 범위는 Kyverno 로 `app-*`·`telos-build-*` 네임스페이스에 한정한다(D5). GitOps(ApplicationSet git 생성기) 안은 Argo CD 가 테넌트 저장소를 읽는 범위와 차트 작업이 늘어 택하지 않았다 |
+| GitOps 저장소 deploy key 2개, 소스 저장소 읽기 key, 해당 KV·ExternalSecret | `tenant_gitops_github`, `tenant_scm_github` (사용자 `gh` 토큰) | 프로비저너 (GitHub App) |
+| Keycloak 팀 그룹 `tenant-<id>` | 없음 | 프로비저너 (D1) |
+| OpenBao 테넌트 서명 키 `cosign-<tenant>`, 테넌트 정책, 테넌트 ESO JWT role | `secrets_openbao_baseline` 의 테넌트 루프 | 프로비저너 (D3). 정책은 고정 템플릿으로만 만든다 |
+| Jenkins 테넌트 cloud, 폴더, SCM 자격 증명 | `telos-gitops` Jenkins values 에 손으로 | 테넌트별 JCasC 파일을 `build-namespaces` 차트가 만들고 sidecar 가 읽는다 (Git, D4) |
+
+**결정 (2026-11-20)**
+
+| # | 항목 | 결정 | 근거 |
+|---|---|---|---|
+| D1 | Keycloak 팀 그룹 이름 | `tenant-<id>` | AppProject `tenant-<id>` 와 같은 모양, 운영자 그룹 `telos-*` 와 구분 |
+| D2 | 앱 소스 저장소 주소의 원본 | `app.yaml` 의 `source.repo`. 프로비저너는 App 설치와 소유 테넌트를 확인한 뒤에만 연결한다 | 앱 추가에 플랫폼 PR 이 필요 없다 |
+| D3 | OpenBao 테넌트 오브젝트 소유 | 프로비저너로 옮긴다 | 위 "팀 경로와 팀 정책" 규칙. 새 테넌트를 `make configure` 없이 등록한다 |
+| D4 | Jenkins 테넌트 구성 | 테넌트별 JCasC 파일 자동 생성 | Git 선언 우선. 2026-11-20 임시 컨테이너 실측: 파일 여러 개의 `jenkins.clouds`, Job DSL `jobs`, 시스템 자격 증명이 합쳐진다. 파일을 빼면 cloud·시스템 자격 증명은 사라지지만 Job DSL 폴더·폴더 자격 증명은 남는다. Job DSL 오류 메시지에 인자 값이 찍히므로 개인키는 스크립트 본문이 아니라 마운트된 Secret 파일에서 읽는다 |
+
+**머신 신원 (P2, 2026-11-23 실측)**
+
+도구마다 프로비저너 전용 계정을 Ansible 기반 설정이 만들고, 자격 증명은 `kv/platform/provisioner/<역할>` 에 둔다. 권한은 "할 일 허용, 시스템 오브젝트 거부" 를 실측으로 확인했다(`make verify-provisioner-identity`, PASS 47). 막을 이름 목록은 Ansible 이 자기가 만드는 이름에서 만든다.
+
+| 도구 | 신원 | 허용 | 막는 것 (실측 거부) | 남는 위험 |
+|---|---|---|---|---|
+| OpenBao | AppRole `telos-provisioner` (secret_id 래핑 15분 1회, 토큰 1시간·최대 8시간) | `kv/tenants/*` 쓰기, `kv/platform/provisioner/*` 읽기, `transit/keys/cosign-*` 생성, 대상 클러스터 `eso-telos-<cluster>-<tenant>` 정책과 `eso-<tenant>` JWT 역할 | Management 의 ESO 정책·역할(플랫폼 소비자), 대상 클러스터 Kyverno 정책·역할, break-glass, 서명·키 내보내기, 자기 정책, secret_id 발급 | 테넌트 정책 내용은 OpenBao 가 제한하지 못한다(고정 템플릿, 감사) |
+| Harbor | 시스템 robot `robot$telos-provisioner` | 프로젝트 생성·조회, 메타데이터, 불변 규칙 생성, 프로젝트 robot 생성·삭제, 멤버 추가·변경, `repository:push/pull` | 프로젝트 삭제, 시스템 robot, GC, 불변 규칙 끄기·삭제(`telos-charts` 보호), 멤버 삭제 | 전체 프로젝트 범위라 `telos-charts` 에도 push·멤버 추가가 된다. 생성하는 robot 권한이 생성자 권한 안이어야 해서 push/pull 을 뺄 수 없다 |
+| Keycloak | client `telos-provisioner` (서비스 계정만, `kc-admin-api` 스코프, realm-management 역할 없음, FGAP v2) | 그룹 `view`·`manage`·`manage-membership`, 사용자 그룹 소속 관리 | 운영자 그룹(`telos-operators`, `telos-viewers`)은 NEGATIVE 정책으로 모든 scope 거부(목록에도 안 보임), 사용자 생성·속성 변경·비밀번호 재설정, client 목록 | 새 시스템 그룹을 거부 목록 밖에 만들면 프로비저너가 관리한다(목록은 `identity_keycloak_baseline_groups` 에서 만든다). 구성원 목록을 읽지 못해 5-4 는 구성원 대조를 하지 않는다 |
+| Kubernetes | 클러스터마다 SA `telos-portal/telos-provisioner`, 최소 ClusterRole, ValidatingAdmissionPolicy `telos-provisioner-scope` (API 서버 내장, `failurePolicy: Fail`, 이 SA 요청에만 적용) | Management: `telos-build-*` 의 `telos-build-sources` ConfigMap, `telos-argocd/repo-gitops-<tenant>`(그 테넌트 argocd-read 키), `telos-jenkins/scm-*`(테넌트 source-control 키) ExternalSecret. 대상: `app-<tenant>-*` Namespace(라벨 일치)와 그 안의 Quota·LimitRange·NetworkPolicy·RoleBinding(`telos-argocd-app-deployer` 만 bind)·ExternalSecret(`openbao-<tenant>` 와 그 테넌트 키) | Secret 조회, 삭제, 다른 네임스페이스 쓰기, `find`·generator·다른 대상 Secret 이름을 쓰는 ExternalSecret, 다른 키·다른 테넌트 스토어, `cluster-admin` 바인딩 | 로컬 실행은 운영자가 발급한 8시간 SA 토큰 |
+
+- Kyverno 웹훅 대신 내장 ValidatingAdmissionPolicy 로 둔 이유: ConfigMap·Namespace 같은 흔한 리소스에 `failurePolicy: Fail` 웹훅을 걸면 Kyverno 장애가 클러스터 전체 쓰기를 막는다. 내장 정책은 API 서버 안에서 평가한다.
+- 로컬 실행 준비는 `make provisioner-login` 이다. 운영자 세션으로 래핑 secret_id 와 프로비저너 전용 kubeconfig(SA 토큰, 0600)를 `$TELOS_STATE_DIR/provisioner/` 에 만든다.
+- 테넌트·앱 추가에 Git 변경이 필요한 부분(tenants 파일, Jenkins 구성)은 5-4 에서 사람이 PR 로 하고, PR 자동 생성은 5-5 포털에서 한다.
+- 오류 코드: `TENANT_NOT_FOUND`, `APP_OWNER_MISMATCH`, `BUILD_NAMESPACE_NOT_READY`, `SCM_APP_NOT_INSTALLED`, `BRANCH_NOT_PROTECTED`.
 
 ### 3.15 네임스페이스 규칙과 멀티테넌시
 
@@ -1197,7 +1252,7 @@ sequenceDiagram
 | 컨테이너 레지스트리 | 레지스트리 프로젝트와 push·pull 계정을 테넌트마다 | 프로비저너 |
 | 패키지 저장소 | 테넌트 hosted 저장소와 배포 계정. 프록시 저장소는 공용 | 프로비저너 (공용 프록시는 Ansible) |
 | GitOps | 테넌트 AppProject, `clusters/<CLUSTER_ID>/apps/<tenant>/` 경로, CODEOWNERS | GitOps PR |
-| 대상 클러스터 | `app-<tenant>-*` 네임스페이스, 테넌트 Role, ResourceQuota·LimitRange | GitOps |
+| 대상 클러스터 | `app-<tenant>-*` 네임스페이스, 테넌트 Role, ResourceQuota·LimitRange | 프로비저너 (`app.yaml` 의 환경 목록으로 만든다, §3.14.1). 5-4 전에는 Ansible 임시 역할 |
 | 비밀값 | OpenBao `kv/tenants/<tenant>/...` 와 테넌트 정책 | 프로비저너 |
 | 관측 | `telos.io/tenant` 라벨로 범위를 좁혀 포털이 조회 (Grafana 개발자 조회는 `developer-viewer` 를 연 팀만, §3.13.8) | 포털 |
 | 캐시 | 테넌트·저장소·신뢰 수준별 쓰기 범위 (§6.3) | 빌드 설정 |
