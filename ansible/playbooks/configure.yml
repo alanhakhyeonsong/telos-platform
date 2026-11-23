@@ -138,6 +138,11 @@
         telos_provisioner: >-
           {{ lookup('ansible.builtin.file', playbook_dir ~ '/../../profiles/' ~ telos_profile ~ '/provisioner.yaml', errors='ignore')
              | default('', true) | from_yaml | default({}, true) }}
+    - name: 포털 권한 시험 사용자 (profiles/<프로필>/test-users.yaml, 5-5 P3, 로컬 프로필만)
+      ansible.builtin.set_fact:
+        telos_test_users: >-
+          {{ (lookup('ansible.builtin.file', playbook_dir ~ '/../../profiles/' ~ telos_profile ~ '/test-users.yaml', errors='ignore')
+              | default('', true) | from_yaml | default({}, true)).users | default([]) }}
     - name: 포털 프로필 설정 (profiles/<프로필>/portal.yaml, 5-5)
       ansible.builtin.set_fact:
         telos_portal: >-

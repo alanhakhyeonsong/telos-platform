@@ -6,6 +6,7 @@
 #      값은 화면·로그·프로세스 인자·환경 변수에 남기지 않는다. 포털 토큰은 읽은 뒤 바로 폐기한다
 #   4. PostgreSQL 에 port-forward 를 열고 portal-app 을 프로필 portal-local 로 127.0.0.1:<localDevPort> 에 띄운다 (Ctrl-C 로 끝낸다)
 #   5. JVM 은 프로필 CA 를 더한 신뢰 저장소를 쓴다 (sso.<도메인> 은 프로필 CA 로 서명돼 있다)
+#   6. 인가 정책은 telos-gitops 작업 사본의 iam/ 을 읽는다 (바꾸면 30초 안에 다시 읽는다)
 # 브라우저: http://127.0.0.1:<localDevPort>/oauth2/authorization/keycloak 로 로그인하면 /api/me 로 돌아온다
 # 먼저: make configure (운영자 OpenBao 세션 $TELOS_STATE_DIR/openbao/operator-token)
 # TELOS_PORTAL_DIR: telos-portal 작업 사본 (기본: 작업 공간의 telos-portal)
@@ -25,8 +26,12 @@ readonly OPERATOR_TOKEN="$TELOS_STATE_DIR/openbao/operator-token"
 readonly OUT_DIR="$TELOS_STATE_DIR/portal"
 readonly APP_LOG="$OUT_DIR/portal-dev.log"
 readonly PORTAL_YAML="$ROOT_DIR/profiles/$TELOS_PROFILE/portal.yaml"
+# 인가 정책 원본 (5-5 P3). 로컬 개발은 telos-gitops 작업 사본의 iam/ 을 읽는다 (Management 배포는 ConfigMap 마운트)
+POLICY_DIR="${TELOS_GITOPS_DIR:-$ROOT_DIR/../telos-gitops}/iam"
+readonly POLICY_DIR
 
 [[ -x "$PORTAL_DIR/gradlew" ]] || die "telos-portal 작업 사본이 없습니다 ($PORTAL_DIR). TELOS_PORTAL_DIR 로 지정하세요"
+[[ -d "$POLICY_DIR" ]] || die "인가 정책 디렉토리가 없습니다 ($POLICY_DIR). TELOS_GITOPS_DIR 로 telos-gitops 작업 사본을 지정하세요"
 [[ -s "$OPERATOR_TOKEN" ]] || die "$OPERATOR_TOKEN 이 없습니다. make configure 로 운영자 세션을 먼저 만드세요"
 DEV_PORT="$(sed -n 's/^localDevPort: *\([0-9]*\).*/\1/p' "$PORTAL_YAML" 2>/dev/null || true)"
 DEV_PORT="${DEV_PORT:-18080}"
@@ -99,7 +104,7 @@ pf_open PG "$TELOS_CTX_MGMT" telos-postgresql svc/telos-postgresql-rw 5432
 (umask 077; : > "$APP_LOG")
 log "portal-app 시작 (http://127.0.0.1:$DEV_PORT, 프로필 portal-local, 로그 $APP_LOG)"
 log "로그인: http://127.0.0.1:$DEV_PORT/oauth2/authorization/keycloak (끝내려면 Ctrl-C)"
-TELOS_PORTAL_PORT="$DEV_PORT" TELOS_PORTAL_DB_PORT="${PG##*:}" TELOS_PORTAL_SECRETS_DIR="$SECRETS_DIR" \
+TELOS_PORTAL_PORT="$DEV_PORT" TELOS_PORTAL_DB_PORT="${PG##*:}" TELOS_PORTAL_SECRETS_DIR="$SECRETS_DIR" TELOS_PORTAL_POLICY_DIR="$POLICY_DIR" \
   SPRING_PROFILES_ACTIVE=portal-local \
   "$JAVA_BIN" -Djavax.net.ssl.trustStore="$WORK/truststore.p12" -Djavax.net.ssl.trustStoreType=PKCS12 \
   -Djavax.net.ssl.trustStorePassword=changeit -jar "$APP_JAR" >> "$APP_LOG" 2>&1 &

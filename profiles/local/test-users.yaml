@@ -1,0 +1,10 @@
+# 로컬 프로필 포털 권한 시험 사용자 (5-5 P3, D5). 대상 환경 프로필에는 두지 않는다.
+# 팀 소속은 Keycloak 팀 그룹 tenant-<팀>(프로비저너가 만든다), 팀 안 역할은 telos-gitops/iam/bindings/<팀>.yaml 이 정한다.
+# 비밀번호는 처음 만들 때 $TELOS_STATE_DIR/secrets/keycloak-user-<username> (0600)에 두고, 자동 시험용이라 임시로 두지 않는다.
+# 팀 그룹이 아직 없으면(새 환경에서 make provision 전) 그 소속은 건너뛰고, provision 뒤 make configure 가 채운다
+users:
+  - { username: prove-viewer, groups: [tenant-team-prove] }
+  - { username: prove-dev, groups: [tenant-team-prove] }
+  - { username: prove-release, groups: [tenant-team-prove] }
+  - { username: prove-admin, groups: [tenant-team-prove] }
+  - { username: sample-dev, groups: [tenant-team-sample] }

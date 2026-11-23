@@ -723,6 +723,7 @@ flowchart LR
 | 구조 | 헥사고날(Port & Adapter). 도메인(배포 기록, 정책 평가, 테넌트)은 도구·벤더를 모른다. 도구마다 Port 를 두고 어댑터로 구현한다 (§3.16 역할 계약을 코드로 옮긴 것) |
 | 빌드 | Gradle 멀티 모듈, 버전 카탈로그로 의존성 버전 중앙 관리, 공통 빌드 설정은 컨벤션 플러그인. 배포(실행) 모듈의 구성과 이름은 별도로 정한다 |
 | 레이어 규칙 | 의존 방향 `adapter → application → domain`. domain 은 Spring·JPA 를 import 하지 않는다. application 은 adapter 를 참조하지 않는다. 패키지 순환 금지. ArchUnit 으로 빌드 단계에서 강제하고 위반 시 빌드 실패 |
+| 의존성 주입 | UseCase 는 `@Service`, OutPort 구현은 `@Component` 로 등록하고 생성자에서 포트 인터페이스로 받는다. 구현 클래스를 직접 만들거나 구현 타입으로 주입하지 않는다(수동 조립 포함). 설정 클래스는 도구 클라이언트·설정 값만 만든다. ArchUnit 으로 강제 (2026-11-24) |
 | 패키지·이름 규칙 | 포트는 `application/port/inbound/<기능>` 의 `*InPort`, `application/port/outbound/<기능>` 의 `*OutPort` 와 그 포트가 주고받는 모델(OutPort 는 InPort 를 의존하지 않는다). `service` 의 공개 클래스는 `*UseCase`, 대조 단계는 `service/step`, 단계가 함께 쓰는 보조는 `service/support`. `domain/{model, exception}`. 어댑터는 `adapter/<기능>/<기술>In`·`<기술>Out`(예: `restIn`, `jgitOut`, `githubOut`)이고 나가는 어댑터의 `<기능>` 은 outbound 포트의 `<기능>` 과 같다. 상세와 파일 배치는 `telos-portal/CLAUDE.md` (2026-11-23) |
 | 도구 클라이언트 | 도구 API 클라이언트(Jenkins, Argo CD, Harbor, OpenBao, Keycloak, Git 벤더)는 공통 모듈로 두고 레이어 규칙 대상에서 뺀다. 업무 모듈의 OutPort 어댑터가 이 클라이언트를 쓴다 |
 | Git 작업 | `GitRepositoryOutPort` 를 JGit 으로 구현한다(clone, commit, push, revert). 벤더 중립 |

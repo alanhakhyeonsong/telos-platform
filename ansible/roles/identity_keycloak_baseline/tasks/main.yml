@@ -240,6 +240,11 @@
     - name: 포털 Keycloak 도구 계정
       ansible.builtin.include_tasks: portal.yml
       when: telos_portal.enabled | default(false)
+
+    # 포털 권한 시험 사용자 (5-5 P3, 로컬 프로필 profiles/<프로필>/test-users.yaml 이 있을 때만)
+    - name: 포털 권한 시험 사용자
+      ansible.builtin.include_tasks: test-users.yml
+      when: telos_test_users | default([]) | length > 0
   always:
     - name: Port-forward 정리
       ansible.builtin.command: kill {{ port_forward_pid }}

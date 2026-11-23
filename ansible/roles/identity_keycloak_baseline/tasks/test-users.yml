@@ -1,0 +1,114 @@
+# 포털 권한 시험 사용자 (5-5 P3, 로컬 프로필만). main.yml 의 기반 설정 블록 안에서 portal.yml 다음에 부른다.
+# 사용자는 비밀번호가 없을 때만 만든다(이후 실행은 비밀번호를 건드리지 않는다). 팀 그룹은 있는 것만 소속을 맞춘다
+- name: 시험 사용자 존재 확인
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_api }}/users?username={{ item.username }}&exact=true"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    return_content: true
+  loop: "{{ telos_test_users }}"
+  loop_control: { label: "{{ item.username }}" }
+  register: identity_keycloak_baseline_test_user_check
+  no_log: true
+
+- name: 시험 사용자 비밀번호 (처음 만들 때만, 0600)
+  ansible.builtin.set_fact:
+    identity_keycloak_baseline_test_user_pw: >-
+      {{ identity_keycloak_baseline_test_user_pw | default({}) | combine({item.item.username:
+         lookup('ansible.builtin.password', telos_state_dir ~ '/secrets/keycloak-user-' ~ item.item.username,
+                length=24, chars=['ascii_letters', 'digits'])}) }}
+  loop: "{{ identity_keycloak_baseline_test_user_check.results }}"
+  loop_control: { label: "{{ item.item.username }}" }
+  when: item.json | length == 0
+  no_log: true
+
+- name: 시험 사용자 비밀번호 파일 권한 0600
+  ansible.builtin.file:
+    path: "{{ telos_state_dir }}/secrets/keycloak-user-{{ item }}"
+    mode: "0600"
+  loop: "{{ (identity_keycloak_baseline_test_user_pw | default({})).keys() | list }}"
+
+- name: 시험 사용자 생성
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_api }}/users"
+    method: POST
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    body_format: json
+    body:
+      username: "{{ item.item.username }}"
+      enabled: true
+      email: "{{ item.item.username }}@{{ telos_domain }}"
+      emailVerified: true
+      firstName: Telos
+      lastName: "{{ item.item.username }}"
+      credentials: [{ type: password, value: "{{ identity_keycloak_baseline_test_user_pw[item.item.username] }}", temporary: false }]
+    status_code: [201]
+  loop: "{{ identity_keycloak_baseline_test_user_check.results }}"
+  loop_control: { label: "{{ item.item.username }}" }
+  when: item.item.username in (identity_keycloak_baseline_test_user_pw | default({}))
+  changed_when: true
+  no_log: true
+
+- name: 시험 사용자 ID
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_api }}/users?username={{ item.username }}&exact=true"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    return_content: true
+  loop: "{{ telos_test_users }}"
+  loop_control: { label: "{{ item.username }}" }
+  register: identity_keycloak_baseline_test_user_ids
+  no_log: true
+
+- name: 시험 사용자 현재 그룹
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_api }}/users/{{ item.json[0].id }}/groups?briefRepresentation=true"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    return_content: true
+  loop: "{{ identity_keycloak_baseline_test_user_ids.results }}"
+  loop_control: { label: "{{ item.item.username }}" }
+  register: identity_keycloak_baseline_test_user_groups
+  no_log: true
+
+- name: 팀 그룹 ID (있는 것만)
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_api }}/groups?search={{ item }}&exact=true&briefRepresentation=true"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    return_content: true
+  loop: "{{ telos_test_users | map(attribute='groups') | flatten | unique }}"
+  register: identity_keycloak_baseline_test_group_ids
+  no_log: true
+
+- name: 팀 그룹 이름 → ID
+  ansible.builtin.set_fact:
+    identity_keycloak_baseline_test_groups: >-
+      {{ dict(identity_keycloak_baseline_test_group_ids.results | selectattr('json') | map(attribute='item')
+              | zip(identity_keycloak_baseline_test_group_ids.results | selectattr('json') | map(attribute='json') | map('first') | map(attribute='id'))) }}
+
+- name: 아직 없는 팀 그룹 (make provision 뒤 make configure 로 채운다)
+  ansible.builtin.debug:
+    msg: "팀 그룹 {{ item }} 이 아직 없어 시험 사용자 소속을 건너뛴다"
+  loop: "{{ telos_test_users | map(attribute='groups') | flatten | unique | reject('in', identity_keycloak_baseline_test_groups.keys() | list) | list }}"
+
+- name: 시험 사용자 이름 → ID·현재 그룹
+  ansible.builtin.set_fact:
+    identity_keycloak_baseline_test_user_map: >-
+      {%- set m = {} -%}
+      {%- for r in identity_keycloak_baseline_test_user_groups.results -%}
+      {%- set _ = m.update({r.item.item.username: {'id': r.item.json[0].id, 'groups': r.json | map(attribute='name') | list}}) -%}
+      {%- endfor -%}{{ m }}
+  no_log: true
+
+- name: 시험 사용자 팀 그룹 소속 (없을 때만)
+  ansible.builtin.uri:
+    url: >-
+      {{ identity_keycloak_baseline_prov_api }}/users/{{ identity_keycloak_baseline_test_user_map[item.0.username].id
+      }}/groups/{{ identity_keycloak_baseline_test_groups[item.1] }}
+    method: PUT
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    status_code: [204]
+  loop: "{{ telos_test_users | subelements('groups') }}"
+  loop_control: { label: "{{ item.0.username }} -> {{ item.1 }}" }
+  when:
+    - item.1 in identity_keycloak_baseline_test_groups
+    - item.1 not in identity_keycloak_baseline_test_user_map[item.0.username].groups
+  changed_when: true
+  no_log: true
