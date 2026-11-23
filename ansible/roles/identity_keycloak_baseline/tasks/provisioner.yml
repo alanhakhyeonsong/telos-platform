@@ -1,0 +1,123 @@
+# 프로비저너 Keycloak 신원 (5-4, ADR 0022, design.md §3.14.1). main.yml 의 기반 설정 블록 안에서 부른다.
+# 2026-11-23 실측 (Keycloak 26.8.2):
+# - 관리 API 는 kc-admin-api 스코프(aud = 관리 API URL)가 없는 토큰을 역할과 상관없이 401 로 거부한다
+# - FGAP v2 의 그룹 권한은 하위 그룹으로 이어지지 않는다. 그래서 전체 그룹을 허용하고 시스템 그룹을 NEGATIVE 정책으로 막는다
+# - 그룹 scope 에 manage-members 를 주면 팀 그룹 구성원의 속성·비밀번호를 바꿀 수 있어 주지 않는다
+# realm-management 역할은 주지 않는다. 시스템 그룹 거부 목록은 이 역할이 만드는 운영자 그룹 목록에서 만든다 (새 시스템 그룹도 자동 포함)
+- name: 관리 API 토큰 (프로비저너 설정용)
+  ansible.builtin.uri:
+    url: "{{ port_forward_url }}/realms/master/protocol/openid-connect/token"
+    method: POST
+    body_format: form-urlencoded
+    body:
+      grant_type: password
+      client_id: admin-cli
+      username: admin
+      password: "{{ identity_keycloak_baseline_admin_password }}"
+    return_content: true
+  register: identity_keycloak_baseline_prov_token
+  no_log: true
+
+- name: 관리 API 공통 값
+  ansible.builtin.set_fact:
+    identity_keycloak_baseline_prov_api: "{{ port_forward_url }}/admin/realms/{{ identity_keycloak_baseline_realm }}"
+    identity_keycloak_baseline_prov_headers:
+      Authorization: "Bearer {{ identity_keycloak_baseline_prov_token.json.access_token }}"
+  no_log: true
+
+- name: Realm 관리 권한(FGAP v2) 현재 값
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_api }}"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    return_content: true
+  register: identity_keycloak_baseline_prov_realm
+  no_log: true
+
+- name: Realm 관리 권한(FGAP v2) 켜기 (꺼져 있을 때만)
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_api }}"
+    method: PUT
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    body_format: json
+    body: { adminPermissionsEnabled: true }
+    status_code: [204]
+  when: not (identity_keycloak_baseline_prov_realm.json.adminPermissionsEnabled | default(false))
+  changed_when: true
+  no_log: true
+
+- name: 프로비저너 client (서비스 계정만)
+  community.general.keycloak_client:
+    realm: "{{ identity_keycloak_baseline_realm }}"
+    client_id: "{{ identity_keycloak_baseline_provisioner_client }}"
+    name: "{{ identity_keycloak_baseline_provisioner_client }}"
+    description: "Telos 프로비저너 (ADR 0022). 팀 그룹 관리만, FGAP v2"
+    protocol: openid-connect
+    public_client: false
+    client_authenticator_type: client-secret
+    secret: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/keycloak-client-' ~ identity_keycloak_baseline_provisioner_client) }}"
+    standard_flow_enabled: false
+    implicit_flow_enabled: false
+    direct_access_grants_enabled: false
+    service_accounts_enabled: true
+    full_scope_allowed: false
+    default_client_scopes: [basic, kc-admin-api]
+    optional_client_scopes: []
+    state: present
+  no_log: true
+
+- name: 프로비저너 client·관리 권한 client ID
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_api }}/clients?clientId={{ item }}"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    return_content: true
+  loop: ["{{ identity_keycloak_baseline_provisioner_client }}", admin-permissions]
+  register: identity_keycloak_baseline_prov_clients
+  no_log: true
+
+- name: 시스템 그룹 ID
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_api }}/groups?search={{ item }}&exact=true&briefRepresentation=true"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    return_content: true
+  loop: "{{ identity_keycloak_baseline_groups }}"
+  register: identity_keycloak_baseline_prov_groups
+  no_log: true
+
+- name: 프로비저너 권한 기대 값
+  ansible.builtin.set_fact:
+    identity_keycloak_baseline_prov_client_uuid: "{{ identity_keycloak_baseline_prov_clients.results[0].json[0].id }}"
+    identity_keycloak_baseline_prov_authz: >-
+      {{ identity_keycloak_baseline_prov_api }}/clients/{{ identity_keycloak_baseline_prov_clients.results[1].json[0].id }}/authz/resource-server
+    identity_keycloak_baseline_prov_system_group_ids: >-
+      {{ identity_keycloak_baseline_prov_groups.results | map(attribute='json') | map('first') | map(attribute='id') | list }}
+
+- name: 프로비저너 정책 (허용, 거부)
+  ansible.builtin.include_tasks: provisioner-policy.yml
+  loop:
+    - { name: "{{ identity_keycloak_baseline_provisioner_client }}", logic: POSITIVE }
+    - { name: "{{ identity_keycloak_baseline_provisioner_client }}-deny", logic: NEGATIVE }
+  loop_control:
+    loop_var: identity_keycloak_baseline_prov_policy
+    label: "{{ identity_keycloak_baseline_prov_policy.name }}"
+
+- name: 프로비저너 권한
+  ansible.builtin.include_tasks: provisioner-permission.yml
+  loop:
+    - name: "{{ identity_keycloak_baseline_provisioner_client }}-groups"
+      resourceType: Groups
+      resources: []
+      scopes: [view, manage, manage-membership]
+      policy: "{{ identity_keycloak_baseline_provisioner_client }}"
+    - name: "{{ identity_keycloak_baseline_provisioner_client }}-users-membership"
+      resourceType: Users
+      resources: []
+      scopes: [manage-group-membership]
+      policy: "{{ identity_keycloak_baseline_provisioner_client }}"
+    - name: "{{ identity_keycloak_baseline_provisioner_client }}-system-groups-deny"
+      resourceType: Groups
+      resources: "{{ identity_keycloak_baseline_prov_system_group_ids }}"
+      scopes: [view, manage, view-members, manage-members, manage-membership]
+      policy: "{{ identity_keycloak_baseline_provisioner_client }}-deny"
+  loop_control:
+    loop_var: identity_keycloak_baseline_prov_perm
+    label: "{{ identity_keycloak_baseline_prov_perm.name }}"

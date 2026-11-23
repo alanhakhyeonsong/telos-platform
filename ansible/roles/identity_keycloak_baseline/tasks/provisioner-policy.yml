@@ -1,0 +1,47 @@
+# FGAP client 정책 하나 (provisioner.yml 이 반복한다). 프로비저너 client 를 대상으로 하는 POSITIVE 또는 NEGATIVE 정책
+- name: "정책 현재 값: {{ identity_keycloak_baseline_prov_policy.name }}"
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_authz }}/policy?name={{ identity_keycloak_baseline_prov_policy.name }}&type=client&first=0&max=100"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    status_code: [200, 204]
+    return_content: true
+  register: identity_keycloak_baseline_prov_policy_current
+  no_log: true
+
+- name: "정책 현재 항목: {{ identity_keycloak_baseline_prov_policy.name }}"
+  ansible.builtin.set_fact:
+    identity_keycloak_baseline_prov_policy_item: >-
+      {{ (identity_keycloak_baseline_prov_policy_current.json | default([], true))
+         | selectattr('name', 'equalto', identity_keycloak_baseline_prov_policy.name) | list | first | default({}) }}
+
+- name: "정책 상세: {{ identity_keycloak_baseline_prov_policy.name }}"
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_authz }}/policy/client/{{ identity_keycloak_baseline_prov_policy_item.id }}"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    return_content: true
+  register: identity_keycloak_baseline_prov_policy_detail
+  when: identity_keycloak_baseline_prov_policy_item != {}
+  no_log: true
+
+- name: "정책 쓰기 (없거나 다를 때만): {{ identity_keycloak_baseline_prov_policy.name }}"
+  ansible.builtin.uri:
+    url: >-
+      {{ identity_keycloak_baseline_prov_authz }}/policy/client{{ ('/' ~ identity_keycloak_baseline_prov_policy_item.id)
+         if identity_keycloak_baseline_prov_policy_item != {} else '' }}
+    method: "{{ 'PUT' if identity_keycloak_baseline_prov_policy_item != {} else 'POST' }}"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    body_format: json
+    body:
+      id: "{{ identity_keycloak_baseline_prov_policy_item.id | default(omit) }}"
+      name: "{{ identity_keycloak_baseline_prov_policy.name }}"
+      type: client
+      logic: "{{ identity_keycloak_baseline_prov_policy.logic }}"
+      decisionStrategy: UNANIMOUS
+      clients: ["{{ identity_keycloak_baseline_prov_client_uuid }}"]
+    status_code: [201, 204]
+  when: >-
+    identity_keycloak_baseline_prov_policy_item == {}
+    or identity_keycloak_baseline_prov_policy_detail.json.logic != identity_keycloak_baseline_prov_policy.logic
+    or (identity_keycloak_baseline_prov_policy_detail.json.clients | default([])) != [identity_keycloak_baseline_prov_client_uuid]
+  changed_when: true
+  no_log: true

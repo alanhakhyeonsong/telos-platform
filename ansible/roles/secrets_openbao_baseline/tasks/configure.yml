@@ -132,6 +132,7 @@
       {%- if c.role == 'management' -%}
       {%- set _ = p.update({'eso-telos-' ~ c.id ~ '-platform':
             'path "kv/data/platform/*" { capabilities = ["read"] }\n'
+            ~ 'path "kv/data/platform/provisioner/*" { capabilities = ["deny"] }\n'
             ~ 'path "kv/data/clusters/*" { capabilities = ["read"] }\n'
             ~ 'path "kv/data/tenants/+/gitops-repository/argocd-read" { capabilities = ["read"] }\n'
             ~ 'path "kv/data/tenants/+/source-control/*" { capabilities = ["read"] }\n'}) -%}
@@ -151,12 +152,14 @@
       {%- endfor -%}
       {#- 사람·기반 설정 정책 (ADR 0017·0020, reviews/tool-access-model.md §4.1) -#}
       {%- set _ = p.update({'telos-ansible': lookup('ansible.builtin.template', 'telos-bootstrap.hcl.j2')}) -%}
+      {%- set _ = p.update({secrets_openbao_baseline_provisioner_role_id: lookup('ansible.builtin.template', 'telos-provisioner.hcl.j2')}) -%}
       {%- set viewers = 'path "kv/metadata/*" { capabilities = ["list"] }\n'
             ~ 'path "sys/mounts" { capabilities = ["read"] }\n'
             ~ 'path "sys/auth" { capabilities = ["read"] }\n' -%}
       {%- set _ = p.update({'telos-viewers': viewers}) -%}
       {%- set _ = p.update({'telos-operators': viewers
-            ~ 'path "auth/approle/role/' ~ secrets_openbao_baseline_approle_role_id ~ '/secret-id" { capabilities = ["update"] }\n'}) -%}
+            ~ 'path "auth/approle/role/' ~ secrets_openbao_baseline_approle_role_id ~ '/secret-id" { capabilities = ["update"] }\n'
+            ~ 'path "auth/approle/role/' ~ secrets_openbao_baseline_provisioner_role_id ~ '/secret-id" { capabilities = ["update"] }\n'}) -%}
       {{ p }}
 
 - name: 현재 정책
@@ -198,70 +201,21 @@
     loop_var: secrets_openbao_baseline_cluster
     label: "{{ secrets_openbao_baseline_cluster.id }}"
 
-# ---------------------------------------------------------------- AppRole telos-ansible (ADR 0020)
+# ---------------------------------------------------------------- AppRole (ADR 0020 telos-ansible, ADR 0022 telos-provisioner)
 - name: AppRole 마운트
   ansible.builtin.uri:
     url: "{{ secrets_openbao_baseline_api }}/sys/auth/approle"
     method: POST
     headers: "{{ secrets_openbao_baseline_headers }}"
     body_format: json
-    body: { type: approle, description: "Ansible 기반 설정 (ADR 0020). secret_id 는 운영자가 실행마다 발급" }
+    body: { type: approle, description: "기계 신원 (ADR 0020, 0022). secret_id 는 운영자가 실행마다 발급" }
     status_code: [200, 204]
   when: "'approle/' not in secrets_openbao_baseline_auths.json"
   changed_when: true
 
-- name: AppRole 역할 현재 값
-  ansible.builtin.uri:
-    url: "{{ secrets_openbao_baseline_api }}/auth/approle/role/{{ secrets_openbao_baseline_approle_role_id }}"
-    headers: "{{ secrets_openbao_baseline_headers }}"
-    status_code: [200, 404]
-    return_content: true
-  register: secrets_openbao_baseline_approle_current
-
-- name: AppRole 역할 기대 값
-  ansible.builtin.set_fact:
-    secrets_openbao_baseline_approle_spec:
-      token_policies: [telos-ansible]
-      bind_secret_id: true
-      secret_id_num_uses: 1
-      secret_id_ttl: "{{ secrets_openbao_baseline_approle_secret_id_ttl }}"
-      token_ttl: "{{ secrets_openbao_baseline_approle_token_ttl }}"
-      token_max_ttl: "{{ secrets_openbao_baseline_approle_token_max_ttl }}"
-      token_num_uses: 0
-      token_type: service
-
-- name: AppRole 역할 쓰기 (다를 때만)
-  ansible.builtin.uri:
-    url: "{{ secrets_openbao_baseline_api }}/auth/approle/role/{{ secrets_openbao_baseline_approle_role_id }}"
-    method: POST
-    headers: "{{ secrets_openbao_baseline_headers }}"
-    body_format: json
-    body: "{{ secrets_openbao_baseline_approle_spec }}"
-    status_code: [200, 204]
-  when: >-
-    secrets_openbao_baseline_approle_current.status == 404
-    or secrets_openbao_baseline_approle_current.json.data.token_policies != ['telos-ansible']
-    or secrets_openbao_baseline_approle_current.json.data.secret_id_num_uses != 1
-    or secrets_openbao_baseline_approle_current.json.data.secret_id_ttl != (secrets_openbao_baseline_approle_secret_id_ttl | community.general.to_seconds | int)
-    or secrets_openbao_baseline_approle_current.json.data.token_ttl != (secrets_openbao_baseline_approle_token_ttl | community.general.to_seconds | int)
-    or secrets_openbao_baseline_approle_current.json.data.token_max_ttl != (secrets_openbao_baseline_approle_token_max_ttl | community.general.to_seconds | int)
-  changed_when: true
-
-- name: AppRole role_id 현재 값
-  ansible.builtin.uri:
-    url: "{{ secrets_openbao_baseline_api }}/auth/approle/role/{{ secrets_openbao_baseline_approle_role_id }}/role-id"
-    headers: "{{ secrets_openbao_baseline_headers }}"
-    return_content: true
-  register: secrets_openbao_baseline_approle_roleid
-
-# role_id 는 비밀이 아니다 (ADR 0020). 역할 이름과 같은 고정값으로 두어 프로필 설정만으로 로그인 대상을 안다
-- name: AppRole role_id 고정 (다를 때만)
-  ansible.builtin.uri:
-    url: "{{ secrets_openbao_baseline_api }}/auth/approle/role/{{ secrets_openbao_baseline_approle_role_id }}/role-id"
-    method: POST
-    headers: "{{ secrets_openbao_baseline_headers }}"
-    body_format: json
-    body: { role_id: "{{ secrets_openbao_baseline_approle_role_id }}" }
-    status_code: [200, 204]
-  when: secrets_openbao_baseline_approle_roleid.json.data.role_id != secrets_openbao_baseline_approle_role_id
-  changed_when: true
+- name: AppRole 역할
+  ansible.builtin.include_tasks: approle.yml
+  loop: "{{ secrets_openbao_baseline_approles }}"
+  loop_control:
+    loop_var: secrets_openbao_baseline_approle
+    label: "{{ secrets_openbao_baseline_approle.name }}"

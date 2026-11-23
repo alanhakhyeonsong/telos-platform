@@ -1,0 +1,28 @@
+# 프로비저너 (5-4, ADR 0022, design.md §3.14.1). 팀 단위 오브젝트만 다룬다. 테넌트 platform 도 테넌트 파일이 있는 테넌트라 포함한다.
+# 막는 것: Management 의 ESO 정책·역할(플랫폼 소비자, kv/platform/* 읽기)과 대상 클러스터의 Kyverno 역할.
+# 같은 이름 eso-telos-<cluster>-platform 이 Management 에서는 플랫폼 소비자, 대상 클러스터에서는 테넌트 platform 이다.
+# deny 목록은 Ansible 이 인벤토리에서 만든다
+path "auth/token/lookup-self" { capabilities = ["read"] }
+path "auth/token/revoke-self" { capabilities = ["update"] }
+
+# 도구 계정 자격 증명 (Ansible 이 넣는다)
+path "kv/data/platform/provisioner/*" { capabilities = ["read"] }
+
+# 테넌트 비밀값 (robot, deploy key)
+path "kv/data/tenants/*" { capabilities = ["create", "read", "update"] }
+path "kv/metadata/tenants/*" { capabilities = ["read", "list"] }
+
+# 테넌트 서명 키 (D3). 내보내기·서명·삭제 경로는 주지 않는다
+path "transit/keys/cosign-*" { capabilities = ["create", "read", "update"] }
+
+# 테넌트 ESO 정책과 JWT 역할 (D3). 정책 내용은 OpenBao 가 제한하지 못하므로 프로비저너는 고정 템플릿으로만 쓴다
+path "sys/policies/acl/eso-telos-*" { capabilities = ["create", "read", "update"] }
+{% for c in telos_clusters %}
+{% if c.role == 'management' %}
+path "sys/policies/acl/eso-telos-{{ c.id }}-*" { capabilities = ["deny"] }
+{% else %}
+path "sys/policies/acl/eso-telos-{{ c.id }}-kyverno" { capabilities = ["deny"] }
+path "auth/jwt-telos-{{ c.id }}/role/eso-*" { capabilities = ["create", "read", "update"] }
+path "auth/jwt-telos-{{ c.id }}/role/eso-kyverno" { capabilities = ["deny"] }
+{% endif %}
+{% endfor %}

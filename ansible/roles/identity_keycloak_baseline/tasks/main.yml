@@ -231,6 +231,10 @@
             enabled: true
             defaultAction: "{{ identity_keycloak_baseline_require_otp | bool }}"
         state: present
+
+    # 프로비저너 신원 (5-4, ADR 0022)
+    - name: 프로비저너 Keycloak 신원
+      ansible.builtin.include_tasks: provisioner.yml
   always:
     - name: Port-forward 정리
       ansible.builtin.command: kill {{ port_forward_pid }}

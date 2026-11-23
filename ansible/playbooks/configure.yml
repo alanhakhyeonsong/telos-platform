@@ -91,11 +91,29 @@
       loop: "{{ telos_oidc_clients }}"
       loop_control: { label: "{{ item.clientId }}" }
       when: telos_capabilities['identity'].enabled | default(false)
+    # 프로비저너 Keycloak client secret (5-4, ADR 0022). Keycloak client(identity_keycloak_baseline)와 KV 이관(secrets_handoff)이 같은 값을 쓴다
+    - name: 프로비저너 Keycloak client secret 파일 (없으면 생성)
+      ansible.builtin.set_fact:
+        telos_provisioner_kc_secret_created: >-
+          {{ lookup('ansible.builtin.password', telos_state_dir ~ '/secrets/keycloak-client-telos-provisioner',
+                    length=40, chars=['ascii_letters', 'digits']) | length > 0 }}
+      when: telos_capabilities['identity'].enabled | default(false)
+      no_log: true
+    - name: 프로비저너 Keycloak client secret 파일 권한 0600
+      ansible.builtin.file:
+        path: "{{ telos_state_dir }}/secrets/keycloak-client-telos-provisioner"
+        mode: "0600"
+      when: telos_capabilities['identity'].enabled | default(false)
     - name: 운영자 사용자 목록 (profiles/<프로필>/operators.yaml, 5-3d)
       ansible.builtin.set_fact:
         telos_operators: >-
           {{ (lookup('ansible.builtin.file', playbook_dir ~ '/../../profiles/' ~ telos_profile ~ '/operators.yaml', errors='ignore')
               | default('', true) | from_yaml | default({}, true)).operators | default([]) }}
+    - name: 프로비저너 프로필 설정 (profiles/<프로필>/provisioner.yaml, 5-4, ADR 0022)
+      ansible.builtin.set_fact:
+        telos_provisioner: >-
+          {{ lookup('ansible.builtin.file', playbook_dir ~ '/../../profiles/' ~ telos_profile ~ '/provisioner.yaml', errors='ignore')
+             | default('', true) | from_yaml | default({}, true) }}
     - name: 대상 클러스터 (인벤토리 role=target)
       ansible.builtin.set_fact:
         telos_target_clusters: "{{ telos_clusters | selectattr('role', 'equalto', 'target') | list }}"
@@ -156,6 +174,8 @@
     - role: tenant_gitops_github
     - role: target_platform_addons
     - role: target_cluster_registration
+    # 프로비저너 Kubernetes 신원 (5-4, ADR 0022). 앱 배포 ClusterRole(target_cluster_registration)을 bind 대상으로 쓴다
+    - role: provisioner_kubernetes_identity
     - role: tenant_app_namespaces
     # 앞 역할들이 쌓은 비밀값을 OpenBao KV 와 ExternalSecret 으로 넘긴다 (5-1). 마지막에 둔다
     - role: secrets_handoff

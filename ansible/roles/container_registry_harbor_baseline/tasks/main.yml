@@ -95,6 +95,124 @@
       changed_when: false
       no_log: true
       when: telos_capabilities['identity'].enabled | default(false)
+
+    # 프로비저너 계정 (5-4, ADR 0022, design.md §3.14.1). 시스템 robot 하나에 팀 단위 작업 권한만 준다.
+    # 2026-11-23 실측: robot 이 만드는 robot 의 권한은 생성자 권한 안이어야 해서 repository push/pull 이 필요하다.
+    # immutable-tag update/delete 와 project delete, member delete 는 주지 않는다 (시스템 프로젝트 telos-charts 불변 규칙 보호)
+    - name: 프로비저너 robot 현재 값
+      ansible.builtin.uri:
+        url: "{{ container_registry_harbor_baseline_api }}/robots?page_size=100"
+        url_username: admin
+        url_password: "{{ container_registry_harbor_baseline_password }}"
+        force_basic_auth: true
+        return_content: true
+      register: container_registry_harbor_baseline_robots
+
+    - name: 프로비저너 robot 기대 값
+      ansible.builtin.set_fact:
+        container_registry_harbor_baseline_prov: >-
+          {{ container_registry_harbor_baseline_robots.json | default([], true)
+             | selectattr('name', 'equalto', 'robot$' ~ container_registry_harbor_baseline_provisioner_name) | list | first | default({}) }}
+        container_registry_harbor_baseline_prov_permissions:
+          - kind: system
+            namespace: /
+            access: >-
+              {%- set out = [] -%}{%- for x in container_registry_harbor_baseline_provisioner_system_access -%}
+              {%- set _ = out.append({'resource': x.split(':')[0], 'action': x.split(':')[1]}) -%}{%- endfor -%}{{ out }}
+          - kind: project
+            namespace: "*"
+            access: >-
+              {%- set out = [] -%}{%- for x in container_registry_harbor_baseline_provisioner_project_access -%}
+              {%- set _ = out.append({'resource': x.split(':')[0], 'action': x.split(':')[1]}) -%}{%- endfor -%}{{ out }}
+        container_registry_harbor_baseline_prov_secret_file: >-
+          {{ telos_state_dir }}/secrets/harbor-robot-{{ container_registry_harbor_baseline_provisioner_name }}
+
+    - name: 프로비저너 robot 비밀값 파일
+      ansible.builtin.stat:
+        path: "{{ container_registry_harbor_baseline_prov_secret_file }}"
+      register: container_registry_harbor_baseline_prov_secret_stat
+
+    - name: 프로비저너 robot 생성
+      ansible.builtin.uri:
+        url: "{{ container_registry_harbor_baseline_api }}/robots"
+        method: POST
+        body_format: json
+        body:
+          name: "{{ container_registry_harbor_baseline_provisioner_name }}"
+          description: "Telos 프로비저너 (ADR 0022). telos-managed by=ansible"
+          level: system
+          duration: -1
+          disable: false
+          permissions: "{{ container_registry_harbor_baseline_prov_permissions }}"
+        url_username: admin
+        url_password: "{{ container_registry_harbor_baseline_password }}"
+        force_basic_auth: true
+        status_code: [201]
+        return_content: true
+      register: container_registry_harbor_baseline_prov_created
+      when: container_registry_harbor_baseline_prov == {}
+      changed_when: true
+      no_log: true
+
+    - name: 프로비저너 robot 권한 비교
+      ansible.builtin.set_fact:
+        container_registry_harbor_baseline_prov_drift: >-
+          {%- set want = [] -%}{%- set have = [] -%}
+          {%- for p in container_registry_harbor_baseline_prov_permissions -%}{%- for a in p.access -%}
+          {%- set _ = want.append(p.kind ~ '|' ~ p.namespace ~ '|' ~ a.resource ~ ':' ~ a.action) -%}{%- endfor -%}{%- endfor -%}
+          {%- for p in container_registry_harbor_baseline_prov.permissions | default([]) -%}{%- for a in p.access -%}
+          {%- set _ = have.append(p.kind ~ '|' ~ p.namespace ~ '|' ~ a.resource ~ ':' ~ a.action) -%}{%- endfor -%}{%- endfor -%}
+          {{ (want | sort) != (have | sort) or (container_registry_harbor_baseline_prov.disable | default(false)) }}
+      when: container_registry_harbor_baseline_prov != {}
+
+    - name: 프로비저너 robot 권한 갱신 (다를 때만)
+      ansible.builtin.uri:
+        url: "{{ container_registry_harbor_baseline_api }}/robots/{{ container_registry_harbor_baseline_prov.id }}"
+        method: PUT
+        body_format: json
+        body:
+          name: "{{ container_registry_harbor_baseline_prov.name }}"
+          description: "{{ container_registry_harbor_baseline_prov.description }}"
+          level: system
+          duration: -1
+          disable: false
+          permissions: "{{ container_registry_harbor_baseline_prov_permissions }}"
+        url_username: admin
+        url_password: "{{ container_registry_harbor_baseline_password }}"
+        force_basic_auth: true
+        status_code: [200]
+      when: container_registry_harbor_baseline_prov != {} and container_registry_harbor_baseline_prov_drift | bool
+      changed_when: true
+
+    # Harbor 는 비밀값을 다시 보여주지 않는다. 파일이 없으면 재발급한다 (교체도 파일을 지우고 make configure)
+    - name: 프로비저너 robot 비밀값 재발급 (파일 없을 때만)
+      ansible.builtin.uri:
+        url: "{{ container_registry_harbor_baseline_api }}/robots/{{ container_registry_harbor_baseline_prov.id }}"
+        method: PATCH
+        body_format: json
+        body: { secret: "" }
+        url_username: admin
+        url_password: "{{ container_registry_harbor_baseline_password }}"
+        force_basic_auth: true
+        status_code: [200]
+        return_content: true
+      register: container_registry_harbor_baseline_prov_refreshed
+      when: container_registry_harbor_baseline_prov != {} and not container_registry_harbor_baseline_prov_secret_stat.stat.exists
+      changed_when: true
+      no_log: true
+
+    - name: 프로비저너 robot 비밀값 저장 (0600)
+      ansible.builtin.copy:
+        dest: "{{ container_registry_harbor_baseline_prov_secret_file }}"
+        content: >-
+          {{ (container_registry_harbor_baseline_prov_created.json.secret
+              if (container_registry_harbor_baseline_prov_created is not skipped)
+              else container_registry_harbor_baseline_prov_refreshed.json.secret) }}
+        mode: "0600"
+      when: >-
+        (container_registry_harbor_baseline_prov_created is not skipped)
+        or (container_registry_harbor_baseline_prov_refreshed is not skipped)
+      no_log: true
   always:
     - name: Port-forward 정리
       ansible.builtin.command: kill {{ port_forward_pid }}

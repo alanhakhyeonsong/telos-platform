@@ -1,0 +1,192 @@
+#!/usr/bin/env bash
+# 프로비저너 머신 신원 권한 대조군 (5-4 P2, ADR 0022, design.md §3.14.1). 허용돼야 할 것과 거부돼야 할 것을 같이 본다.
+# 프로비저너 신원 그대로 쓴다: OpenBao AppRole telos-provisioner → KV 의 도구 계정 → 각 도구, 클러스터는 SA 토큰 kubeconfig.
+# 부작용을 남기지 않는다: OpenBao 는 sys/capabilities-self, Kubernetes 는 서버 dry-run(apply, 있는 리소스는 UPDATE 로 정책을 거친다), Harbor·Keycloak 은 조회와 거부되는 요청만.
+# 먼저: scripts/provisioner-login.sh (secret_id 래핑 파일과 프로비저너 kubeconfig 를 만든다. secret_id 는 이 스크립트가 쓴다)
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+require_cmd jq "brew install jq"
+require_cmd yq "brew install yq"
+guard_kubeconfig
+
+readonly PROV_DIR="$TELOS_STATE_DIR/provisioner"
+readonly WRAP_FILE="$PROV_DIR/openbao-secret-id.wrap"
+readonly PROV_KUBECONFIG="$PROV_DIR/kubeconfig"
+readonly TENANT="team-sample"
+CTX_TARGET="$(ctx_of alpha)"
+readonly CTX_TARGET
+readonly APP_NS="app-$TENANT-sample-app"
+readonly BUILD_NS="telos-build-$TENANT"
+
+[[ -s "$WRAP_FILE" ]] || die "$WRAP_FILE 이 없습니다. scripts/provisioner-login.sh 를 먼저 실행하세요"
+[[ -s "$PROV_KUBECONFIG" ]] || die "$PROV_KUBECONFIG 가 없습니다. scripts/provisioner-login.sh 를 먼저 실행하세요"
+
+passed=0
+failed=0
+pass() { log "PASS $*"; passed=$((passed + 1)); }
+fail() { log "FAIL $*"; failed=$((failed + 1)); }
+expect() { # 설명 기대 실제
+  if [[ "$3" == "$2" ]]; then pass "$1 ($3)"; else fail "$1 (기대 $2, 실제 ${3:-없음})"; fi
+}
+
+WORK="$(mktemp -d "$PROV_DIR/verify.XXXXXX")"
+OBH="$WORK/ob.hdr"; OUT="$WORK/out"
+ob_token=""
+cleanup() {
+  if [[ -s "$OBH" ]]; then curl -s -o /dev/null -X POST -H @"$OBH" "$OB/v1/auth/token/revoke-self" || true; fi
+  rm -rf "$WORK"; pf_close_all
+}
+trap cleanup EXIT
+
+pf_open OB "$TELOS_CTX_MGMT" telos-openbao svc/openbao 8200
+pf_open HB "$TELOS_CTX_MGMT" telos-harbor svc/harbor-core 80
+pf_open KC "$TELOS_CTX_MGMT" telos-keycloak svc/keycloak-keycloakx-http 80
+
+# ---------------------------------------------------------------- OpenBao: AppRole 로그인 (secret_id 1회용, 래핑 해제)
+log "== OpenBao (AppRole telos-provisioner)"
+(umask 077; printf 'X-Vault-Token: %s\n' "$(tr -d '\n' < "$WRAP_FILE")" > "$OBH")
+rm -f "$WRAP_FILE"
+secret_id="$(curl -s -X POST -H @"$OBH" "$OB/v1/sys/wrapping/unwrap" | jq -r '.data.secret_id // empty' || true)"
+: > "$OBH"
+[[ -n "$secret_id" ]] || die "secret_id 래핑 해제 실패 (만료 15분 또는 이미 사용됨). provisioner-login.sh 를 다시 실행하세요"
+ob_token="$(jq -n --arg s "$secret_id" '{role_id: "telos-provisioner", secret_id: $s}' \
+  | curl -s -X POST --data @- "$OB/v1/auth/approle/login" | jq -r '.auth.client_token // empty' || true)"
+unset secret_id
+[[ -n "$ob_token" ]] || die "AppRole 로그인 실패"
+(umask 077; printf 'X-Vault-Token: %s\n' "$ob_token" > "$OBH"); unset ob_token
+expect "AppRole 로그인 토큰 정책" '["default","telos-provisioner"]' \
+  "$(curl -s -H @"$OBH" "$OB/v1/auth/token/lookup-self" | jq -c '.data.policies | sort')"
+
+caps() { # 경로 → 쉼표로 이은 capability
+  jq -n --arg p "$1" '{paths: [$p]}' | curl -s -X POST -H @"$OBH" --data @- "$OB/v1/sys/capabilities-self" \
+    | jq -r --arg p "$1" '.[$p] // .capabilities // [] | sort | join(",")'
+}
+ob() { expect "OpenBao $1: $2" "$3" "$(caps "$2")"; }
+ob "허용" "kv/data/platform/provisioner/container-registry" "read"
+ob "허용" "kv/data/tenants/$TENANT/container-registry/ci-push" "create,read,update"
+ob "허용 (테넌트 platform 도 테넌트)" "kv/data/tenants/platform/container-registry/pull" "create,read,update"
+ob "허용" "transit/keys/cosign-$TENANT" "create,read,update"
+ob "허용" "sys/policies/acl/eso-telos-alpha-$TENANT" "create,read,update"
+ob "허용" "auth/jwt-telos-alpha/role/eso-$TENANT" "create,read,update"
+ob "거부 (break-glass)" "kv/data/platform/ci-engine/break-glass" "deny"
+ob "거부 (Management 플랫폼 소비자 정책)" "sys/policies/acl/eso-telos-mgmt-platform" "deny"
+ob "거부 (Management ESO 역할)" "auth/jwt-telos-mgmt/role/eso-platform" "deny"
+ob "거부 (대상 클러스터 Kyverno 정책)" "sys/policies/acl/eso-telos-alpha-kyverno" "deny"
+ob "거부 (대상 클러스터 Kyverno 역할)" "auth/jwt-telos-alpha/role/eso-kyverno" "deny"
+ob "거부 (게시 정책)" "sys/policies/acl/jenkins-publish" "deny"
+ob "거부 (자기 정책)" "sys/policies/acl/telos-provisioner" "deny"
+ob "거부 (서명)" "transit/sign/cosign-$TENANT" "deny"
+ob "거부 (키 내보내기)" "transit/export/signing-key/cosign-$TENANT" "deny"
+ob "거부 (secret_id 발급)" "auth/approle/role/telos-provisioner/secret-id" "deny"
+
+kv() { curl -s -H @"$OBH" "$OB/v1/kv/data/platform/provisioner/$1" | jq -r ".data.data.$2 // empty"; }
+
+# ---------------------------------------------------------------- Harbor: 프로비저너 robot
+log "== Harbor (robot\$telos-provisioner)"
+(umask 077; printf 'user = "%s:%s"\n' "$(kv container-registry username)" "$(kv container-registry password)" > "$WORK/hb.cfg")
+hb() {
+  local body=()
+  [[ $# -ge 3 ]] && body=(-H 'Content-Type: application/json' -d "$3")
+  curl -s -o "$OUT" -w '%{http_code}' -K "$WORK/hb.cfg" -X "$1" "$HB/api/v2.0$2" ${body[@]+"${body[@]}"}
+}
+expect "Harbor 허용: 테넌트 프로젝트 조회" 200 "$(hb GET "/projects/$TENANT")"
+expect "Harbor 허용: 테넌트 프로젝트 멤버 조회" 200 "$(hb GET "/projects/$TENANT/members")"
+expect "Harbor 거부: GC 일정 조회" 403 "$(hb GET /system/gc/schedule)"
+expect "Harbor 거부: 시스템 robot 생성" 403 "$(hb POST /robots '{"name":"telos-verify-x","duration":1,"level":"system","permissions":[{"kind":"system","namespace":"/","access":[{"resource":"project","action":"create"}]}]}')"
+rid="$(curl -s -K "$WORK/hb.cfg" "$HB/api/v2.0/projects/telos-charts/immutabletagrules" | jq -r '.[0].id // empty')"
+expect "Harbor 거부: telos-charts 불변 규칙 삭제" 403 "$(hb DELETE "/projects/telos-charts/immutabletagrules/${rid:-0}")"
+
+# ---------------------------------------------------------------- Keycloak: 프로비저너 client (FGAP v2)
+log "== Keycloak (client telos-provisioner)"
+(umask 077; printf 'client_secret=%s' "$(kv identity clientSecret | tr -d '\n' | jq -sRr @uri)" > "$WORK/kc.form")
+kc_tok="$(curl -s "$KC/realms/telos/protocol/openid-connect/token" -d grant_type=client_credentials -d client_id=telos-provisioner \
+  -d @"$WORK/kc.form" | jq -r '.access_token // empty' || true)"
+[[ -n "$kc_tok" ]] || fail "Keycloak 서비스 계정 토큰"
+(umask 077; printf 'Authorization: Bearer %s\nContent-Type: application/json\n' "$kc_tok" > "$WORK/kc.hdr"); unset kc_tok
+KA="$KC/admin/realms/telos"
+kc() {
+  local body=()
+  [[ $# -ge 3 ]] && body=(-d "$3")
+  curl -s -o "$OUT" -w '%{http_code}' -H @"$WORK/kc.hdr" -X "$1" "$KA$2" ${body[@]+"${body[@]}"}
+}
+expect "Keycloak 허용: 그룹 목록" 200 "$(kc GET "/groups?briefRepresentation=true")"
+if jq -e 'map(.name) | any(. == "telos-operators" or . == "telos-viewers")' "$OUT" >/dev/null; then
+  fail "Keycloak: 시스템 그룹이 프로비저너 그룹 목록에 보인다"
+else
+  pass "Keycloak: 시스템 그룹은 프로비저너 그룹 목록에 없다"
+fi
+OPS_ID="$(curl -s -H @"$WORK/kc.hdr" "$KA/groups?search=telos-operators&exact=true" | jq -r '.[0].id // empty')"
+expect "Keycloak 거부: telos-operators 조회 (보이지 않음)" "" "$OPS_ID"
+expect "Keycloak 거부: client 목록" 403 "$(kc GET /clients)"
+expect "Keycloak 거부: 사용자 생성" 403 "$(kc POST /users '{"username":"telos-verify-x","enabled":true}')"
+
+# ---------------------------------------------------------------- Kubernetes: SA 토큰 + 서버 dry-run (승인 정책까지 거치고 저장하지 않는다)
+log "== Kubernetes (SA telos-portal/telos-provisioner)"
+pk() { local ctx="$1"; shift; kubectl --kubeconfig "$PROV_KUBECONFIG" --context "$ctx" "$@"; }
+dry() { # 설명 기대(allow|deny) 컨텍스트 YAML
+  local r
+  if r="$(printf '%s\n' "$4" | pk "$3" apply --dry-run=server -f - 2>&1)"; then
+    if [[ "$2" == "allow" ]]; then pass "$1"; else fail "$1 (허용됨: $r)"; fi
+  else
+    if [[ "$2" == "deny" ]]; then pass "$1 ($(grep -oE 'denied request|forbidden|ValidatingAdmissionPolicy' <<<"$r" | head -1))"; else fail "$1 (거부됨: ${r:0:200})"; fi
+  fi
+}
+can() { expect "$1" "$2" "$(pk "$3" auth can-i "${@:4}" 2>/dev/null || true)"; }
+es() { # 네임스페이스 이름 스토어 키 [추가 dataFrom]
+  printf 'apiVersion: external-secrets.io/v1\nkind: ExternalSecret\nmetadata: {name: %s, namespace: %s}\nspec:\n  secretStoreRef: {kind: ClusterSecretStore, name: %s}\n  target: {name: %s}\n  dataFrom: [{extract: {key: %s}}%s]\n' \
+    "$2" "$1" "$3" "$2" "$4" "${5:-}"
+}
+MG="$TELOS_CTX_MGMT"; TG="$CTX_TARGET"
+can "mgmt RBAC 거부: Secret 조회" no "$MG" get secrets -n telos-argocd
+can "mgmt RBAC 거부: ConfigMap 삭제" no "$MG" delete configmaps -n "$BUILD_NS"
+dry "mgmt 허용: $BUILD_NS/telos-build-sources" allow "$MG" "apiVersion: v1
+kind: ConfigMap
+metadata: {name: telos-build-sources, namespace: $BUILD_NS, labels: {telos.io/managed-by: telos-provisioner}}"
+dry "mgmt 거부: telos-jenkins ConfigMap" deny "$MG" "apiVersion: v1
+kind: ConfigMap
+metadata: {name: telos-build-sources, namespace: telos-jenkins}"
+dry "mgmt 허용: telos-argocd/repo-gitops-$TENANT (자기 테넌트 argocd-read)" allow "$MG" \
+  "$(es telos-argocd "repo-gitops-$TENANT-x" openbao-platform "tenants/$TENANT-x/gitops-repository/argocd-read")"
+dry "mgmt 거부: repo-gitops ES 가 break-glass 키" deny "$MG" \
+  "$(es telos-argocd "repo-gitops-$TENANT-x" openbao-platform platform/ci-engine/break-glass)"
+dry "mgmt 거부: repo-gitops ES 가 다른 테넌트 키" deny "$MG" \
+  "$(es telos-argocd "repo-gitops-$TENANT-x" openbao-platform tenants/platform/gitops-repository/argocd-read)"
+dry "mgmt 허용: telos-jenkins/scm-* (테넌트 source-control)" allow "$MG" \
+  "$(es telos-jenkins "scm-$TENANT-verify" openbao-platform "tenants/$TENANT/source-control/verify")"
+dry "mgmt 거부: scm ES 에 find 추가" deny "$MG" \
+  "$(es telos-jenkins "scm-$TENANT-verify" openbao-platform "tenants/$TENANT/source-control/verify" ', {find: {name: {regexp: ".*"}}}')"
+dry "mgmt 거부: telos-openbao 네임스페이스 ES" deny "$MG" \
+  "$(es telos-openbao "scm-$TENANT-verify" openbao-platform "tenants/$TENANT/source-control/verify")"
+can "대상 RBAC 거부: Secret 조회" no "$TG" get secrets -n "$APP_NS"
+can "대상 RBAC 거부: Namespace 삭제" no "$TG" delete namespaces
+dry "대상 허용: app-$TENANT-verify Namespace" allow "$TG" "apiVersion: v1
+kind: Namespace
+metadata: {name: app-$TENANT-verify, labels: {telos.io/tenant: $TENANT, telos.io/purpose: app}}"
+dry "대상 거부: 다른 이름 Namespace" deny "$TG" "apiVersion: v1
+kind: Namespace
+metadata: {name: telos-verify-x, labels: {telos.io/tenant: $TENANT, telos.io/purpose: app}}"
+dry "대상 거부: 라벨 테넌트와 이름이 다른 Namespace" deny "$TG" "apiVersion: v1
+kind: Namespace
+metadata: {name: app-$TENANT-verify, labels: {telos.io/tenant: platform, telos.io/purpose: app}}"
+dry "대상 허용: 앱 배포 RoleBinding" allow "$TG" "apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: telos-verify, namespace: $APP_NS}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: telos-argocd-app-deployer}
+subjects: [{kind: ServiceAccount, name: argocd-deployer, namespace: telos-argocd}]"
+dry "대상 거부: cluster-admin RoleBinding" deny "$TG" "apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: telos-verify, namespace: $APP_NS}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+subjects: [{kind: ServiceAccount, name: argocd-deployer, namespace: telos-argocd}]"
+dry "대상 거부: kube-system NetworkPolicy" deny "$TG" "apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: telos-verify, namespace: kube-system}
+spec: {podSelector: {}, policyTypes: [Ingress]}"
+dry "대상 허용: 자기 테넌트 pull ES" allow "$TG" \
+  "$(es "$APP_NS" telos-verify-pull "openbao-$TENANT" "tenants/$TENANT/container-registry/pull")"
+dry "대상 거부: 다른 테넌트 스토어 ES" deny "$TG" \
+  "$(es "$APP_NS" telos-verify-pull openbao-platform tenants/platform/container-registry/pull)"
+
+log "== 결과: PASS $passed, FAIL $failed"
+[[ "$failed" -eq 0 ]]

@@ -26,3 +26,5 @@ identity_keycloak_baseline_ready_delay: 10
 # 도구 client 에 password grant(direct access grants)를 켤지. 로컬 프로필만 true: 검증 스크립트가 시험 사용자 토큰으로
 # 도구 권한을 자동 시험한다. 대상 환경 프로필은 false (브라우저 authorization code 흐름만)
 identity_keycloak_baseline_direct_grants: true
+# 프로비저너 client (5-4, ADR 0022). 서비스 계정만, FGAP v2 로 팀 그룹 관리만. 시스템 그룹은 identity_keycloak_baseline_groups 로 거부한다
+identity_keycloak_baseline_provisioner_client: telos-provisioner

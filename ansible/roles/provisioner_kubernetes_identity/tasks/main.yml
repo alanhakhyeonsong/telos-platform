@@ -1,0 +1,6 @@
+- name: 클러스터별 프로비저너 신원
+  ansible.builtin.include_tasks: cluster.yml
+  loop: "{{ telos_clusters }}"
+  loop_control:
+    loop_var: provisioner_kubernetes_identity_cluster
+    label: "{{ provisioner_kubernetes_identity_cluster.id }}"

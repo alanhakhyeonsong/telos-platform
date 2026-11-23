@@ -1,0 +1,70 @@
+# FGAP v2 scope 권한 하나 (provisioner.yml 이 반복한다). resources 가 비면 그 자원 종류 전체다
+- name: "권한 정책 ID: {{ identity_keycloak_baseline_prov_perm.name }}"
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_authz }}/policy?name={{ identity_keycloak_baseline_prov_perm.policy }}&type=client&first=0&max=100"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    return_content: true
+  register: identity_keycloak_baseline_prov_perm_policy
+  no_log: true
+
+- name: "권한 현재 값: {{ identity_keycloak_baseline_prov_perm.name }}"
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_authz }}/permission?name={{ identity_keycloak_baseline_prov_perm.name }}&first=0&max=100"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    status_code: [200, 204]
+    return_content: true
+  register: identity_keycloak_baseline_prov_perm_current
+  no_log: true
+
+- name: "권한 현재 항목: {{ identity_keycloak_baseline_prov_perm.name }}"
+  ansible.builtin.set_fact:
+    identity_keycloak_baseline_prov_perm_policy_id: >-
+      {{ (identity_keycloak_baseline_prov_perm_policy.json | selectattr('name', 'equalto', identity_keycloak_baseline_prov_perm.policy) | first).id }}
+    identity_keycloak_baseline_prov_perm_item: >-
+      {{ (identity_keycloak_baseline_prov_perm_current.json | default([], true))
+         | selectattr('name', 'equalto', identity_keycloak_baseline_prov_perm.name) | list | first | default({}) }}
+
+- name: "권한 현재 자원·scope·정책: {{ identity_keycloak_baseline_prov_perm.name }}"
+  ansible.builtin.uri:
+    url: "{{ identity_keycloak_baseline_prov_authz }}/permission/{{ identity_keycloak_baseline_prov_perm_item.id }}/{{ item }}"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    return_content: true
+  loop: [resources, scopes, associatedPolicies]
+  register: identity_keycloak_baseline_prov_perm_parts
+  when: identity_keycloak_baseline_prov_perm_item != {}
+  no_log: true
+
+# v2 는 특정 그룹 자원의 이름이 그룹 ID 다. 전체 대상 권한은 자원 종류 이름 하나로 돌아온다
+- name: "권한 차이: {{ identity_keycloak_baseline_prov_perm.name }}"
+  ansible.builtin.set_fact:
+    identity_keycloak_baseline_prov_perm_diff: >-
+      {%- if identity_keycloak_baseline_prov_perm_item == {} -%}true{%- else -%}
+      {%- set p = identity_keycloak_baseline_prov_perm_parts.results -%}
+      {%- set have_res = p[0].json | default([], true) | map(attribute='name')
+          | reject('equalto', identity_keycloak_baseline_prov_perm.resourceType) | list | sort -%}
+      {%- set have_scopes = p[1].json | default([], true) | map(attribute='name') | list | sort -%}
+      {%- set have_pol = p[2].json | default([], true) | map(attribute='id') | list -%}
+      {{ have_res != (identity_keycloak_baseline_prov_perm.resources | sort)
+         or have_scopes != (identity_keycloak_baseline_prov_perm.scopes | sort)
+         or have_pol != [identity_keycloak_baseline_prov_perm_policy_id] }}
+      {%- endif -%}
+
+- name: "권한 쓰기 (없거나 다를 때만): {{ identity_keycloak_baseline_prov_perm.name }}"
+  ansible.builtin.uri:
+    url: >-
+      {{ identity_keycloak_baseline_prov_authz }}/permission/scope{{ ('/' ~ identity_keycloak_baseline_prov_perm_item.id)
+         if identity_keycloak_baseline_prov_perm_item != {} else '' }}
+    method: "{{ 'PUT' if identity_keycloak_baseline_prov_perm_item != {} else 'POST' }}"
+    headers: "{{ identity_keycloak_baseline_prov_headers }}"
+    body_format: json
+    body: >-
+      {{ {'name': identity_keycloak_baseline_prov_perm.name, 'type': 'scope', 'decisionStrategy': 'UNANIMOUS',
+          'resourceType': identity_keycloak_baseline_prov_perm.resourceType,
+          'resources': identity_keycloak_baseline_prov_perm.resources,
+          'scopes': identity_keycloak_baseline_prov_perm.scopes,
+          'policies': [identity_keycloak_baseline_prov_perm_policy_id]}
+         | combine({'id': identity_keycloak_baseline_prov_perm_item.id} if identity_keycloak_baseline_prov_perm_item != {} else {}) }}
+    status_code: [201, 204]
+  when: identity_keycloak_baseline_prov_perm_diff | bool
+  changed_when: true
+  no_log: true

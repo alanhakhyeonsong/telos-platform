@@ -1,0 +1,25 @@
+# Harbor 기반 설정 (ADR 0007, 0011)
+# 프로비저너 계정 (5-4, ADR 0022). 시스템 robot 이름은 Harbor 가 robot$ 접두사를 붙인다.
+# 권한은 2026-11-23 실측으로 정했다 (design.md §3.14.1). 형식은 resource:action
+container_registry_harbor_baseline_provisioner_name: telos-provisioner
+container_registry_harbor_baseline_provisioner_system_access:
+  - project:create
+  - project:list
+container_registry_harbor_baseline_provisioner_project_access:
+  - project:read
+  - metadata:read
+  - metadata:list
+  - metadata:create
+  - metadata:update
+  - immutable-tag:create
+  - immutable-tag:list
+  - robot:create
+  - robot:read
+  - robot:list
+  - robot:delete
+  - member:create
+  - member:read
+  - member:list
+  - member:update
+  - repository:push
+  - repository:pull

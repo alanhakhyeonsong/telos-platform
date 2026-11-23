@@ -1,0 +1,56 @@
+# AppRole 역할 하나 (configure.yml 이 secrets_openbao_baseline_approles 로 반복한다)
+- name: "AppRole 역할 현재 값: {{ secrets_openbao_baseline_approle.name }}"
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/auth/approle/role/{{ secrets_openbao_baseline_approle.name }}"
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    status_code: [200, 404]
+    return_content: true
+  register: secrets_openbao_baseline_approle_current
+
+- name: "AppRole 역할 기대 값: {{ secrets_openbao_baseline_approle.name }}"
+  ansible.builtin.set_fact:
+    secrets_openbao_baseline_approle_spec:
+      token_policies: ["{{ secrets_openbao_baseline_approle.name }}"]
+      bind_secret_id: true
+      secret_id_num_uses: 1
+      secret_id_ttl: "{{ secrets_openbao_baseline_approle.secretIdTtl }}"
+      token_ttl: "{{ secrets_openbao_baseline_approle.tokenTtl }}"
+      token_max_ttl: "{{ secrets_openbao_baseline_approle.tokenMaxTtl }}"
+      token_num_uses: 0
+      token_type: service
+
+- name: "AppRole 역할 쓰기 (다를 때만): {{ secrets_openbao_baseline_approle.name }}"
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/auth/approle/role/{{ secrets_openbao_baseline_approle.name }}"
+    method: POST
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    body_format: json
+    body: "{{ secrets_openbao_baseline_approle_spec }}"
+    status_code: [200, 204]
+  when: >-
+    secrets_openbao_baseline_approle_current.status == 404
+    or secrets_openbao_baseline_approle_current.json.data.token_policies != [secrets_openbao_baseline_approle.name]
+    or secrets_openbao_baseline_approle_current.json.data.secret_id_num_uses != 1
+    or secrets_openbao_baseline_approle_current.json.data.secret_id_ttl != (secrets_openbao_baseline_approle.secretIdTtl | community.general.to_seconds | int)
+    or secrets_openbao_baseline_approle_current.json.data.token_ttl != (secrets_openbao_baseline_approle.tokenTtl | community.general.to_seconds | int)
+    or secrets_openbao_baseline_approle_current.json.data.token_max_ttl != (secrets_openbao_baseline_approle.tokenMaxTtl | community.general.to_seconds | int)
+  changed_when: true
+
+- name: "AppRole role_id 현재 값: {{ secrets_openbao_baseline_approle.name }}"
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/auth/approle/role/{{ secrets_openbao_baseline_approle.name }}/role-id"
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    return_content: true
+  register: secrets_openbao_baseline_approle_roleid
+
+# role_id 는 비밀이 아니다 (ADR 0020). 역할 이름과 같은 고정값으로 두어 프로필 설정만으로 로그인 대상을 안다
+- name: "AppRole role_id 고정 (다를 때만): {{ secrets_openbao_baseline_approle.name }}"
+  ansible.builtin.uri:
+    url: "{{ secrets_openbao_baseline_api }}/auth/approle/role/{{ secrets_openbao_baseline_approle.name }}/role-id"
+    method: POST
+    headers: "{{ secrets_openbao_baseline_headers }}"
+    body_format: json
+    body: { role_id: "{{ secrets_openbao_baseline_approle.name }}" }
+    status_code: [200, 204]
+  when: secrets_openbao_baseline_approle_roleid.json.data.role_id != secrets_openbao_baseline_approle.name
+  changed_when: true
