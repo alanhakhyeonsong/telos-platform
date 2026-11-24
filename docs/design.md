@@ -720,11 +720,12 @@ flowchart LR
 | C. 서로 다른 호스트 | `portal.<domain>` 과 `api.portal.<domain>` | 외부 자동화(팀 서비스 계정)가 API 호스트를 따로 써야 할 때. CORS 와 쿠키 범위 설정이 늘어난다 |
 
 - BFF 세션 규칙 [제안]: Keycloak 토큰(access·refresh)은 `portal-api` 세션에만 두고 브라우저에 내려보내지 않는다. 세션 저장소는 포털 PostgreSQL 이다(`portal-api` 를 여러 개 띄워도 세션이 이어진다). 상태를 바꾸는 요청은 CSRF 토큰을 요구한다. 세션 만료는 Keycloak refresh 토큰 수명을 넘지 않고, 로그아웃은 세션 삭제와 Keycloak 로그아웃을 함께 한다.
+- FE 로그인·로그아웃·개발 실행 [확정] (5-5 P6): 신원 조회가 401 이면 로그인 화면(버튼)을 보이고 자동으로 보내지 않는다(같은 SSO 토큰으로 되풀이되는 것을 막는다). 로그아웃은 `POST /logout` 에 `Accept: application/json` 을 보내면 BE 가 302 대신 `{redirectUrl}`(Keycloak end-session)을 주고 FE 가 브라우저를 옮긴다. 403 `CSRF_INVALID` 는 토큰을 새로 받아 한 번만 다시 보낸다. 로컬 개발(`make portal-dev WEB=true`)은 Vite 가 브라우저 포트(Keycloak redirect URI 그대로)를 맡고 `/api`·`/oauth2`·`/login`·`/logout` 을 다음 포트의 `portal-api` 로 넘긴다. Host 를 바꾸지 않아 Management Gateway 경로 분기와 같은 모양이다 (실제 로그인 왕복은 라이브 미검증)
 - 구현 기술 [확정] ([ADR 0018](adr/0018-portal-stack-and-scm-ports.md)):
 
 | 영역 | 선택 |
 |---|---|
-| FE | React + TypeScript. BE 와 같은 저장소 `telos-portal` 의 `frontend/` (모노레포, ADR 0018). 배포는 BE 와 다른 정적 파일 이미지 `portal-web` (2026-11-23 결정) |
+| FE | React + TypeScript. BE 와 같은 저장소 `telos-portal` 의 `frontend/` (모노레포, ADR 0018). 배포는 BE 와 다른 정적 파일 이미지 `portal-web` (2026-11-23 결정). Vite, React Router, TanStack Query, Radix(headless) + 자체 디자인 토큰, 시험은 Vitest·Playwright(역할별 화면, API 흉내). API 타입은 BE OpenAPI 문서 사본에서 생성한다 (5-5 P6, 2026-11-24) |
 | BE | Kotlin + Spring Boot 4.1 (3.5 는 2026-06-30 OSS 지원 종료) |
 | 구조 | 헥사고날(Port & Adapter). 도메인(배포 기록, 정책 평가, 테넌트)은 도구·벤더를 모른다. 도구마다 Port 를 두고 어댑터로 구현한다 (§3.16 역할 계약을 코드로 옮긴 것) |
 | 빌드 | Gradle 멀티 모듈, 버전 카탈로그로 의존성 버전 중앙 관리, 공통 빌드 설정은 컨벤션 플러그인. 배포(실행) 모듈의 구성과 이름은 별도로 정한다 |
