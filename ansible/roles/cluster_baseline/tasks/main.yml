@@ -44,6 +44,38 @@
   loop_control:
     label: "{{ item.0.item.0.id }}/{{ item.1.metadata.name }}"
 
+# StorageClass 의 parameters·provisioner·reclaimPolicy·volumeBindingMode 는 바꿀 수 없다. 인벤토리와 다르면 지우고 다시 만든다.
+# StorageClass 를 지워도 이미 만든 PV 는 그대로다 (새 PVC 부터 새 값을 쓴다)
+- name: 기존 StorageClass 조회
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ item.context }}"
+    api_version: storage.k8s.io/v1
+    kind: StorageClass
+    name: "{{ item.storageClass.name }}"
+  loop: "{{ telos_clusters | selectattr('storageClass', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.id }}/{{ item.storageClass.name }}"
+  register: cluster_baseline_sc_existing
+
+- name: 바뀐 StorageClass 지우기 (바꿀 수 없는 필드가 다를 때만)
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ item.item.context }}"
+    state: absent
+    api_version: storage.k8s.io/v1
+    kind: StorageClass
+    name: "{{ item.item.storageClass.name }}"
+  loop: "{{ cluster_baseline_sc_existing.results }}"
+  loop_control:
+    label: "{{ item.item.id }}/{{ item.item.storageClass.name }}"
+  when:
+    - item.resources | length > 0
+    - (item.resources[0].parameters | default({})) != (item.item.storageClass.parameters | default({}))
+      or item.resources[0].provisioner != item.item.storageClass.provisioner
+      or item.resources[0].reclaimPolicy != (item.item.storageClass.reclaimPolicy | default('Delete'))
+      or item.resources[0].volumeBindingMode != (item.item.storageClass.volumeBindingMode | default('WaitForFirstConsumer'))
+
 - name: 기본 StorageClass
   kubernetes.core.k8s:
     kubeconfig: "{{ telos_kubeconfig }}"

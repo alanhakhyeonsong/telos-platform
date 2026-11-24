@@ -33,7 +33,10 @@ clusters:
     storageClass: &cinder
       name: cinder-csi
       provisioner: cinder.csi.openstack.org
-      parameters: { type: General SSD }   # 볼륨 타입 (Block Storage API 실측: General SSD|HDD, Encrypted SSD|HDD)
+      # type: 볼륨 타입 (Block Storage API 실측: General SSD|HDD, Encrypted SSD|HDD)
+      # fstype: Cinder CSIDriver 의 fsGroupPolicy 가 ReadWriteOnceWithFSType 이라 PV 에 fsType 이 있어야 Pod fsGroup 이 적용된다.
+      #         없으면 비루트 Pod(OpenBao, Harbor DB)가 볼륨에 쓰지 못한다 (2026-11-25 실측, lessons-log)
+      parameters: { type: General SSD, csi.storage.k8s.io/fstype: ext4 }
       volumeBindingMode: WaitForFirstConsumer
       allowVolumeExpansion: true
   - id: alpha-kr1
