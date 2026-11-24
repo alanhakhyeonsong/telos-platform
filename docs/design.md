@@ -663,18 +663,21 @@ flowchart LR
     Argo -.->|"sync 이벤트 (notifications)"| API
 ```
 
-**배포 기록(Delivery Record)** 은 포털의 핵심 데이터다. 커밋 하나를 한 행으로 추적한다.
+**배포 기록(Delivery Record)** 은 포털의 핵심 데이터다. 커밋 하나가 한 환경에 닿기까지를 한 행으로 추적한다. 키는 (팀, 앱, 환경, 소스 커밋 SHA)다(5-5 P4, 같은 커밋을 승격하면 환경마다 행이 따로 생긴다).
 
 | 필드 | 출처 |
 |---|---|
-| 앱, 환경, 소스 커밋 SHA | Jenkins 빌드 이벤트 |
-| 빌드 ID, 결과, 시각 | Jenkins 빌드 이벤트 |
-| 이미지 index digest, 서명 여부 | 빌드 이벤트, Harbor 조회 |
-| GitOps 리비전 | GitOps 커밋 (CI 봇) |
-| 동기화 리비전, Synced·Healthy, 시각 | Argo CD notifications |
-| 상태 | `building` → `ci-succeeded` → `gitops-applied` → `deployed`, 실패 시 실패 단계 표시 |
+| 팀, 앱, 환경 | Argo CD Application 라벨 `telos.io/tenant`·`app`·`cluster-id` (프로비저너가 붙인다) |
+| 소스 커밋 SHA, 빌드 번호·결과·시각 | Jenkins 빌드. 소스 커밋은 공유 라이브러리가 아닌 Git 체크아웃(`BuildData`)이다 (2026-11-24 실측: 빌드마다 체크아웃이 두 개) |
+| 이미지 index digest, 서명 여부 | 빌드 보관 파일 `image.json` |
+| GitOps 리비전 | 빌드 보관 파일 `deploy.json` 의 `gitopsCommit` (CI 봇 커밋) |
+| 동기화 리비전, Synced·Healthy, 시각 | Argo CD Application 상태. 동기화 리비전은 값 저장소 main 의 최신 커밋이라 앱과 관계없는 커밋일 수 있다. 어느 소스 커밋이 배포됐는지는 그 리비전의 `values-image.yaml` `trace.sourceSha` 로 정한다 (2026-11-24 실측) |
+| 상태 | `BUILDING` → `CI_SUCCEEDED` → `GITOPS_APPLIED` → `DEPLOYED`. 실패는 그 단계에 머문다(`CI_FAILED`, `SYNC_FAILED`, `DEGRADED`). `SUPERSEDED` 는 GitOps 에 반영됐지만 동기화된 리비전이 그 커밋을 포함하는데도 다른 소스 커밋이 배포된 기록이다(뒤 커밋이 먼저 배포, GitOps 되돌리기) |
 
-이벤트가 유실되거나 순서가 바뀔 수 있으므로, 포털은 이벤트만 믿지 않고 주기적으로 Argo CD와 Jenkins를 조회해 기록을 맞춘다. 이벤트는 빠른 갱신용이고, 조회 결과가 정답이다. [제안]
+상태는 앞으로만 간다. 뒤 단계로만 가고, 같은 단계에서는 실패에서 다른 결과로만 간다. 이벤트가 유실되거나 순서가 바뀔 수 있으므로, 포털은 이벤트만 믿지 않고 주기적으로(기본 60초) Argo CD·Jenkins·GitOps 저장소를 조회해 기록을 맞춘다. 이벤트는 빠른 갱신용이고, 조회 결과가 정답이다. 조회는 도구마다 따로인 포털 조회 계정을 쓴다(§3.11.4). [확정] (5-5 P4, 2026-11-24 로컬 프로필 실측: 기록 없이 조회만으로 현재 배포 커밋 `DEPLOYED`, 되돌려진 커밋 `SUPERSEDED`, 두 번째 조회 변경 0)
+
+- 도구 이벤트(Jenkins 빌드, Argo CD notifications)는 `POST /hooks/delivery/{ci-engine|gitops-cd}` 로 받는다. 출처마다 따로인 토큰(`Authorization: Bearer`, OpenBao `kv/platform/portal/webhook/<출처>`)으로 인증하고, 세션·CSRF 가 없다. 이벤트 본문의 상태는 쓰지 않는다. 상태가 앞으로만 가므로 꾸민 이벤트를 반영하면 잘못된 상태가 영구히 남기 때문이다. 이벤트는 "이 앱을 지금 다시 조회하라"는 신호이고, 대상은 Job 경로(`<tenant>/<app>/<branch>`)와 Application 이름에서 다시 계산해 Argo CD 에서 확인한다. 토큰이 새도 조회 호출만 는다. [확정] (5-5 P4, 발신 쪽 연결은 포털 클러스터 주소가 생기는 P7)
+- 보관은 처음 본 시각 기준 1년이다. 앱·환경마다 최근 `DEPLOYED` 10개는 롤백 대상이라 기간과 관계없이 남긴다. Harbor 보존 규칙(§3.7)의 N 은 이보다 작지 않아야 한다. 하루 한 번 지운다 [확정] (2026-11-24 사용자 결정)
 
 #### 3.11.4 권한 모델
 
