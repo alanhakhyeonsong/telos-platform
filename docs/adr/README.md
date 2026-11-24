@@ -26,6 +26,7 @@
 | [0020](0020-ansible-openbao-approle.md) | Ansible 기반 설정은 OpenBao AppRole 로 하고, secret_id 는 운영자가 실행마다 발급한다 | 채택 |
 | [0021](0021-postgresql-and-keycloak-packaging.md) | PostgreSQL 은 CloudNativePG, Keycloak 은 keycloakx 차트로 올린다 | 채택 |
 | [0022](0022-provisioner-machine-identity-and-github-app.md) | 프로비저너는 전용 머신 신원으로 로컬에서 먼저 돌고, GitHub 는 저장소별로 설치한 App 으로 연결한다 | 채택 |
+| [0023](0023-portal-api-response-conventions.md) | 포털 API 오류는 RFC 9457 problem+json 하나로 답하고, 성공 응답은 봉투 없이 리소스를 그대로 준다 | 채택 |
 
 ## 형식
 

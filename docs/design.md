@@ -728,6 +728,7 @@ flowchart LR
 | 도구 클라이언트 | 도구 API 클라이언트(Jenkins, Argo CD, Harbor, OpenBao, Keycloak, Git 벤더)는 공통 모듈로 두고 레이어 규칙 대상에서 뺀다. 업무 모듈의 OutPort 어댑터가 이 클라이언트를 쓴다 |
 | Git 작업 | `GitRepositoryOutPort` 를 JGit 으로 구현한다(clone, commit, push, revert). 벤더 중립 |
 | SCM 벤더 API | `ScmVendorOutPort` 를 GitHub·GitLab·Gitea 어댑터로 구현한다(PR·MR 생성, 웹훅 서명 검증, 읽기 자격 증명 발급, 저장소 생성·연결 확인). JGit 은 Git 프로토콜만 다루므로 이 부분을 대신하지 못한다 |
+| API 응답 | 오류는 RFC 9457 `application/problem+json` 하나(확장 필드 `code`·`traceId`, 응답 헤더 `X-Trace-Id`). 업무 모듈마다 예외 처리기 하나가 sealed 도메인 예외를 오류 코드 → 상태 표로 바꾸고 컨트롤러는 예외를 처리하지 않는다. 성공 응답은 봉투 없이 리소스, 목록은 커서 `{items, nextCursor}`. 오류 코드 표와 상세는 `telos-portal/CLAUDE.md` §5-1 ([ADR 0023](adr/0023-portal-api-response-conventions.md), 2026-11-24) |
 | 도구 API | 역할마다 OutPort: `CiEngineOutPort`(Jenkins), `GitOpsCdOutPort`(Argo CD), `ContainerRegistryOutPort`(Harbor), `SecretsOutPort`(OpenBao), `IdentityOutPort`(Keycloak). 도구 계정 선택도 Port 뒤에 둬 공유 계정 → 테넌트별 계정 교체가 가능하게 한다(ADR 0017 Q2, [ADR 0019](adr/0019-single-organization-tenancy.md)) |
 
 ### 3.12 Harbor
