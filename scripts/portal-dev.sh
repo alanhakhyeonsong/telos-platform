@@ -2,9 +2,10 @@
 # 포털 BFF 로컬 개발 실행 (5-5 P2~P6, design.md §3.11.5). Management 배포(P7) 전까지 운영자 Mac 에서 띄운다.
 #   1. telos-portal 의 portal-app 실행 파일을 만든다 (Gradle, 바뀐 것이 없으면 그대로)
 #   2. 운영자 OpenBao 세션으로 AppRole telos-portal 의 secret_id 를 래핑 발급하고 풀어 로그인한다
-#   3. KV kv/platform/portal/* 에서 DB 비밀번호와 OIDC client secret 을 읽어 configtree 디렉토리(0700, 파일 0600)에 둔다.
+#   3. KV kv/platform/portal/* 에서 DB 비밀번호, OIDC client secret, 배포 기록 조회 계정(Jenkins·Argo CD 조회, GitHub App)을 읽어
+#      configtree 디렉토리(0700, 파일 0600)에 둔다.
 #      값은 화면·로그·프로세스 인자·환경 변수에 남기지 않는다. 포털 토큰은 읽은 뒤 바로 폐기한다
-#   4. PostgreSQL 에 port-forward 를 열고 portal-app 을 프로필 portal-local 로 127.0.0.1:<localDevPort> 에 띄운다 (Ctrl-C 로 끝낸다)
+#   4. PostgreSQL·Jenkins·Argo CD 에 port-forward 를 열고 portal-app 을 프로필 portal-local 로 127.0.0.1:<localDevPort> 에 띄운다 (Ctrl-C 로 끝낸다)
 #   5. JVM 은 프로필 CA 를 더한 신뢰 저장소를 쓴다 (sso.<도메인> 은 프로필 CA 로 서명돼 있다)
 #   6. 인가 정책은 telos-gitops 작업 사본의 iam/ 을 읽는다 (바꾸면 30초 안에 다시 읽는다)
 # 브라우저: http://127.0.0.1:<localDevPort>/oauth2/authorization/keycloak 로 로그인하면 /api/me 로 돌아온다
@@ -88,6 +89,16 @@ kv_to_file() { # KV경로 속성 파일이름(=Spring 속성 이름)
 }
 kv_to_file platform/portal/database password spring.datasource.password
 kv_to_file platform/portal/oidc clientSecret spring.security.oauth2.client.registration.keycloak.client-secret
+# 배포 기록 주기 조회 (5-5 P4): 도구마다 따로인 포털 조회 계정 (design.md §3.11.4)
+kv_to_file platform/portal/ci-engine/read clientId telos.portal.delivery.ci-engine.client-id
+kv_to_file platform/portal/ci-engine/read clientSecret telos.portal.delivery.ci-engine.client-secret
+kv_to_file platform/portal/gitops-cd/read clientId telos.portal.delivery.gitops-cd.client-id
+kv_to_file platform/portal/gitops-cd/read clientSecret telos.portal.delivery.gitops-cd.client-secret
+kv_to_file platform/portal/source-control appId telos.portal.delivery.source-control.app-id
+kv_to_file platform/portal/source-control privateKey telos.portal.delivery.source-control.private-key
+# 도구 이벤트 수신 토큰 (5-5 P4). 출처마다 따로다. 로컬 개발에서는 운영자가 curl 로 이벤트를 흉내 낼 때 쓴다
+kv_to_file platform/portal/webhook/ci-engine token telos.portal.hooks.ci-engine-token
+kv_to_file platform/portal/webhook/gitops-cd token telos.portal.hooks.gitops-cd-token
 curl -s -o /dev/null -X POST -H @"$WORK/ob.hdr" "$OB/v1/auth/token/revoke-self" || true
 rm -f "$WORK/ob.hdr"
 
@@ -100,11 +111,14 @@ chmod 600 "$WORK/truststore.p12"
   -keystore "$WORK/truststore.p12" -storepass changeit >/dev/null 2>&1 || die "프로필 CA 를 신뢰 저장소에 넣지 못했습니다"
 
 pf_open PG "$TELOS_CTX_MGMT" telos-postgresql svc/telos-postgresql-rw 5432
+pf_open JK "$TELOS_CTX_MGMT" telos-jenkins svc/jenkins 8080
+pf_open AC "$TELOS_CTX_MGMT" telos-argocd svc/argocd-server 80
 
 (umask 077; : > "$APP_LOG")
 log "portal-app 시작 (http://127.0.0.1:$DEV_PORT, 프로필 portal-local, 로그 $APP_LOG)"
 log "로그인: http://127.0.0.1:$DEV_PORT/oauth2/authorization/keycloak (끝내려면 Ctrl-C)"
 TELOS_PORTAL_PORT="$DEV_PORT" TELOS_PORTAL_DB_PORT="${PG##*:}" TELOS_PORTAL_SECRETS_DIR="$SECRETS_DIR" TELOS_PORTAL_POLICY_DIR="$POLICY_DIR" \
+  TELOS_JENKINS_URL="$JK" TELOS_ARGOCD_URL="$AC" \
   SPRING_PROFILES_ACTIVE=portal-local \
   "$JAVA_BIN" -Djavax.net.ssl.trustStore="$WORK/truststore.p12" -Djavax.net.ssl.trustStoreType=PKCS12 \
   -Djavax.net.ssl.trustStorePassword=changeit -jar "$APP_JAR" >> "$APP_LOG" 2>&1 &
