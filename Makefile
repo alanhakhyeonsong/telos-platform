@@ -49,7 +49,7 @@ tools:
 	@echo "tools OK"
 
 gitops-deploy-key:
-	@scripts/gitops-deploy-key.sh
+	@source profiles/$(PROFILE)/env.sh && scripts/gitops-deploy-key.sh
 
 preflight:
 	@scripts/preflight.sh
