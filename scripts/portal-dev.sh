@@ -8,6 +8,10 @@
 #   4. 대상 클러스터 런타임 조회용 kubeconfig(포털 런타임 조회 SA 의 8시간 토큰)를 만들고, PostgreSQL·Jenkins·Argo CD·Harbor 에 port-forward 를 열고 portal-app 을 프로필 portal-local 로 127.0.0.1:<localDevPort> 에 띄운다 (Ctrl-C 로 끝낸다)
 #   5. JVM 은 프로필 CA 를 더한 신뢰 저장소를 쓴다 (sso.<도메인> 은 프로필 CA 로 서명돼 있다)
 #   6. 인가 정책은 telos-gitops 작업 사본의 iam/ 을 읽는다 (바꾸면 30초 안에 다시 읽는다)
+#   7. 인자 true(make portal-dev PROVISIONER=true)면 프로비저너도 켠다 (5-5 P5g, D2): provisioner-login.sh 로 머신 신원(래핑 secret_id,
+#      프로비저너 SA kubeconfig)을 준비하고 프로필 portal-local,provisioner 로 띄운다. 운영 > 대조 실행(/api/platform)과
+#      팀 관리자 앱 대조(/api/teams/.../reconcile)가 이때만 동작한다(꺼져 있으면 503 PROVISIONER_DISABLED).
+#      인증 없는 관리 API(/internal/provisioner)는 이 실행에서 열리지 않는다(make provision 전용)
 # 브라우저: http://127.0.0.1:<localDevPort>/oauth2/authorization/keycloak 로 로그인하면 /api/me 로 돌아온다
 # 먼저: make configure (운영자 OpenBao 세션 $TELOS_STATE_DIR/openbao/operator-token)
 # TELOS_PORTAL_DIR: telos-portal 작업 사본 (기본: 작업 공간의 telos-portal)
@@ -27,10 +31,13 @@ readonly OPERATOR_TOKEN="$TELOS_STATE_DIR/openbao/operator-token"
 readonly OUT_DIR="$TELOS_STATE_DIR/portal"
 readonly APP_LOG="$OUT_DIR/portal-dev.log"
 readonly PORTAL_YAML="$ROOT_DIR/profiles/$TELOS_PROFILE/portal.yaml"
+readonly WITH_PROVISIONER="${1:-false}"
+readonly PROVISIONER_DIR="$TELOS_STATE_DIR/provisioner"
 # 인가 정책 원본 (5-5 P3). 로컬 개발은 telos-gitops 작업 사본의 iam/ 을 읽는다 (Management 배포는 ConfigMap 마운트)
 POLICY_DIR="${TELOS_GITOPS_DIR:-$ROOT_DIR/../telos-gitops}/iam"
 readonly POLICY_DIR
 
+[[ "$WITH_PROVISIONER" == "true" || "$WITH_PROVISIONER" == "false" ]] || die "PROVISIONER 는 true 또는 false 입니다 (입력: $WITH_PROVISIONER)"
 [[ -x "$PORTAL_DIR/gradlew" ]] || die "telos-portal 작업 사본이 없습니다 ($PORTAL_DIR). TELOS_PORTAL_DIR 로 지정하세요"
 [[ -d "$POLICY_DIR" ]] || die "인가 정책 디렉토리가 없습니다 ($POLICY_DIR). TELOS_GITOPS_DIR 로 telos-gitops 작업 사본을 지정하세요"
 [[ -s "$OPERATOR_TOKEN" ]] || die "$OPERATOR_TOKEN 이 없습니다. make configure 로 운영자 세션을 먼저 만드세요"
@@ -144,18 +151,28 @@ for cluster in "${TELOS_CLUSTERS[@]}"; do
 done
 [[ -n "$runtime_clusters" ]] || log "런타임 조회: 포털 런타임 조회 SA 가 있는 대상 클러스터가 없어 끈다"
 
+# 프로비저너 (선택). 머신 신원은 make provision 과 같다: 래핑 secret_id(15분, 1회용, 기동 때 풀고 지운다)와 프로비저너 SA 토큰 kubeconfig
+profiles="portal-local"
+if [[ "$WITH_PROVISIONER" == "true" ]]; then
+  log "프로비저너 머신 신원 준비 (대조 실행을 켠다)"
+  "$ROOT_DIR/scripts/provisioner-login.sh"
+  pf_open KC "$TELOS_CTX_MGMT" telos-keycloak svc/keycloak-keycloakx-http 80
+  profiles="portal-local,provisioner"
+fi
+
 pf_open PG "$TELOS_CTX_MGMT" telos-postgresql svc/telos-postgresql-rw 5432
 pf_open JK "$TELOS_CTX_MGMT" telos-jenkins svc/jenkins 8080
 pf_open AC "$TELOS_CTX_MGMT" telos-argocd svc/argocd-server 80
 pf_open HB "$TELOS_CTX_MGMT" telos-harbor svc/harbor-core 80
 
 (umask 077; : > "$APP_LOG")
-log "portal-app 시작 (http://127.0.0.1:$DEV_PORT, 프로필 portal-local, 로그 $APP_LOG)"
+log "portal-app 시작 (http://127.0.0.1:$DEV_PORT, 프로필 $profiles, 로그 $APP_LOG)"
 log "로그인: http://127.0.0.1:$DEV_PORT/oauth2/authorization/keycloak (끝내려면 Ctrl-C)"
 TELOS_PORTAL_PORT="$DEV_PORT" TELOS_PORTAL_DB_PORT="${PG##*:}" TELOS_PORTAL_SECRETS_DIR="$SECRETS_DIR" TELOS_PORTAL_POLICY_DIR="$POLICY_DIR" \
   TELOS_JENKINS_URL="$JK" TELOS_ARGOCD_URL="$AC" TELOS_HARBOR_URL="$HB" \
   TELOS_PORTAL_RUNTIME_KUBECONFIG="${runtime_clusters:+$RUNTIME_KUBECONFIG}" \
-  SPRING_PROFILES_ACTIVE=portal-local \
+  TELOS_OPENBAO_URL="$OB" TELOS_KEYCLOAK_URL="${KC:-}" TELOS_PROVISIONER_DIR="$PROVISIONER_DIR" TELOS_STATE_DIR="$TELOS_STATE_DIR" \
+  SPRING_PROFILES_ACTIVE="$profiles" \
   "$JAVA_BIN" -Djavax.net.ssl.trustStore="$WORK/truststore.p12" -Djavax.net.ssl.trustStoreType=PKCS12 \
   -Djavax.net.ssl.trustStorePassword=changeit -jar "$WORK/app.jar" >> "$APP_LOG" 2>&1 &
 APP_PID=$!

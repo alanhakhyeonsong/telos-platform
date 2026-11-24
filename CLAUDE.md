@@ -56,7 +56,7 @@ make chart-publish      # 표준 앱 차트 OCI 게시 (telos-gitops 커밋 기�
 make verify-stage4      # 4단계 완료 기준 (약 15분, 샘플 앱 빈 커밋·배포·revert 를 남긴다)
 make provision          # 프로비저너 대조 (TARGET=all 기본, DRY_RUN=true 기본)
 make verify-provisioner # 프로비저너 완료 기준 (새 테넌트 team-prove 등록·빌드·배포·테넌트 간 거부, 약 15분)
-make portal-dev         # 포털 BFF 로컬 개발 실행 (5-5, 127.0.0.1:18080, Ctrl-C 로 끝낸다)
+make portal-dev         # 포털 BFF 로컬 개발 실행 (5-5, 127.0.0.1:18080, Ctrl-C 로 끝낸다. PROVISIONER=true 면 대조 실행도 켠다)
 make verify-portal-identity # 포털 머신 신원·도구 계정 권한 대조군 (5-5, configure 뒤, Jenkins 시험 빌드 1회)
 make lint               # 커밋 전 필수: bash -n, shellcheck, ansible-lint
 make down CONFIRM=yes
