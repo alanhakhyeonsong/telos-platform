@@ -40,18 +40,35 @@
         fail_msg: "telos_phase_from={{ telos_phase_from }} 는 단계 목록에 없다 (가능: {{ telos_bootstrap_phase_ids | join(', ') }})"
         quiet: true
 
+    # 이 프로필의 Application 디렉토리 (clusters/<id>/<앱>/application.yaml).
+    # fileglob 은 디렉토리 부분 와일드카드(*/)를 지원하지 않아 빈 목록을 돌려준다 (2026-11-25 실측, lessons-log). find 로 읽는다
+    - name: Management Application 정의 파일
+      ansible.builtin.find:
+        paths: "{{ telos_mgmt_apps }}"
+        patterns: application.yaml
+        recurse: true
+        depth: 2
+      register: telos_mgmt_app_files
+
+    - name: Management Application 디렉토리 목록
+      ansible.builtin.set_fact:
+        telos_present_apps: >-
+          {{ telos_mgmt_app_files.files | map(attribute='path')
+             | select('match', '^' ~ (telos_mgmt_apps | regex_escape) ~ '/[^/]+/application\.yaml$')
+             | map('dirname') | map('basename') | sort | list }}
+
     # 누락 방지 (ADR 0026): clusters/<id>/*/application.yaml 은 정확히 한 단계에 있어야 한다. 목록에만 있고 프로필에 없는 앱은 괜찮다
     - name: 단계 목록 대조
       vars:
         telos_listed_apps: "{{ telos_bootstrap_phases | map(attribute='apps') | flatten | map(attribute='name') | list }}"
-        telos_present_apps: >-
-          {{ query('ansible.builtin.fileglob', telos_mgmt_apps ~ '/*/application.yaml') | map('dirname') | map('basename') | sort | list }}
       ansible.builtin.assert:
         that:
+          # 빈 목록끼리 비교하면 검사가 조용히 통과한다. 앱이 하나도 없으면 경로가 틀린 것이다
+          - telos_present_apps | length > 0
           - telos_present_apps | difference(telos_listed_apps) | length == 0
           - telos_listed_apps | length == telos_listed_apps | unique | length
         fail_msg: >-
-          bootstrap-phases.yml 과 clusters/{{ telos_mgmt_id }} 가 맞지 않다.
+          bootstrap-phases.yml 과 clusters/{{ telos_mgmt_id }} 가 맞지 않다 (찾은 앱 {{ telos_present_apps | length }}개).
           단계에 없는 앱: {{ telos_present_apps | difference(telos_listed_apps) }},
           두 번 이상 나온 앱: {{ telos_listed_apps | community.general.counter | dict2items | selectattr('value', 'gt', 1) | map(attribute='key') | list }}
         quiet: true

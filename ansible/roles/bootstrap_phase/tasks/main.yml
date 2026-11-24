@@ -5,14 +5,13 @@
   ansible.builtin.set_fact:
     bootstrap_phase_apps: >-
       {{ bootstrap_phase_def.apps | default([])
-         | selectattr('name', 'in', query('ansible.builtin.fileglob', telos_mgmt_apps ~ '/*/application.yaml')
-                                    | map('dirname') | map('basename') | list)
+         | selectattr('name', 'in', telos_present_apps)
          | list }}
 
 - name: "시작: {{ bootstrap_phase_def.name }}"
   ansible.builtin.debug:
     msg: >-
-      {{ 'PHASE_FROM 앞 단계라 확인만 한다. ' if bootstrap_phase_resume else '' }}Application:
+      {{ 'PHASE_FROM 앞 단계라 확인만 한다. ' if (bootstrap_phase_resume | bool) else '' }}Application:
       {{ bootstrap_phase_apps | map(attribute='name') | join(', ') if bootstrap_phase_apps else '(없음)' }}
 
 - name: "이 프로필에 없는 Application 건너뜀: {{ bootstrap_phase_def.name }}"
@@ -27,7 +26,7 @@
   loop_control:
     loop_var: bootstrap_phase_step
     label: "{{ bootstrap_phase_step.role | default(bootstrap_phase_step.check | default({}) | list | first | default('')) }}"
-  when: not bootstrap_phase_resume
+  when: not (bootstrap_phase_resume | bool)
 
 - name: "Application 정의 적용: {{ bootstrap_phase_def.name }}"
   kubernetes.core.k8s:
@@ -37,7 +36,7 @@
     src: "{{ telos_mgmt_apps }}/{{ item.name }}/application.yaml"
   loop: "{{ bootstrap_phase_apps }}"
   loop_control: { label: "{{ item.name }}" }
-  when: not bootstrap_phase_resume
+  when: not (bootstrap_phase_resume | bool)
 
 - name: "Application 대기: {{ bootstrap_phase_def.name }}"
   ansible.builtin.include_tasks: wait.yml
@@ -52,7 +51,7 @@
   loop_control:
     loop_var: bootstrap_phase_step
     label: "{{ bootstrap_phase_step.role | default(bootstrap_phase_step.check | default({}) | list | first | default('')) }}"
-  when: not bootstrap_phase_resume or (bootstrap_phase_step.resume | default(false))
+  when: not (bootstrap_phase_resume | bool) or (bootstrap_phase_step.resume | default(false))
 
 - name: "준비 조건: {{ bootstrap_phase_def.name }}"
   ansible.builtin.include_tasks: ready.yml

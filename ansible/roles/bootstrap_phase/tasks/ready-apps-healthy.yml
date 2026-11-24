@@ -3,7 +3,7 @@
   ansible.builtin.include_tasks: wait.yml
   loop: >-
     {{ bootstrap_phase_check_value
-       | select('in', query('ansible.builtin.fileglob', telos_mgmt_apps ~ '/*/application.yaml') | map('dirname') | map('basename') | list)
+       | select('in', telos_present_apps)
        | map('community.general.dict_kv', 'name') | map('combine', {'wait': 'healthy'}) | list }}
   loop_control:
     loop_var: bootstrap_phase_app

@@ -9,8 +9,8 @@
     - name: "상태: {{ bootstrap_phase_def.name ~ ' ' ~ bootstrap_phase_app.name }}"
       ansible.builtin.include_tasks: app-status.yml
       vars:
-        bootstrap_phase_status_retries: "{{ bootstrap_phase_resume_retries if bootstrap_phase_resume else bootstrap_phase_app_retries }}"
-        bootstrap_phase_status_delay: "{{ bootstrap_phase_resume_delay if bootstrap_phase_resume else bootstrap_phase_app_delay }}"
+        bootstrap_phase_status_retries: "{{ bootstrap_phase_resume_retries if (bootstrap_phase_resume | bool) else bootstrap_phase_app_retries }}"
+        bootstrap_phase_status_delay: "{{ bootstrap_phase_resume_delay if (bootstrap_phase_resume | bool) else bootstrap_phase_app_delay }}"
   rescue:
     # 저장소 변경·CRD 설치 직후 Argo CD 캐시가 늦으면 Progressing·Unknown 에 머문다. refresh 요청 annotation 은 Argo CD 가 처리 뒤 지운다
     - name: "Argo CD refresh 요청: {{ bootstrap_phase_def.name ~ ' ' ~ bootstrap_phase_app.name }}"
@@ -27,15 +27,15 @@
             annotations: >-
               {{ {'argocd.argoproj.io/refresh': 'normal'} if bootstrap_phase_app_obj.kind == 'Application'
                  else {'argocd.argoproj.io/application-set-refresh': 'true'} }}
-      when: not bootstrap_phase_resume
+      when: not (bootstrap_phase_resume | bool)
 
     - name: "Refresh 뒤 대기: {{ bootstrap_phase_def.name ~ ' ' ~ bootstrap_phase_app.name }}"
       block:
         - name: "상태 (refresh 뒤): {{ bootstrap_phase_def.name ~ ' ' ~ bootstrap_phase_app.name }}"
           ansible.builtin.include_tasks: app-status.yml
           vars:
-            bootstrap_phase_status_retries: "{{ bootstrap_phase_resume_retries if bootstrap_phase_resume else bootstrap_phase_refresh_retries }}"
-            bootstrap_phase_status_delay: "{{ bootstrap_phase_resume_delay if bootstrap_phase_resume else bootstrap_phase_app_delay }}"
+            bootstrap_phase_status_retries: "{{ bootstrap_phase_resume_retries if (bootstrap_phase_resume | bool) else bootstrap_phase_refresh_retries }}"
+            bootstrap_phase_status_delay: "{{ bootstrap_phase_resume_delay if (bootstrap_phase_resume | bool) else bootstrap_phase_app_delay }}"
       rescue:
         - name: "마지막 상태 요약: {{ bootstrap_phase_def.name ~ ' ' ~ bootstrap_phase_app.name }}"
           ansible.builtin.set_fact:
@@ -47,7 +47,7 @@
             bootstrap_phase_children: "{{ bootstrap_phase_st.resources | default([]) }}"
             bootstrap_phase_expect: "{{ 'Synced' if bootstrap_phase_app.wait == 'synced' else 'Synced/Healthy' }}"
             bootstrap_phase_next: >-
-              {{ 'PHASE_FROM 앞 단계 확인이다. 이 단계부터 다시 실행한다' if bootstrap_phase_resume
+              {{ 'PHASE_FROM 앞 단계 확인이다. 이 단계부터 다시 실행한다' if (bootstrap_phase_resume | bool)
                  else 'Argo CD 에서 원인을 본 뒤 make bootstrap PHASE_FROM=<이 단계> 로 다시 실행한다' }}
           ansible.builtin.fail:
             msg:
