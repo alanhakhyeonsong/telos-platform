@@ -9,6 +9,7 @@
 # 클러스터를 새로 만들지는 않는다 (없으면 make up).
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+require_profile local   # k3d·Docker 전용. nhncloud 클러스터는 Terraform 이 만든다
 
 MGMT_CTX="$(ctx_of mgmt)"
 readonly MGMT_CTX

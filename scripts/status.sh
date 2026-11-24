@@ -2,6 +2,7 @@
 # 로컬 프로필 상태: 노드 역할·테인트, 컨테이너 자원 사용량. 읽기 전용.
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+require_profile local   # k3d·Docker 전용. nhncloud 클러스터는 Terraform 이 만든다
 
 require_cmd k3d "brew install k3d"
 guard_kubeconfig

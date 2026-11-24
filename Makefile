@@ -98,22 +98,22 @@ verify-stage4:
 	@scripts/verify-stage4.sh
 
 provisioner-login:
-	@scripts/provisioner-login.sh
+	@source profiles/$(PROFILE)/env.sh && scripts/provisioner-login.sh
 
 provision:
-	@scripts/provision.sh "$(or $(TARGET),all)" "$(or $(DRY_RUN),true)"
+	@source profiles/$(PROFILE)/env.sh && scripts/provision.sh "$(or $(TARGET),all)" "$(or $(DRY_RUN),true)"
 
 verify-provisioner-identity:
-	@scripts/verify-provisioner-identity.sh
+	@source profiles/$(PROFILE)/env.sh && scripts/verify-provisioner-identity.sh
 
 portal-dev:
-	@scripts/portal-dev.sh "$(or $(PROVISIONER),false)" "$(or $(WEB),false)"
+	@source profiles/$(PROFILE)/env.sh && scripts/portal-dev.sh "$(or $(PROVISIONER),false)" "$(or $(WEB),false)"
 
 verify-portal-identity:
-	@scripts/verify-portal-identity.sh
+	@source profiles/$(PROFILE)/env.sh && scripts/verify-portal-identity.sh
 
 verify-provisioner:
-	@scripts/verify-provisioner.sh
+	@source profiles/$(PROFILE)/env.sh && scripts/verify-provisioner.sh
 
 down:
 	@if [ "$(CONFIRM)" != "yes" ]; then echo "make down CONFIRM=yes 로 실행하세요."; exit 1; fi
@@ -127,7 +127,7 @@ lint:
 	@echo "lint OK"
 
 chart-publish:
-	@scripts/chart-publish.sh $(CHART)
+	@source profiles/$(PROFILE)/env.sh && scripts/chart-publish.sh $(CHART)
 
 # DNS Plus 레코드 동기화 (nhncloud 프로필). 자격 증명은 TELOS_DNSPLUS_APPKEY 또는 ~/.telos/nhncloud/dnsplus.env
 dns-plan:

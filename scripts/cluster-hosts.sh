@@ -9,6 +9,7 @@
 #   k3s-agent-load-balancer.json 에 기억해 두고, 그 IP 를 받은 다른 클러스터 서버에 붙어 CA 불일치로 NotReady 가 된다.
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+require_profile local   # k3d·Docker 전용. nhncloud 클러스터는 Terraform 이 만든다
 
 readonly LB_CACHE=/var/lib/rancher/k3s/agent/etc/k3s-agent-load-balancer.json
 

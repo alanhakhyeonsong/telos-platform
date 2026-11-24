@@ -3,6 +3,7 @@
 # 개인키는 $TELOS_STATE_DIR/pki (0700, 파일 0600) 에만 둔다. 부트스트랩이 cert-manager 발급자로 클러스터에 넣는다.
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+require_profile local   # k3d·Docker 전용. nhncloud 클러스터는 Terraform 이 만든다
 require_cmd openssl ""
 
 readonly PKI="$TELOS_STATE_DIR/pki"

@@ -3,6 +3,7 @@
 # 노드 IP 가 바뀌어도 따라간다. 그래도 첫 요청부터 upstream 이 차 있도록 클러스터 노드가 뜬 뒤에 실행한다.
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+require_profile local   # k3d·Docker 전용. nhncloud 클러스터는 Terraform 이 만든다
 
 readonly EDGE_IMAGE="nginx:1.29-alpine@sha256:5616878291a2eed594aee8db4dade5878cf7edcb475e59193904b198d9b830de"
 

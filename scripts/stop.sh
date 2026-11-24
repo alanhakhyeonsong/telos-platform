@@ -3,6 +3,7 @@
 # 대상 클러스터(alpha)를 먼저, Management 를 나중에 멈춘다 (Argo CD 가 대상에 반쯤 동기화한 채 끊기지 않게).
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+require_profile local   # k3d·Docker 전용. nhncloud 클러스터는 Terraform 이 만든다
 
 order=()
 for cluster in "${TELOS_CLUSTERS[@]}"; do [[ "$cluster" == mgmt ]] || order+=("$cluster"); done

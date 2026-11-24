@@ -3,6 +3,7 @@
 # Harbor 는 3단계에서 별도로 띄운다 (ADR 0003).
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+require_profile local   # k3d·Docker 전용. nhncloud 클러스터는 Terraform 이 만든다
 
 "$ROOT_DIR/scripts/preflight.sh"
 "$ROOT_DIR/scripts/local-pki.sh"

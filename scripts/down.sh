@@ -6,6 +6,7 @@
 # 사용: scripts/down.sh --yes
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+require_profile local   # k3d·Docker 전용. nhncloud 클러스터는 Terraform 이 만든다
 
 confirmed=false
 for arg in "$@"; do

@@ -2,6 +2,7 @@
 # 클러스터 생성 전 점검. 아무것도 바꾸지 않는다 (상태 디렉토리 생성 제외).
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+require_profile local   # k3d·Docker 전용. nhncloud 클러스터는 Terraform 이 만든다
 
 failures=0
 check() {

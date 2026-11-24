@@ -4,18 +4,24 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export ROOT_DIR
-# 이 파일을 쓰는 스크립트(up, down, start, stop, status, verify-*, provision 등)는 아직 local 프로필 전용이다.
-# 셸에 다른 프로필이 source 되어 있으면 멈춘다. 그대로 두면 local 대상으로 바뀌어 실행되어 사용자가 고른 프로필과 어긋난다
-if [[ -n "${TELOS_PROFILE:-}" && "$TELOS_PROFILE" != "local" ]]; then
-  printf '[telos] ERROR: %s 는 local 프로필 전용입니다 (현재 셸 TELOS_PROFILE=%s). 새 셸에서 실행하세요\n' "$(basename "$0")" "$TELOS_PROFILE" >&2
-  exit 1
-fi
+# 프로필: 셸에 source 한 profiles/<프로필>/env.sh 를 따르고, 없으면 local 이다.
+# 클러스터를 만들고 지우는 스크립트는 require_profile local 로 local 전용임을 밝힌다 (nhncloud 클러스터는 Terraform 만 다룬다)
+_telos_profile="${TELOS_PROFILE:-local}"
+[[ "$_telos_profile" =~ ^[a-z0-9-]+$ && -f "$ROOT_DIR/profiles/$_telos_profile/env.sh" ]] \
+  || { printf '[telos] ERROR: 알 수 없는 프로필입니다: %s\n' "$_telos_profile" >&2; exit 1; }
 # shellcheck source=../profiles/local/env.sh
-source "$ROOT_DIR/profiles/local/env.sh"
+source "$ROOT_DIR/profiles/$_telos_profile/env.sh"
+unset _telos_profile
 
 # 아래 상수는 이 파일을 source 하는 스크립트에서 쓴다.
+# 클러스터 인벤토리 (design.md §3.3.1). CLUSTER_ID 는 이 파일에서만 읽는다
 # shellcheck disable=SC2034
-readonly TELOS_CLUSTERS=(mgmt alpha)
+readonly TELOS_INVENTORY="$ROOT_DIR/profiles/$TELOS_PROFILE/inventory.yaml"
+# CLUSTER_ID 목록 (bash 3.2 호환: mapfile 대신 read)
+TELOS_CLUSTERS=()
+while IFS= read -r _id; do [[ -n "$_id" ]] && TELOS_CLUSTERS+=("$_id"); done < <(yq -r '.clusters[].id' "$TELOS_INVENTORY")
+unset _id
+readonly TELOS_CLUSTERS
 # shellcheck disable=SC2034
 readonly MIN_DOCKER_MEM_GIB=12
 # shellcheck disable=SC2034
@@ -29,11 +35,11 @@ require_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "'$1' 명령이 없습니다. ${2:-}"
 }
 
-# KUBECONFIG 가 로컬 프로필 전용 경로인지 확인한다. 기본 ~/.kube/config 에는 사내 클러스터가 있다.
+# KUBECONFIG 가 프로필 전용 경로인지 확인한다. 기본 ~/.kube/config 에는 사내 클러스터가 있다.
 guard_kubeconfig() {
   local expected="$TELOS_STATE_DIR/kubeconfig"
   [[ "${KUBECONFIG:-}" == "$expected" ]] \
-    || die "KUBECONFIG 가 로컬 프로필 경로가 아닙니다 (현재: ${KUBECONFIG:-<unset>}, 기대: $expected)"
+    || die "KUBECONFIG 가 프로필 경로가 아닙니다 (현재: ${KUBECONFIG:-<unset>}, 기대: $expected)"
 }
 
 # 프로필 인벤토리에 있는 컨텍스트에만 kubectl 을 보낸다 (design.md §3.9.3).
@@ -49,13 +55,10 @@ kctl() {
 cluster_exists() { k3d cluster get "$1" >/dev/null 2>&1; }
 network_exists() { docker network inspect "$TELOS_NETWORK" >/dev/null 2>&1; }
 
-# 클러스터 인벤토리 (design.md §3.3.1). CLUSTER_ID 는 이 파일에서만 읽는다.
-# shellcheck disable=SC2034
-readonly TELOS_INVENTORY="$ROOT_DIR/profiles/local/inventory.yaml"
 # shellcheck disable=SC2034
 readonly TELOS_IDENTITY_CM="telos-cluster-identity"   # kube-system 네임스페이스
 
-# k3d 정의 파일에 고정한 k3s 이미지 → kubelet 버전 표기 (rancher/k3s:v1.35.5-k3s1 → v1.35.5+k3s1)
+# (local) k3d 정의 파일에 고정한 k3s 이미지 → kubelet 버전 표기 (rancher/k3s:v1.35.5-k3s1 → v1.35.5+k3s1)
 pinned_k3s_version() {
   local image
   image="$(yq -r '.image // ""' "$ROOT_DIR/profiles/local/k3d/$1.yaml")"
@@ -64,8 +67,15 @@ pinned_k3s_version() {
   echo "${image/-k3s/+k3s}"
 }
 
-# 클러스터(k3d 이름) → 컨텍스트 이름 telos-<프로필>-<CLUSTER_ID>
-ctx_of() { echo "telos-$TELOS_PROFILE-$(inventory_field "$1" id)"; }
+# 이 스크립트가 돌 수 있는 프로필인지 확인한다. 사용: require_profile local [다른 프로필 ...]
+require_profile() {
+  local p
+  for p in "$@"; do [[ "$TELOS_PROFILE" == "$p" ]] && return 0; done
+  die "$(basename "$0") 는 프로필 $* 전용입니다 (현재 TELOS_PROFILE=$TELOS_PROFILE)"
+}
+
+# CLUSTER_ID → 컨텍스트 이름 telos-<프로필>-<CLUSTER_ID> (로컬은 k3d 이름과 CLUSTER_ID 가 같다)
+ctx_of() { echo "telos-$TELOS_PROFILE-$1"; }
 
 # 이 프로필에서 허용하는 컨텍스트 목록 (인벤토리 기준)
 allowed_contexts() {
@@ -73,10 +83,10 @@ allowed_contexts() {
   for cluster in "${TELOS_CLUSTERS[@]}"; do ctx_of "$cluster"; done
 }
 
-# k3d 클러스터 이름 → 인벤토리 필드 값. 없으면 빈 문자열.
+# CLUSTER_ID → 인벤토리 필드 값. 없으면 빈 문자열.
 inventory_field() {
-  local k3d_name="$1" field="$2"
-  K3D="$k3d_name" yq -r ".clusters[] | select(.k3d == strenv(K3D)) | .${field} // \"\"" "$TELOS_INVENTORY"
+  local id="$1" field="$2"
+  ID="$id" yq -r ".clusters[] | select(.id == strenv(ID)) | .${field} // \"\"" "$TELOS_INVENTORY"
 }
 
 # port-forward 로 클러스터 안 Service 에 붙는다 (5-3c: ops Gateway 는 브라우저 전용이라 관리·검증 API 는 이 경로로 쓴다).
