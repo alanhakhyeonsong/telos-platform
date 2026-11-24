@@ -4,6 +4,12 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export ROOT_DIR
+# 이 파일을 쓰는 스크립트(up, down, start, stop, status, verify-*, provision 등)는 아직 local 프로필 전용이다.
+# 셸에 다른 프로필이 source 되어 있으면 멈춘다. 그대로 두면 local 대상으로 바뀌어 실행되어 사용자가 고른 프로필과 어긋난다
+if [[ -n "${TELOS_PROFILE:-}" && "$TELOS_PROFILE" != "local" ]]; then
+  printf '[telos] ERROR: %s 는 local 프로필 전용입니다 (현재 셸 TELOS_PROFILE=%s). 새 셸에서 실행하세요\n' "$(basename "$0")" "$TELOS_PROFILE" >&2
+  exit 1
+fi
 # shellcheck source=../profiles/local/env.sh
 source "$ROOT_DIR/profiles/local/env.sh"
 

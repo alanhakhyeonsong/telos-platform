@@ -6,8 +6,12 @@
 # 반드시 이 파일이 지정하는 KUBECONFIG 로만 실행한다.
 
 export TELOS_PROFILE="local"
-export TELOS_STATE_DIR="${TELOS_STATE_DIR:-$HOME/.telos/$TELOS_PROFILE}"
+# 같은 셸에서 다른 프로필(nhncloud)을 source 한 적이 있어도 그 상태 디렉토리를 물려받지 않는다.
+# 물려받으면 make down·make cluster 가 다른 프로필의 kubeconfig 를 지우거나 덮어쓴다 (2026-11-25 점검)
+export TELOS_STATE_DIR="$HOME/.telos/$TELOS_PROFILE"
 export KUBECONFIG="$TELOS_STATE_DIR/kubeconfig"
+# nhncloud 프로필이 남긴 자격 증명·경로를 지운다 (Terraform 자격 증명, 프로필 helm 디렉토리)
+unset OS_USER_ID OS_PASSWORD OS_TENANT_ID NHN_UAK_ID NHN_UAK_SECRET NHN_INSTANCE_APPKEY HELM_CONFIG_HOME HELM_CACHE_HOME HELM_DATA_HOME
 
 export TELOS_NETWORK="telos-local"
 # 네트워크 대역과 엣지 프록시 주소를 고정한다. 노드·Pod 가 *.telos.internal 을 이 주소로 찾는다 (design.md §6.1.1)
