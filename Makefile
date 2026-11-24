@@ -5,6 +5,11 @@ SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/cluster-hos
 VENV := .venv
 PROFILE ?= local
 ANSIBLE_PLAYBOOK := cd ansible && ../$(VENV)/bin/ansible-playbook -i localhost,
+# 부트스트랩 재개 단계 (ADR 0026). 비우면 P1 부터
+PHASE_FROM ?=
+# Ansible 의 OpenBao AppRole 신원 준비 (ADR 0020). scripts/openbao-ansible-login.sh 는 lib.sh 를 써서 local 프로필 전용이다.
+# 다른 프로필은 건너뛰고 telos-bootstrap 토큰(Runbook R5)으로 돈다. 첫 부트스트랩은 OpenBao 초기화 전이라 스크립트가 바로 끝난다
+OPENBAO_LOGIN = if [ "$(PROFILE)" = local ]; then scripts/openbao-ansible-login.sh; else echo "[telos] $(PROFILE): OpenBao AppRole 로그인 스크립트는 local 전용이라 건너뜁니다 (telos-bootstrap 토큰 사용)"; fi
 
 .PHONY: dns-plan dns-apply tf-init tf-plan tf-apply tf-test help tools gitops-deploy-key provisioner-login provision portal-dev verify-provisioner-identity verify-provisioner verify-portal-identity preflight cluster stop start bootstrap configure chart-publish up status verify-stage1 verify-stage2 verify-tenancy verify-stage3 verify-stage4 down lint
 
@@ -15,10 +20,11 @@ help:
 	@echo "make cluster            클러스터 생성 (프로필별, 로컬은 k3d)"
 	@echo "make stop               클러스터·엣지 중지 (데이터 유지)"
 	@echo "make start              중지·Docker 재시작 뒤 복구 (이름 해석, OpenBao unseal, ESO 재동기화, 상태 확인)"
-	@echo "make bootstrap          공통 부트스트랩 (Ansible): CLUSTER_ID, 초기 비밀값, Argo CD"
-	@echo "make configure          도구 기반 설정과 임시 팀 단위 설정 (Ansible, ADR 0007)"
+	@echo "make bootstrap          단계별 부트스트랩 (Ansible, ADR 0026): P0 바탕·Argo CD, P1~P7 도구 배포·기반 설정, 루트 Application"
+	@echo "make bootstrap PHASE_FROM=P4  앞 단계는 확인만 하고 P4 부터 다시 실행 (단계 이름은 ansible/bootstrap-phases.yml)"
+	@echo "make configure          도구 기반 설정만 다시 맞춤 (Ansible, ADR 0007. 새 환경은 bootstrap 이 이미 실행한다)"
 	@echo "make chart-publish      표준 앱 차트를 OCI 로 게시 (telos-gitops 커밋 기준, ADR 0014)"
-	@echo "make up                 cluster + bootstrap + configure + chart-publish"
+	@echo "make up                 cluster + bootstrap(도구 기반 설정 포함) + chart-publish"
 	@echo "make status             노드 역할·테인트, 자원 사용량"
 	@echo "make verify-stage1      1단계 완료 기준 검증 (design.md §7.1)"
 	@echo "make verify-stage2      2단계 완료 기준 검증 (design.md §7.1)"
@@ -38,7 +44,7 @@ help:
 	@echo "make tf-apply CONFIRM=yes  Terraform apply (guard 를 통과한 plan 만. 자원을 만든다)"
 	@echo "make tf-test            Terraform fmt -check, validate, mock 테스트 (자격 증명 불필요)"
 	@echo "make down CONFIRM=yes   로컬 프로필 리소스 삭제"
-	@echo "make lint               셸·Ansible 정적 검사"
+	@echo "make lint               셸·Ansible 정적 검사, 부트스트랩 단계 목록 대조"
 	@echo ""
 	@echo "먼저: source profiles/local/env.sh"
 
@@ -65,13 +71,13 @@ start:
 
 bootstrap:
 	@test -x $(VENV)/bin/ansible-playbook || { echo "make tools 를 먼저 실행하세요"; exit 1; }
-	@source profiles/$(PROFILE)/env.sh && $(ANSIBLE_PLAYBOOK) playbooks/bootstrap.yml
+	@source profiles/$(PROFILE)/env.sh && $(OPENBAO_LOGIN) && $(ANSIBLE_PLAYBOOK) playbooks/bootstrap.yml $(if $(PHASE_FROM),-e telos_phase_from=$(PHASE_FROM))
 
 configure:
 	@test -x $(VENV)/bin/ansible-playbook || { echo "make tools 를 먼저 실행하세요"; exit 1; }
-	@source profiles/$(PROFILE)/env.sh && scripts/openbao-ansible-login.sh && $(ANSIBLE_PLAYBOOK) playbooks/configure.yml
+	@source profiles/$(PROFILE)/env.sh && $(OPENBAO_LOGIN) && $(ANSIBLE_PLAYBOOK) playbooks/configure.yml
 
-up: cluster bootstrap configure chart-publish
+up: cluster bootstrap chart-publish
 
 status:
 	@scripts/status.sh
@@ -117,6 +123,7 @@ lint:
 	@for f in $(SCRIPTS) profiles/local/env.sh profiles/nhncloud/env.sh; do bash -n $$f || exit 1; done
 	@$(SHELLCHECK) -x -P SCRIPTDIR $(SCRIPTS) profiles/local/env.sh profiles/nhncloud/env.sh
 	@cd ansible && ../$(VENV)/bin/ansible-lint -q playbooks roles
+	@$(VENV)/bin/python scripts/tests/test-bootstrap-phases.py
 	@echo "lint OK"
 
 chart-publish:

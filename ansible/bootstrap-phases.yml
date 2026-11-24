@@ -1,0 +1,112 @@
+# 부트스트랩 단계 목록 (ADR 0026, design.md §3.9.3). 도구 배포 순서의 단일 원본이다.
+# playbooks/bootstrap.yml 이 P0(가드, CLUSTER_ID, 초기 비밀값, Argo CD) 뒤에 위에서부터 차례로 실행하고, 끝에 루트 Application 을 적용한다.
+#
+# 단계 필드
+#   name   : "P<n> <제목>". make bootstrap PHASE_FROM=P<n> 은 앞 단계의 적용·긴 대기를 건너뛰고 확인만 한다
+#   apps   : telos-gitops clusters/<Management CLUSTER_ID>/<디렉토리>/application.yaml 의 디렉토리 이름.
+#            문자열이면 Synced + Healthy 를 기다린다. {name, wait: synced} 는 Synced 만 기다린다
+#            (health 가 뒤 단계 작업에 달린 앱. 어느 단계에서 Healthy 를 확인하는지 주석에 적는다).
+#            프로필에 없는 디렉토리는 로그만 남기고 건너뛴다 (로컬과 nhncloud 가 이 목록 하나를 같이 쓴다)
+#   before : Application 적용 전 단계 작업. after : Application 대기 뒤 단계 작업. 항목은 아래 둘 중 하나다
+#              {role, tasks_from?, requires?, resume?}  역할 실행
+#              {check: {<준비 조건>: <값>}, requires?}    준비 조건 하나 (아래 어휘)
+#            requires : 켜져 있어야 하는 역할 목록. '<역할>' 또는 '<역할>=<구현체>' (profiles/<프로필>/capabilities.yaml)
+#            resume   : true 면 PHASE_FROM 으로 이 단계를 건너뛸 때도 실행한다 (뒤 단계가 쓰는 사실값을 만드는 작업)
+#   ready  : 단계 끝(after 뒤) 준비 조건. 어휘는 roles/bootstrap_phase 가 구현한 것만 쓴다
+#              certificates-ready: {namespace}          네임스페이스의 Certificate 가 모두 Ready
+#              gateway-lb-address: {}                   gateway values 의 service.loadBalancerIP 와 Envoy LB Service 주소가 같다 (설정 없으면 건너뜀)
+#              clustersecretstore-valid: [이름, ...]    ClusterSecretStore Ready(Valid)
+#              cnpg-cluster-healthy: {namespace, name}  CNPG Cluster phase "Cluster in healthy state"
+#              apps-healthy: [디렉토리 이름, ...]        앞 단계에서 Synced 만 기다린 앱의 Healthy
+#
+# 모든 clusters/<id>/*/application.yaml 은 정확히 한 단계에 있어야 한다 (bootstrap.yml pre_tasks, scripts/tests/test-bootstrap-phases.py)
+phases:
+  - name: P1 CRD·연산자
+    apps:
+      - gateway-crds
+      - cert-manager
+      # ClusterSecretStore(openbao-platform, openbao-portal)는 OpenBao 기반 설정(P3) 전에는 Valid 가 아니다. P3 에서 Healthy 를 본다
+      - { name: external-secrets, wait: synced }
+      - cloudnative-pg
+      - kyverno
+      - envoy-gateway
+
+  - name: P2 인증서·진입점
+    apps:
+      # DNS-01 솔버 (nhncloud 만, ADR 0025). 로컬은 발급자가 gateway 차트 안의 프로필 CA 라 디렉토리가 없다
+      - cert-manager-webhook-dnsplus
+      # ops SSO ExternalSecret(P3 이관 뒤 Ready)과 도구 라우트(백엔드는 P3~P6)가 health 에 들어간다. P6 에서 Healthy 를 본다
+      - { name: gateway, wait: synced }
+    ready:
+      - certificates-ready: { namespace: telos-gateway }
+      - gateway-lb-address: {}
+
+  - name: P3 비밀값 저장소
+    apps:
+      # 봉인 상태에서는 Pod 가 Ready 가 아니다. 초기화·unseal(after) 뒤 ready 에서 Healthy 를 본다
+      - { name: openbao, wait: synced }
+    after:
+      # 초기화·unseal·KV·정책·클러스터 JWT 인증·AppRole. 기반 설정 토큰 사실값을 뒤 단계 이관이 쓰므로 resume
+      - { role: secrets_openbao_baseline, requires: [secrets=openbao], resume: true }
+      # ESO 는 스토어가 Ready 가 아니면 ExternalSecret 을 처리하지 않는다. 스토어 재검증(기본 5분 주기)을 기다린 뒤 이관한다
+      - { check: { clustersecretstore-valid: [openbao-platform] }, requires: [secrets=openbao] }
+      # 지금까지 쌓인 값: Jenkins·Harbor break-glass, Keycloak 관리자·DB(P4·P5), 포털 DB(P4 db-portal),
+      # 도구 OIDC client secret(P2 gateway, P6 argocd·jenkins 의 ExternalSecret), 포털·프로비저너 도구 계정
+      - { role: secrets_handoff, requires: [secrets=openbao] }
+    ready:
+      - clustersecretstore-valid: [openbao-platform, openbao-portal]
+      - apps-healthy: [openbao, external-secrets]
+
+  - name: P4 데이터
+    apps:
+      # ExternalSecret db-keycloak·db-portal 이 P3 이관 값(kv/platform/identity/database, platform/portal/database)을 읽는다
+      - postgresql
+    ready:
+      - cnpg-cluster-healthy: { namespace: telos-postgresql, name: telos-postgresql }
+
+  - name: P5 신원
+    apps:
+      - keycloak
+    after:
+      # realm·그룹·client·운영자, 도구 네임스페이스 프로필 CA(telos-ca, P6 Jenkins Pod 가 마운트한다)
+      - { role: identity_keycloak_baseline, requires: [identity=keycloak] }
+      - { role: secrets_openbao_baseline, tasks_from: oidc.yml, requires: [identity, secrets=openbao] }
+      - { role: secrets_handoff, requires: [secrets=openbao] }
+
+  - name: P6 도구
+    before:
+      # Jenkins Pod 가 Secret scm-telos-platform 을 마운트한다. 등록(ci_library_github)과 이관(secrets_handoff)을 앱 적용 전에 끝낸다.
+      # 도구 OIDC ExternalSecret(argocd-oidc, jenkins-oidc)의 KV 값은 P3 이관이 이미 넣었다
+      - { role: ci_library_github }
+      # Harbor core Pod 가 Secret telos-ca-bundle 을 마운트한다 (values caBundleSecretName)
+      - { role: container_registry_harbor_baseline, tasks_from: ca-bundle.yml, requires: [container-registry=harbor] }
+      - { role: secrets_handoff, requires: [secrets=openbao] }
+    apps:
+      # Argo CD 가 P0 helm 릴리스를 자기 Application 으로 넘겨받는다
+      - argocd
+      - harbor
+      - jenkins
+    after:
+      - { role: container_registry_harbor_baseline, requires: [container-registry=harbor] }
+      - { role: chart_repository_harbor, requires: [container-registry=harbor] }
+      - { role: secrets_handoff, requires: [secrets=openbao] }
+    ready:
+      # gateway 라우트의 백엔드(OpenBao, Keycloak, Argo CD, Jenkins, Harbor)가 모두 이 단계까지 올라온다
+      - apps-healthy: [gateway]
+
+  - name: P7 테넌시·포털
+    apps:
+      # AppProject platform-mgmt 는 P0 이 먼저 적용했다. 이 Application 이 이후 관리를 넘겨받는다
+      - projects
+      # ApplicationSet. 생성된 build-<tenant> Application 까지 Healthy 를 본다
+      - build-namespaces
+      # ApplicationSet. 생성된 tenant-<tenant> 안 ApplicationSet 은 테넌트 GitOps 저장소 자격 증명(프로비저너)이 있어야 오류가 풀린다
+      - { name: tenant-gitops, wait: synced }
+      # 포털 ExternalSecret 은 플랫폼 테넌트 pull robot(kv/tenants/platform/..., 프로비저너)이 있어야 Ready 다 (make provision 뒤)
+      - { name: portal, wait: synced }
+    after:
+      - { role: target_platform_addons }
+      - { role: target_cluster_registration }
+      # 앱 배포 ClusterRole(target_cluster_registration)을 bind 대상으로 쓴다
+      - { role: provisioner_kubernetes_identity }
+      - { role: secrets_handoff, requires: [secrets=openbao] }

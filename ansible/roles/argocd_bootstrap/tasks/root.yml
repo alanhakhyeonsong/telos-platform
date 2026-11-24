@@ -1,0 +1,23 @@
+# 루트 Application root-<Management CLUSTER_ID> (ADR 0004, 0026). 모든 단계가 끝난 뒤 적용한다.
+# 루트는 단계가 이미 만든 Application 을 그대로 넘겨받고, 이후 변경은 GitOps 로만 한다
+- name: 루트 Application root-{{ telos_mgmt_id }}
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    state: present
+    src: "{{ telos_gitops_dir }}/bootstrap/root-{{ telos_mgmt_id }}.yaml"
+
+- name: 루트 Application 동기화 대기
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    api_version: argoproj.io/v1alpha1
+    kind: Application
+    namespace: "{{ telos_ns_argocd }}"
+    name: root-{{ telos_mgmt_id }}
+  register: argocd_bootstrap_root
+  until: >-
+    argocd_bootstrap_root.resources | length > 0
+    and argocd_bootstrap_root.resources[0].status.sync.status | default('') == 'Synced'
+  retries: 30
+  delay: 10

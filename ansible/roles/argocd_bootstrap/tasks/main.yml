@@ -1,4 +1,5 @@
-# Argo CD 최초 설치와 루트 Application (ADR 0004, 검토 문서 §3.5 A안).
+# Argo CD 최초 설치와 AppProject (ADR 0004, 검토 문서 §3.5 A안). 부트스트랩 P0 (ADR 0026).
+# 루트 Application 은 모든 단계가 끝난 뒤 root.yml 이 적용한다 (playbooks/bootstrap.yml).
 # 차트 버전과 values 는 telos-gitops 의 Argo CD Application 정의에서 읽는다 (원본 한 곳).
 # Argo CD 가 자기 Application 을 갖게 된 뒤에는 helm 으로 다시 설치하지 않는다.
 - name: Argo CD Application 정의 읽기
@@ -64,24 +65,22 @@
     state: present
     src: "{{ telos_gitops_dir }}/projects/platform-mgmt.yaml"
 
-- name: 루트 Application root-{{ telos_mgmt_id }}
-  kubernetes.core.k8s:
-    kubeconfig: "{{ telos_kubeconfig }}"
-    context: "{{ telos_mgmt_context }}"
-    state: present
-    src: "{{ telos_gitops_dir }}/bootstrap/root-{{ telos_mgmt_id }}.yaml"
-
-- name: 루트 Application 동기화 대기
+# 재실행(Argo CD 가 자기 자신을 관리한 뒤)에는 helm 대기가 없으므로 따로 확인한다. P1 부터 Application 을 처리할 컨트롤러다
+- name: Argo CD 준비 대기 (P0 준비 조건)
   kubernetes.core.k8s_info:
     kubeconfig: "{{ telos_kubeconfig }}"
     context: "{{ telos_mgmt_context }}"
-    api_version: argoproj.io/v1alpha1
-    kind: Application
+    kind: "{{ item.kind }}"
     namespace: "{{ telos_ns_argocd }}"
-    name: root-{{ telos_mgmt_id }}
-  register: argocd_bootstrap_root
+    name: "{{ argocd_bootstrap_chart.helm.releaseName }}-{{ item.name }}"
+  register: argocd_bootstrap_component
   until: >-
-    argocd_bootstrap_root.resources | length > 0
-    and argocd_bootstrap_root.resources[0].status.sync.status | default('') == 'Synced'
-  retries: 30
+    argocd_bootstrap_component.resources | length > 0
+    and (argocd_bootstrap_component.resources[0].status.readyReplicas | default(0)) >= 1
+  retries: 60
   delay: 10
+  loop:
+    - { kind: StatefulSet, name: application-controller }
+    - { kind: Deployment, name: repo-server }
+    - { kind: Deployment, name: applicationset-controller }
+  loop_control: { label: "{{ item.kind }}/{{ item.name }}" }

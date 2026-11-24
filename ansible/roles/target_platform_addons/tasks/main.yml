@@ -7,3 +7,6 @@
   loop_control:
     loop_var: target
     label: "{{ target.id }}"
+  # 애드온 values(clusters/<id>/platform/)가 없는 대상은 건너뛴다. nhncloud alpha-kr1 애드온과
+  # Management 발급 인증서 동기화는 N6 에서 만든다 (2026-11-25 결정)
+  when: (telos_gitops_dir ~ '/clusters/' ~ target.id ~ '/platform') is directory

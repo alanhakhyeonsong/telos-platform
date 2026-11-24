@@ -1,83 +1,85 @@
-# 공통 부트스트랩 (design.md §3.9.3, ADR 0006·0007)
+# 공통 부트스트랩 (design.md §3.9.3, ADR 0006·0007·0026)
 # 클러스터가 만들어진 뒤 모든 프로필에서 같은 코드로 실행한다.
-#   1. 접근 가드  2. CLUSTER_ID 기록  3. 초기 비밀값  4. Argo CD 최초 설치와 루트 Application
-# 이후 클러스터 안 상태는 Argo CD 가 관리한다. 이 플레이북은 Argo CD 가 관리하는 리소스를 계속 고치지 않는다.
+#   P0     가드, CLUSTER_ID, 노드 역할·StorageClass, 초기 비밀값, Argo CD 최초 설치와 AppProject
+#   P1~P7  ../bootstrap-phases.yml 순서대로 단계마다 Application 적용, Synced/Healthy·준비 조건 확인, 도구 기반 설정 (bootstrap_phase 역할)
+#   끝     루트 Application root-<Management CLUSTER_ID> 적용. 이후 클러스터 안 상태는 Argo CD 가 GitOps 로 관리한다
+# 재실행은 멱등이다. -e telos_phase_from=P4 (make bootstrap PHASE_FROM=P4) 는 앞 단계의 적용·긴 대기를 건너뛰고 확인만 한다.
+# 이 플레이북은 Argo CD 가 관리하는 리소스를 계속 고치지 않는다 (Application 정의 적용과 refresh 요청만).
 - name: Telos 공통 부트스트랩
   hosts: localhost
   connection: local
   gather_facts: false
+  vars_files:
+    - ../vars/common.yml
   vars:
-    # 시스템 Python 이 아니라 .venv(kubernetes 라이브러리 포함)를 쓴다
-    ansible_python_interpreter: "{{ ansible_playbook_python }}"
-    telos_profile: "{{ lookup('ansible.builtin.env', 'TELOS_PROFILE') }}"
-    telos_state_dir: "{{ lookup('ansible.builtin.env', 'TELOS_STATE_DIR') }}"
-    telos_kubeconfig: "{{ lookup('ansible.builtin.env', 'KUBECONFIG') }}"
-    telos_inventory_file: "{{ playbook_dir }}/../../profiles/{{ telos_profile }}/inventory.yaml"
-    telos_gitops_dir: "{{ lookup('ansible.builtin.env', 'TELOS_GITOPS_DIR') | default(playbook_dir ~ '/../../../telos-gitops', true) }}"
-    telos_gitops_repo_url: git@github.com:alanhakhyeonsong/telos-gitops.git
-    telos_gitops_deploy_key: "{{ telos_state_dir }}/gitops-deploy-key"
-    telos_identity_cm: telos-cluster-identity
-    telos_dnsplus_solver_ns: telos-cert-manager-dnsplus   # DNS-01 솔버 전용 네임스페이스 (ADR 0025)
-    telos_capabilities_file: "{{ playbook_dir }}/../../profiles/{{ telos_profile }}/capabilities.yaml"
-    # 역할별로 지금 구현된 구현체 (design.md §3.16). 여기에 없는 구현체를 켜면 부트스트랩이 멈춘다
-    telos_implemented_providers:
-      source-control: [github]
-      gitops-repository: [github]
-      gitops-cd: [argocd]
-      ci-engine: [jenkins]
-      container-registry: [harbor]
-      ingress-gateway: [envoy-gateway]
-      secrets: [openbao]
-      identity: [keycloak]
-      certificate-issuer: [profile-ca, acme-dnsplus]   # §3.16.1, ADR 0025
-      dns: [nhncloud-dnsplus]                          # 레코드는 scripts/dnsplus-sync.py 가 맞춘다 (Ansible 밖)
+    telos_phase_from: P1
   pre_tasks:
-    # 여러 역할이 쓰는 공통 사실값. 가드(guard 역할)가 이 값으로 kubeconfig 를 검사한다
-    - name: 인벤토리 읽기
-      ansible.builtin.set_fact:
-        telos_inventory: "{{ lookup('ansible.builtin.file', telos_inventory_file) | from_yaml }}"
+    - name: 공통 사실값
+      ansible.builtin.import_tasks: ../tasks/common-facts.yml
 
-    - name: 컨텍스트 이름 계산 (telos-<프로필>-<CLUSTER_ID>)
+    - name: 단계 목록 읽기 (앱 항목을 {name, wait} 로 맞춘다)
       ansible.builtin.set_fact:
-        telos_clusters: >-
-          {{ telos_clusters | default([]) + [item | combine({'context': 'telos-' ~ telos_profile ~ '-' ~ item.id})] }}
-      loop: "{{ telos_inventory.clusters }}"
+        telos_bootstrap_phases: >-
+          {%- set out = [] -%}
+          {%- for p in (lookup('ansible.builtin.file', telos_bootstrap_phases_file) | from_yaml).phases -%}
+          {%- set apps = [] -%}
+          {%- for a in p.apps | default([]) -%}
+          {%- set _ = apps.append({'name': a, 'wait': 'healthy'} if a is string else ({'wait': 'healthy'} | combine(a))) -%}
+          {%- endfor -%}
+          {%- set _ = out.append(p | combine({'apps': apps})) -%}
+          {%- endfor -%}
+          {{ out }}
 
-    - name: 역할 선택 읽기
+    - name: 단계 이름과 시작 단계
       ansible.builtin.set_fact:
-        telos_capabilities: "{{ (lookup('ansible.builtin.file', telos_capabilities_file) | from_yaml).capabilities }}"
+        telos_bootstrap_phase_ids: "{{ telos_bootstrap_phases | map(attribute='name') | map('split', ' ') | map('first') | list }}"
 
-    - name: 인증서 발급 방식 (없으면 프로필 CA)
-      ansible.builtin.set_fact:
-        telos_cert_issuer: "{{ (telos_capabilities['certificate-issuer'] | default({'provider': 'profile-ca'})).provider }}"
+    - name: 시작 단계가 목록에 있다 (PHASE_FROM)
+      ansible.builtin.assert:
+        that: telos_phase_from in telos_bootstrap_phase_ids
+        fail_msg: "telos_phase_from={{ telos_phase_from }} 는 단계 목록에 없다 (가능: {{ telos_bootstrap_phase_ids | join(', ') }})"
+        quiet: true
 
-    - name: 켠 역할은 구현된 구현체여야 한다
+    # 누락 방지 (ADR 0026): clusters/<id>/*/application.yaml 은 정확히 한 단계에 있어야 한다. 목록에만 있고 프로필에 없는 앱은 괜찮다
+    - name: 단계 목록 대조
+      vars:
+        telos_listed_apps: "{{ telos_bootstrap_phases | map(attribute='apps') | flatten | map(attribute='name') | list }}"
+        telos_present_apps: >-
+          {{ query('ansible.builtin.fileglob', telos_mgmt_apps ~ '/*/application.yaml') | map('dirname') | map('basename') | sort | list }}
       ansible.builtin.assert:
         that:
-          - item.value.provider in (telos_implemented_providers[item.key] | default([]))
-        fail_msg: "역할 {{ item.key }} 의 구현체 {{ item.value.provider }} 는 아직 구현되지 않았습니다 (design.md §3.16.3)"
+          - telos_present_apps | difference(telos_listed_apps) | length == 0
+          - telos_listed_apps | length == telos_listed_apps | unique | length
+        fail_msg: >-
+          bootstrap-phases.yml 과 clusters/{{ telos_mgmt_id }} 가 맞지 않다.
+          단계에 없는 앱: {{ telos_present_apps | difference(telos_listed_apps) }},
+          두 번 이상 나온 앱: {{ telos_listed_apps | community.general.counter | dict2items | selectattr('value', 'gt', 1) | map(attribute='key') | list }}
         quiet: true
-      loop: "{{ telos_capabilities | dict2items | selectattr('value.enabled') | list }}"
-      loop_control:
-        label: "{{ item.key }}={{ item.value.provider }}"
-
-    # GitOps 경로는 clusters/<Management CLUSTER_ID>/, 루트 Application 은 root-<Management CLUSTER_ID> (로컬은 mgmt)
-    - name: Management 클러스터 지정
-      ansible.builtin.set_fact:
-        telos_mgmt_id: "{{ (telos_clusters | selectattr('role', 'equalto', 'management') | first).id }}"
-        telos_mgmt_context: "{{ (telos_clusters | selectattr('role', 'equalto', 'management') | first).context }}"
-
-    - name: Management GitOps 경로
-      ansible.builtin.set_fact:
-        telos_mgmt_apps: "{{ telos_gitops_dir }}/clusters/{{ telos_mgmt_id }}"
-
-    - name: 플랫폼 네임스페이스 (Application 정의의 destination 에서 읽는다)
-      ansible.builtin.set_fact:
-        telos_ns_argocd: "{{ (lookup('ansible.builtin.file', telos_mgmt_apps ~ '/argocd/application.yaml') | from_yaml).spec.destination.namespace }}"
-        telos_ns_jenkins: "{{ (lookup('ansible.builtin.file', telos_mgmt_apps ~ '/jenkins/application.yaml') | from_yaml).spec.destination.namespace }}"
   roles:
+    # P0 바탕
     - guard
     - cluster_identity
     - cluster_baseline
     - bootstrap_secrets
     - argocd_bootstrap
+  tasks:
+    - name: 단계 실행 (P1~P7)
+      ansible.builtin.include_role:
+        name: bootstrap_phase
+      vars:
+        bootstrap_phase_def: "{{ telos_bootstrap_phase }}"
+        bootstrap_phase_resume: >-
+          {{ telos_bootstrap_phase_ids.index(telos_bootstrap_phase.name.split(' ') | first)
+             < telos_bootstrap_phase_ids.index(telos_phase_from) }}
+      loop: "{{ telos_bootstrap_phases }}"
+      loop_control:
+        loop_var: telos_bootstrap_phase
+        label: "{{ telos_bootstrap_phase.name }}"
+
+    - name: 루트 Application (상시 GitOps 로 넘김)
+      ansible.builtin.include_role:
+        name: argocd_bootstrap
+        tasks_from: root.yml
+  post_tasks:
+    - name: AppRole 토큰 폐기
+      ansible.builtin.import_tasks: ../tasks/openbao-approle-revoke.yml

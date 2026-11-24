@@ -1,0 +1,82 @@
+# bootstrap.yml 과 configure.yml 이 함께 읽는 플레이 변수 (ADR 0026). 값 하나를 두 곳에 두지 않는다.
+# 여러 역할이 쓰는 사실값(인벤토리, 컨텍스트, 비밀값 파일)은 ../tasks/common-facts.yml 이 pre_tasks 에서 만든다
+# 시스템 Python 이 아니라 .venv(kubernetes 라이브러리 포함)를 쓴다
+ansible_python_interpreter: "{{ ansible_playbook_python }}"
+telos_profile: "{{ lookup('ansible.builtin.env', 'TELOS_PROFILE') }}"
+telos_state_dir: "{{ lookup('ansible.builtin.env', 'TELOS_STATE_DIR') }}"
+telos_kubeconfig: "{{ lookup('ansible.builtin.env', 'KUBECONFIG') }}"
+telos_domain: "{{ lookup('ansible.builtin.env', 'TELOS_DOMAIN') }}"
+telos_profile_dir: "{{ playbook_dir }}/../../profiles/{{ telos_profile }}"
+telos_inventory_file: "{{ telos_profile_dir }}/inventory.yaml"
+telos_capabilities_file: "{{ telos_profile_dir }}/capabilities.yaml"
+telos_gitops_dir: "{{ lookup('ansible.builtin.env', 'TELOS_GITOPS_DIR') | default(playbook_dir ~ '/../../../telos-gitops', true) }}"
+telos_gitops_repo_url: git@github.com:alanhakhyeonsong/telos-gitops.git
+telos_gitops_deploy_key: "{{ telos_state_dir }}/gitops-deploy-key"
+telos_identity_cm: telos-cluster-identity
+telos_dnsplus_solver_ns: telos-cert-manager-dnsplus   # DNS-01 솔버 전용 네임스페이스 (ADR 0025)
+# 부트스트랩 단계 목록 (ADR 0026). 순서의 단일 원본이다
+telos_bootstrap_phases_file: "{{ playbook_dir }}/../bootstrap-phases.yml"
+telos_registry_host: "harbor.{{ telos_domain }}"
+# 표준 앱 차트 OCI 프로젝트 (ADR 0014)
+telos_chart_project: telos-charts
+
+# 역할별로 지금 구현된 구현체 (design.md §3.16). 여기에 없는 구현체를 켜면 부트스트랩이 멈춘다
+telos_implemented_providers:
+  source-control: [github]
+  gitops-repository: [github]
+  gitops-cd: [argocd]
+  ci-engine: [jenkins]
+  container-registry: [harbor]
+  ingress-gateway: [envoy-gateway]
+  secrets: [openbao]
+  identity: [keycloak]
+  certificate-issuer: [profile-ca, acme-dnsplus]   # §3.16.1, ADR 0025
+  dns: [nhncloud-dnsplus]                          # 레코드는 scripts/dnsplus-sync.py 가 맞춘다 (Ansible 밖)
+
+# 도구 OIDC client (5-3b, design.md §3.13.8). secret 은 secrets_handoff 가 KV 에, Keycloak client 는 identity_keycloak_baseline 이 만든다.
+# namespace 는 프로필 CA ConfigMap(telos-ca)을 넣을 도구 네임스페이스다
+telos_oidc_clients:
+  - clientId: argocd
+    kvPath: platform/gitops-cd/oidc
+    namespace: telos-argocd
+    rootUrl: "https://argocd.ops.{{ telos_domain }}"
+    redirectUris: ["https://argocd.ops.{{ telos_domain }}/auth/callback", "http://localhost:8085/auth/callback"]
+  - clientId: jenkins
+    kvPath: platform/ci-engine/oidc
+    namespace: telos-jenkins
+    rootUrl: "https://jenkins.ops.{{ telos_domain }}"
+    redirectUris: ["https://jenkins.ops.{{ telos_domain }}/securityRealm/finishLogin"]
+  - clientId: harbor
+    kvPath: platform/container-registry/oidc
+    namespace: telos-harbor
+    rootUrl: "https://harbor.{{ telos_domain }}"
+    redirectUris: ["https://harbor.{{ telos_domain }}/c/oidc/callback"]
+  # OpenBao 운영자 로그인 (5-3d). CLI(bao login -method=oidc)와 UI 콜백
+  - clientId: openbao
+    kvPath: platform/secrets/oidc
+    namespace: telos-openbao
+    rootUrl: "https://openbao.ops.{{ telos_domain }}"
+    redirectUris:
+      - http://localhost:8250/oidc/callback
+      - "https://openbao.ops.{{ telos_domain }}/ui/vault/auth/oidc/oidc/callback"
+  # 포털 BFF (5-5, design.md §3.11.5). portal-api 가 code + PKCE 로 로그인하고 브라우저에는 세션 쿠키만 준다.
+  # namespace 는 배포(P7) 전이라 두지 않는다. 로컬 개발 주소는 profiles/<프로필>/portal.yaml localDevPort
+  - clientId: telos-portal
+    kvPath: platform/portal/oidc
+    rootUrl: "https://portal.{{ telos_domain }}"
+    redirectUris:
+      - "https://portal.{{ telos_domain }}/login/oauth2/code/keycloak"
+      - "http://127.0.0.1:{{ (telos_portal | default({})).localDevPort | default(18080) }}/login/oauth2/code/keycloak"
+    postLogoutRedirectUris:
+      - "https://portal.{{ telos_domain }}/*"
+      - "http://127.0.0.1:{{ (telos_portal | default({})).localDevPort | default(18080) }}/*"
+  # ops Gateway 앞단 SSO (5-3c, Envoy Gateway SecurityPolicy). 보호 라우트마다 /oauth2/callback
+  - clientId: ops-gateway
+    kvPath: platform/ingress-gateway/oidc
+    namespace: telos-gateway
+    rootUrl: "https://argocd.ops.{{ telos_domain }}"
+    redirectUris:
+      - "https://argocd.ops.{{ telos_domain }}/oauth2/callback"
+      - "https://jenkins.ops.{{ telos_domain }}/oauth2/callback"
+      - "https://openbao.ops.{{ telos_domain }}/oauth2/callback"
+      - "https://harbor.{{ telos_domain }}/oauth2/callback"

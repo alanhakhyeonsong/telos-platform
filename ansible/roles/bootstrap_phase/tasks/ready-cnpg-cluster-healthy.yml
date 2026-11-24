@@ -1,0 +1,15 @@
+# cnpg-cluster-healthy: {namespace, name}. CloudNativePG Cluster phase 가 "Cluster in healthy state"
+- name: "CNPG Cluster healthy: {{ bootstrap_phase_def.name ~ ' ' ~ bootstrap_phase_check_value.namespace ~ ' ' ~ bootstrap_phase_check_value.name }}"
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    api_version: postgresql.cnpg.io/v1
+    kind: Cluster
+    namespace: "{{ bootstrap_phase_check_value.namespace }}"
+    name: "{{ bootstrap_phase_check_value.name }}"
+  register: bootstrap_phase_cnpg
+  until: >-
+    (bootstrap_phase_cnpg.resources | default([]) | length) > 0
+    and bootstrap_phase_cnpg.resources[0].status.phase | default('') == 'Cluster in healthy state'
+  retries: "{{ bootstrap_phase_ready_retries }}"
+  delay: "{{ bootstrap_phase_ready_delay }}"

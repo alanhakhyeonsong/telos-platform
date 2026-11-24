@@ -1,0 +1,47 @@
+# gateway-lb-address: gateway values 의 gateways.<이름>.service.loadBalancerIP 가 있는 Gateway 마다
+# Envoy Gateway 가 만든 LoadBalancer Service 의 주소가 그 값과 같다 (nhncloud, ADR 0024). 설정이 없으면(로컬) 건너뛴다
+- name: "Gateway 정의 위치: {{ bootstrap_phase_def.name }}"
+  ansible.builtin.set_fact:
+    bootstrap_phase_gw_app_file: "{{ telos_mgmt_apps }}/gateway/application.yaml"
+    bootstrap_phase_gw_values_file: "{{ telos_mgmt_apps }}/gateway/values.yaml"
+    bootstrap_phase_envoy_app_file: "{{ telos_mgmt_apps }}/envoy-gateway/application.yaml"
+
+- name: "고정 LB 주소 목록: {{ bootstrap_phase_def.name }}"
+  ansible.builtin.set_fact:
+    bootstrap_phase_gw_expected: >-
+      {%- set out = [] -%}
+      {%- set values = lookup('ansible.builtin.file', bootstrap_phase_gw_values_file, errors='ignore') | default('', true) | from_yaml | default({}, true) -%}
+      {%- for name, gw in (values.gateways | default({})).items() if (gw.service | default({})).loadBalancerIP | default('') -%}
+      {%- set _ = out.append({'name': name, 'ip': gw.service.loadBalancerIP}) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: "고정 LB 주소 없음, 건너뜀: {{ bootstrap_phase_def.name }}"
+  ansible.builtin.debug:
+    msg: "clusters/{{ telos_mgmt_id }}/gateway/values.yaml 에 service.loadBalancerIP 가 없다"
+  when: bootstrap_phase_gw_expected | length == 0
+
+- name: "Gateway·Envoy 네임스페이스: {{ bootstrap_phase_def.name }}"
+  ansible.builtin.set_fact:
+    bootstrap_phase_gw_namespace: "{{ (lookup('ansible.builtin.file', bootstrap_phase_gw_app_file) | from_yaml).spec.destination.namespace }}"
+    bootstrap_phase_envoy_namespace: "{{ (lookup('ansible.builtin.file', bootstrap_phase_envoy_app_file) | from_yaml).spec.destination.namespace }}"
+  when: bootstrap_phase_gw_expected | length > 0
+
+- name: "Envoy LB 주소 = loadBalancerIP: {{ bootstrap_phase_def.name }}"
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    kind: Service
+    namespace: "{{ bootstrap_phase_envoy_namespace }}"
+    label_selectors:
+      - "gateway.envoyproxy.io/owning-gateway-name={{ item.name }}"
+      - "gateway.envoyproxy.io/owning-gateway-namespace={{ bootstrap_phase_gw_namespace }}"
+  register: bootstrap_phase_gw_svc
+  until: >-
+    (bootstrap_phase_gw_svc.resources | default([]) | selectattr('spec.type', 'equalto', 'LoadBalancer') | list | length) > 0
+    and item.ip in (bootstrap_phase_gw_svc.resources | selectattr('spec.type', 'equalto', 'LoadBalancer') | first).status.loadBalancer.ingress
+                   | default([]) | map(attribute='ip', default='') | list
+  retries: "{{ bootstrap_phase_ready_retries }}"
+  delay: "{{ bootstrap_phase_ready_delay }}"
+  loop: "{{ bootstrap_phase_gw_expected }}"
+  loop_control: { label: "{{ item.name }}={{ item.ip }}" }

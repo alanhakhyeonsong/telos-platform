@@ -44,9 +44,9 @@ make down CONFIRM=yes    # 로컬 프로필 리소스만 삭제
 
 로컬 kubeconfig 는 current-context 를 비워 둔다. kubectl 은 항상 `--context telos-local-mgmt` 또는 `--context telos-local-alpha` 를 붙인다 (design.md §3.9.3).
 
-처음 한 번: `make tools` (Ansible 실행 환경), `make gitops-deploy-key` (Argo CD 용 읽기 전용 deploy key), 테넌트 GitOps 저장소 clone (`telos-gitops-team-sample`, `telos-gitops-platform` 을 작업 공간에), 포털 저장소 clone (`telos-portal`, 프로비저너·포털 로컬 실행). 그 다음 `make up` 이 클러스터 생성, 공통 부트스트랩, 도구 기반 설정(`make configure`)을 함께 한다. 브라우저 접속(CA 신뢰, 도구 로그인)은 [접속 가이드](docs/guides/local-access.md).
+처음 한 번: `make tools` (Ansible 실행 환경), `make gitops-deploy-key` (Argo CD 용 읽기 전용 deploy key), 테넌트 GitOps 저장소 clone (`telos-gitops-team-sample`, `telos-gitops-platform` 을 작업 공간에), 포털 저장소 clone (`telos-portal`, 프로비저너·포털 로컬 실행). 그 다음 `make up` 이 클러스터 생성과 단계별 부트스트랩(도구 배포와 기반 설정, ADR 0026)을 함께 한다. 단계 순서는 `ansible/bootstrap-phases.yml` 이고, 중간에 멈추면 `make bootstrap PHASE_FROM=P<n>` 으로 그 단계부터 다시 실행한다. `make configure` 는 도구 기반 설정만 다시 맞출 때 쓴다. 브라우저 접속(CA 신뢰, 도구 로그인)은 [접속 가이드](docs/guides/local-access.md).
 
-`make lint` 는 셸 스크립트를 `bash -n` 과 shellcheck 로 검사한다.
+`make lint` 는 셸 스크립트를 `bash -n` 과 shellcheck 로, Ansible 을 ansible-lint 로 검사하고, 부트스트랩 단계 목록이 `telos-gitops` 의 Application 을 빠짐없이 한 번씩 담는지 대조한다.
 
 Telos 포털은 Management 에 `https://portal.telos.internal` 로 배포돼 있다(5-5 P7, 플랫폼 테넌트 앱 `portal-api`·`portal-web`, 배포 값은 `telos-gitops-platform`). 접속은 [접속 가이드](docs/guides/local-access.md) §4.2.
 
@@ -60,8 +60,7 @@ make tf-init PROFILE=nhncloud ENV=mgmt-kr1
 make tf-apply PROFILE=nhncloud ENV=mgmt-kr1 CONFIRM=yes   # alpha-kr1 도 같은 방식
 scripts/nks-kubeconfig.sh mgmt-kr1     # alpha-kr1 도. 컨텍스트 telos-nhncloud-<id>
 make dns-plan PROFILE=nhncloud && make dns-apply PROFILE=nhncloud
-make bootstrap PROFILE=nhncloud
-make configure PROFILE=nhncloud
+make bootstrap PROFILE=nhncloud        # 단계별 부트스트랩, 도구 기반 설정 포함 (ADR 0026)
 ```
 
 필요한 자격 증명(`$HOME/.telos/nhncloud/`, 0600): `uak.env`, `instance.env`, `dnsplus.env`, `ghcr-pull.env`. Terraform 은 삭제·재생성 plan 을 거부한다 (재생성이 꼭 필요하면 `ALLOW_DESTROY=1`).

@@ -1,0 +1,10 @@
+# apps-healthy: [디렉토리 이름, ...]. 앞 단계에서 Synced 만 기다린 앱의 Healthy 를 본다. 프로필에 없는 디렉토리는 건너뛴다
+- name: "Healthy 대기: {{ bootstrap_phase_def.name }}"
+  ansible.builtin.include_tasks: wait.yml
+  loop: >-
+    {{ bootstrap_phase_check_value
+       | select('in', query('ansible.builtin.fileglob', telos_mgmt_apps ~ '/*/application.yaml') | map('dirname') | map('basename') | list)
+       | map('community.general.dict_kv', 'name') | map('combine', {'wait': 'healthy'}) | list }}
+  loop_control:
+    loop_var: bootstrap_phase_app
+    label: "{{ bootstrap_phase_app.name }}"

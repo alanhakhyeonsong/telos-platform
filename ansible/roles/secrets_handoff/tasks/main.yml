@@ -1,9 +1,10 @@
 - name: 플랫폼 비밀값
   ansible.builtin.include_tasks: platform.yml
 
+# 부트스트랩은 단계마다 이 역할을 다시 부른다 (ADR 0026). 큐는 플레이 내내 쌓이므로 같은 항목(platform.yml 재등록 등)은 한 번만 처리한다
 - name: 이관 항목
   ansible.builtin.set_fact:
-    secrets_handoff_items: "{{ secrets_handoff_queue | default([]) }}"
+    secrets_handoff_items: "{{ secrets_handoff_queue | default([]) | unique }}"
   no_log: true
 
 - name: 이관 항목 수

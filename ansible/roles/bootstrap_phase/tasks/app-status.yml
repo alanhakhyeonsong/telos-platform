@@ -1,0 +1,31 @@
+# 상태 판정 (wait.yml 이 부른다).
+#   Application   : sync Synced, wait=healthy 면 health Healthy
+#   ApplicationSet: 조건 ResourcesUpToDate=True, 생성한 Application(status.resources) 이 모두 Synced, wait=healthy 면 모두 Healthy
+- name: "상태: {{ bootstrap_phase_def.name ~ ' ' ~ bootstrap_phase_app.name ~ ' ' ~ bootstrap_phase_app_obj.kind }}"
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    api_version: argoproj.io/v1alpha1
+    kind: "{{ bootstrap_phase_app_obj.kind }}"
+    namespace: "{{ bootstrap_phase_app_obj.metadata.namespace }}"
+    name: "{{ bootstrap_phase_app_obj.metadata.name }}"
+  register: bootstrap_phase_app_status
+  until: >-
+    (bootstrap_phase_app_status.resources | default([]) | length) > 0
+    and (
+      (bootstrap_phase_app_obj.kind == 'Application'
+       and bootstrap_phase_app_status.resources[0].status.sync.status | default('') == 'Synced'
+       and (bootstrap_phase_app.wait == 'synced'
+            or bootstrap_phase_app_status.resources[0].status.health.status | default('') == 'Healthy'))
+      or
+      (bootstrap_phase_app_obj.kind == 'ApplicationSet'
+       and (bootstrap_phase_app_status.resources[0].status.conditions | default([])
+            | selectattr('type', 'equalto', 'ResourcesUpToDate') | selectattr('status', 'equalto', 'True') | list | length) > 0
+       and (bootstrap_phase_app_status.resources[0].status.resources | default([])
+            | map(attribute='status', default='') | reject('equalto', 'Synced') | list | length) == 0
+       and (bootstrap_phase_app.wait == 'synced'
+            or (bootstrap_phase_app_status.resources[0].status.resources | default([])
+                | map(attribute='health.status', default='') | reject('equalto', 'Healthy') | list | length) == 0))
+    )
+  retries: "{{ bootstrap_phase_status_retries | int }}"
+  delay: "{{ bootstrap_phase_status_delay | int }}"

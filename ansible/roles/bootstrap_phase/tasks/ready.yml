@@ -1,0 +1,16 @@
+# 준비 조건 하나. 입력: bootstrap_phase_check = {<이름>: <값>} (bootstrap-phases.yml 의 ready 항목 또는 check 항목)
+- name: "준비 조건 이름: {{ bootstrap_phase_def.name }}"
+  ansible.builtin.set_fact:
+    bootstrap_phase_check_name: "{{ bootstrap_phase_check | list | first }}"
+    bootstrap_phase_check_value: "{{ bootstrap_phase_check.values() | first }}"
+
+- name: "구현된 준비 조건이다: {{ bootstrap_phase_def.name }}"
+  ansible.builtin.assert:
+    that:
+      - bootstrap_phase_check | length == 1
+      - bootstrap_phase_check_name in bootstrap_phase_checks
+    fail_msg: "{{ bootstrap_phase_def.name }}: 알 수 없는 준비 조건 {{ bootstrap_phase_check }} (가능: {{ bootstrap_phase_checks | join(', ') }})"
+    quiet: true
+
+- name: "준비 조건 실행: {{ bootstrap_phase_def.name ~ ' ' ~ bootstrap_phase_check_name }}"
+  ansible.builtin.include_tasks: "ready-{{ bootstrap_phase_check_name }}.yml"

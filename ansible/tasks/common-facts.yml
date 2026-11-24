@@ -1,0 +1,162 @@
+# 여러 역할이 쓰는 공통 사실값 (bootstrap.yml, configure.yml 의 pre_tasks). 가드(guard 역할)도 이 값으로 kubeconfig 를 검사한다
+- name: 인벤토리 읽기
+  ansible.builtin.set_fact:
+    telos_inventory: "{{ lookup('ansible.builtin.file', telos_inventory_file) | from_yaml }}"
+
+- name: 컨텍스트 이름 계산 (telos-<프로필>-<CLUSTER_ID>)
+  ansible.builtin.set_fact:
+    telos_clusters: >-
+      {{ telos_clusters | default([]) + [item | combine({'context': 'telos-' ~ telos_profile ~ '-' ~ item.id})] }}
+  loop: "{{ telos_inventory.clusters }}"
+  loop_control: { label: "{{ item.id }}" }
+
+# Management Pod 가 대상 클러스터 API 에 닿는 주소 (Argo CD 클러스터 Secret, 포털 런타임 kubeconfig).
+#   로컬(k3d): Docker 네트워크 이름 k3d-<이름>-server-0 (API 인증서 SAN 에 포함)
+#   NKS: VPC 안 API LB 사설 주소 + TLS 서버 이름 (ADR 0024). scripts/nks-kubeconfig.sh 가 api-private/<id>.json 에 둔다
+- name: 클러스터 안 API 주소
+  ansible.builtin.set_fact:
+    telos_clusters_with_api: >-
+      {{ telos_clusters_with_api | default([]) + [item | combine({'in_cluster_api':
+           {'server': 'https://k3d-' ~ item.k3d ~ '-server-0:6443', 'serverName': ''} if item.k3d is defined
+           else (lookup('ansible.builtin.file', telos_state_dir ~ '/api-private/' ~ item.id ~ '.json') | from_json)})] }}
+  loop: "{{ telos_clusters }}"
+  loop_control: { label: "{{ item.id }}" }
+
+- name: 클러스터 목록에 API 주소 반영
+  ansible.builtin.set_fact:
+    telos_clusters: "{{ telos_clusters_with_api }}"
+
+- name: 역할 선택 읽기
+  ansible.builtin.set_fact:
+    telos_capabilities: "{{ (lookup('ansible.builtin.file', telos_capabilities_file) | from_yaml).capabilities }}"
+
+- name: 인증서 발급 방식 (없으면 프로필 CA)
+  ansible.builtin.set_fact:
+    telos_cert_issuer: "{{ (telos_capabilities['certificate-issuer'] | default({'provider': 'profile-ca'})).provider }}"
+
+# bootstrap-phases.yml 의 requires 판정용: 켠 역할 '<역할>' 과 '<역할>=<구현체>'
+- name: 켠 역할 목록
+  ansible.builtin.set_fact:
+    telos_enabled_capabilities: >-
+      {%- set out = [] -%}
+      {%- for k, v in telos_capabilities.items() if v.enabled | default(false) -%}
+      {%- set _ = out.extend([k, k ~ '=' ~ v.provider]) -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: 켠 역할은 구현된 구현체여야 한다
+  ansible.builtin.assert:
+    that:
+      - item.value.provider in (telos_implemented_providers[item.key] | default([]))
+    fail_msg: "역할 {{ item.key }} 의 구현체 {{ item.value.provider }} 는 아직 구현되지 않았습니다 (design.md §3.16.3)"
+    quiet: true
+  loop: "{{ telos_capabilities | dict2items | selectattr('value.enabled') | list }}"
+  loop_control:
+    label: "{{ item.key }}={{ item.value.provider }}"
+
+# GitOps 경로는 clusters/<Management CLUSTER_ID>/, 루트 Application 은 root-<Management CLUSTER_ID> (로컬은 mgmt)
+- name: Management 클러스터 지정
+  ansible.builtin.set_fact:
+    telos_mgmt_id: "{{ (telos_clusters | selectattr('role', 'equalto', 'management') | first).id }}"
+    telos_mgmt_context: "{{ (telos_clusters | selectattr('role', 'equalto', 'management') | first).context }}"
+
+- name: Management GitOps 경로
+  ansible.builtin.set_fact:
+    telos_mgmt_apps: "{{ telos_gitops_dir }}/clusters/{{ telos_mgmt_id }}"
+
+- name: 플랫폼 네임스페이스 (Application 정의의 destination 에서 읽는다)
+  ansible.builtin.set_fact:
+    telos_ns_argocd: "{{ (lookup('ansible.builtin.file', telos_mgmt_apps ~ '/argocd/application.yaml') | from_yaml).spec.destination.namespace }}"
+    telos_ns_jenkins: "{{ (lookup('ansible.builtin.file', telos_mgmt_apps ~ '/jenkins/application.yaml') | from_yaml).spec.destination.namespace }}"
+
+- name: 대상 클러스터 (인벤토리 role=target)
+  ansible.builtin.set_fact:
+    telos_target_clusters: "{{ telos_clusters | selectattr('role', 'equalto', 'target') | list }}"
+
+- name: 테넌트 목록 (telos-gitops tenants/*.yaml)
+  ansible.builtin.set_fact:
+    telos_tenants: "{{ telos_tenants | default([]) + [lookup('ansible.builtin.file', item) | from_yaml] }}"
+  loop: "{{ query('ansible.builtin.fileglob', telos_gitops_dir ~ '/tenants/*.yaml') | sort }}"
+
+- name: 운영자 사용자 목록 (profiles/<프로필>/operators.yaml, 5-3d)
+  ansible.builtin.set_fact:
+    telos_operators: >-
+      {{ (lookup('ansible.builtin.file', telos_profile_dir ~ '/operators.yaml', errors='ignore')
+          | default('', true) | from_yaml | default({}, true)).operators | default([]) }}
+
+- name: 프로비저너 프로필 설정 (profiles/<프로필>/provisioner.yaml, 5-4, ADR 0022)
+  ansible.builtin.set_fact:
+    telos_provisioner: >-
+      {{ lookup('ansible.builtin.file', telos_profile_dir ~ '/provisioner.yaml', errors='ignore')
+         | default('', true) | from_yaml | default({}, true) }}
+
+- name: 포털 권한 시험 사용자 (profiles/<프로필>/test-users.yaml, 5-5 P3, 로컬 프로필만)
+  ansible.builtin.set_fact:
+    telos_test_users: >-
+      {{ (lookup('ansible.builtin.file', telos_profile_dir ~ '/test-users.yaml', errors='ignore')
+          | default('', true) | from_yaml | default({}, true)).users | default([]) }}
+
+- name: 포털 프로필 설정 (profiles/<프로필>/portal.yaml, 5-5)
+  ansible.builtin.set_fact:
+    telos_portal: >-
+      {{ lookup('ansible.builtin.file', telos_profile_dir ~ '/portal.yaml', errors='ignore')
+         | default('', true) | from_yaml | default({}, true) }}
+
+# 아래 비밀값 파일은 처음 한 번 만들고 유지한다. 부트스트랩에서는 bootstrap_secrets 보다 먼저 돌므로 디렉토리도 여기서 만든다
+- name: 비밀값 디렉토리 (0700)
+  ansible.builtin.file:
+    path: "{{ telos_state_dir }}/secrets"
+    state: directory
+    mode: "0700"
+
+# 도구 OIDC client secret 파일 (5-3b). Keycloak client, Harbor 기반 설정, KV 이관이 같은 값을 쓴다.
+# P3 이관이 KV 에 넣어 두므로 P2(gateway)·P6(argocd, jenkins)의 OIDC ExternalSecret 이 값을 찾는다 (ADR 0026)
+- name: OIDC client secret 파일 (없으면 생성)
+  ansible.builtin.set_fact:
+    telos_oidc_secret_created: >-
+      {{ lookup('ansible.builtin.password', telos_state_dir ~ '/secrets/oidc-' ~ item.clientId,
+                length=40, chars=['ascii_letters', 'digits']) | length > 0 }}
+  loop: "{{ telos_oidc_clients }}"
+  loop_control: { label: "{{ item.clientId }}" }
+  when: telos_capabilities['identity'].enabled | default(false)
+  no_log: true
+
+- name: OIDC client secret 파일 권한 0600
+  ansible.builtin.file:
+    path: "{{ telos_state_dir }}/secrets/oidc-{{ item.clientId }}"
+    mode: "0600"
+  loop: "{{ telos_oidc_clients }}"
+  loop_control: { label: "{{ item.clientId }}" }
+  when: telos_capabilities['identity'].enabled | default(false)
+
+# 프로비저너 Keycloak client secret (5-4, ADR 0022). Keycloak client(identity_keycloak_baseline)와 KV 이관(secrets_handoff)이 같은 값을 쓴다
+- name: 프로비저너 Keycloak client secret 파일 (없으면 생성)
+  ansible.builtin.set_fact:
+    telos_provisioner_kc_secret_created: >-
+      {{ lookup('ansible.builtin.password', telos_state_dir ~ '/secrets/keycloak-client-telos-provisioner',
+                length=40, chars=['ascii_letters', 'digits']) | length > 0 }}
+  when: telos_capabilities['identity'].enabled | default(false)
+  no_log: true
+
+- name: 프로비저너 Keycloak client secret 파일 권한 0600
+  ansible.builtin.file:
+    path: "{{ telos_state_dir }}/secrets/keycloak-client-telos-provisioner"
+    mode: "0600"
+  when: telos_capabilities['identity'].enabled | default(false)
+
+# 포털 CI 엔진 도구 계정 client secret (5-5, ADR 0017). Keycloak client(identity_keycloak_baseline)와 KV 이관(secrets_handoff)이 같은 값을 쓴다
+- name: 포털 도구 계정 client secret 파일 (없으면 생성)
+  ansible.builtin.set_fact:
+    telos_portal_kc_secret_created: >-
+      {{ lookup('ansible.builtin.password', telos_state_dir ~ '/secrets/keycloak-client-' ~ item,
+                length=40, chars=['ascii_letters', 'digits']) | length > 0 }}
+  loop: [telos-portal-ci-read, telos-portal-ci-run, telos-portal-cd-read]
+  when: telos_capabilities['identity'].enabled | default(false)
+  no_log: true
+
+- name: 포털 도구 계정 client secret 파일 권한 0600
+  ansible.builtin.file:
+    path: "{{ telos_state_dir }}/secrets/keycloak-client-{{ item }}"
+    mode: "0600"
+  loop: [telos-portal-ci-read, telos-portal-ci-run, telos-portal-cd-read]
+  when: telos_capabilities['identity'].enabled | default(false)

@@ -46,6 +46,8 @@
         ca.crt: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.crt') }}"
   loop: "{{ telos_oidc_clients | selectattr('namespace', 'defined') | list }}"
   loop_control: { label: "{{ item.namespace }}" }
+  # 공인 인증서 프로필(acme-dnsplus)은 시스템 CA 로 검증하므로 두지 않는다 (ADR 0025)
+  when: telos_cert_issuer == 'profile-ca'
 
 - name: Port-forward
   ansible.builtin.include_role:

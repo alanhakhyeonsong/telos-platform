@@ -1,0 +1,16 @@
+# before/after 항목 하나: 역할 실행 {role, tasks_from?} 또는 준비 조건 {check}. requires 의 역할이 모두 켜져 있을 때만 돈다
+- name: "역할: {{ bootstrap_phase_def.name ~ ' ' ~ bootstrap_phase_step.role | default('') }}"
+  ansible.builtin.include_role:
+    name: "{{ bootstrap_phase_step.role | default('') }}"
+    tasks_from: "{{ bootstrap_phase_step.tasks_from | default('main.yml') }}"
+  when:
+    - bootstrap_phase_step.role is defined
+    - bootstrap_phase_step.requires | default([]) | difference(telos_enabled_capabilities) | length == 0
+
+- name: "준비 조건 (단계 중간): {{ bootstrap_phase_def.name }}"
+  ansible.builtin.include_tasks: ready.yml
+  vars:
+    bootstrap_phase_check: "{{ bootstrap_phase_step.check }}"
+  when:
+    - bootstrap_phase_step.check is defined
+    - bootstrap_phase_step.requires | default([]) | difference(telos_enabled_capabilities) | length == 0

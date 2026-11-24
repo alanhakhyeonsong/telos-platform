@@ -29,6 +29,7 @@
 | [0023](0023-portal-api-response-conventions.md) | 포털 API 오류는 RFC 9457 problem+json 하나로 답하고, 성공 응답은 봉투 없이 리소스를 그대로 준다 | 채택 |
 | [0024](0024-nhncloud-target-profile.md) | 첫 대상 프로필은 NHN Cloud NKS 두 클러스터이고, 공유 프로젝트 안에서 접두사와 소유 경계로 분리한다 | 채택 |
 | [0025](0025-dns01-solver-for-dnsplus.md) | 대상 프로필의 와일드카드 인증서는 직접 작성한 DNS Plus DNS-01 솔버로 발급하고, 솔버를 격리한다 | 채택 |
+| [0026](0026-phased-bootstrap-order.md) | 부트스트랩은 Ansible 이 단계 목록 순서대로 도구를 배포하고, 단계마다 준비를 확인한다 | 채택 |
 
 ## 형식
 

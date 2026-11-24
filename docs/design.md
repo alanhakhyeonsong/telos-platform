@@ -600,6 +600,34 @@ flowchart LR
 - 로컬 프로필의 k3d 생성은 지금의 셸 스크립트를 유지한다. k3d는 로컬 전용이라 Ansible로 감싸도 얻는 것이 적다. 공통 부트스트랩은 2단계 작업을 시작할 때 Ansible로 새로 쓴다. [제안]
 - 검증 스크립트(`verify-stage*.sh`)는 셸로 두고 Ansible과 Make가 호출한다. 검증 로직이 도구 안에 묻히지 않게 한다. [제안]
 
+**부트스트랩 단계와 도구 배포 순서** [확정, 2026-11-25, [ADR 0026](adr/0026-phased-bootstrap-order.md)]. 부트스트랩은 Argo CD 루트 Application 하나를 적용하고 순서를 sync-wave 와 재시도에 맡기지 않는다. Ansible 이 `ansible/bootstrap-phases.yml` 의 단계 목록을 순서대로 실행한다. 단계마다 그 단계의 Application 만 적용하고, Synced/Healthy 와 준비 조건을 확인한 뒤 다음 단계로 간다. 끝에 루트 Application 을 적용해 상시 GitOps 로 넘긴다.
+
+| 단계 | 내용 | 준비 조건 |
+|---|---|---|
+| P0 바탕 | 가드, CLUSTER_ID, 노드 역할·StorageClass, 초기 비밀값, Argo CD, AppProject | Argo CD Ready |
+| P1 CRD·연산자 | Gateway API CRD, cert-manager, ESO, CloudNativePG, Kyverno, Envoy Gateway | 모두 Healthy |
+| P2 인증서·진입점 | 인증서 발급자(프로필별), Gateway | 인증서 Ready, LB 주소 일치 |
+| P3 비밀값 저장소 | OpenBao + 초기화·unseal·KV·ESO 인증, 비밀값 이관 | ClusterSecretStore Valid |
+| P4 데이터 | 플랫폼 PostgreSQL | CNPG Cluster healthy |
+| P5 신원 | Keycloak + realm·client·운영자, OpenBao OIDC | Keycloak Ready |
+| P6 도구 | Argo CD 자기 관리, Harbor, Jenkins + 기반 설정 | 모두 Healthy |
+| P7 테넌시·포털 | 프로젝트, 빌드 네임스페이스, 테넌트 GitOps, 포털, 대상 클러스터 등록, 프로비저너 신원 | 루트 Application Synced |
+
+```mermaid
+flowchart LR
+    P0["P0 바탕 (Ansible, Argo CD)"] --> P1["P1 CRD·연산자"]
+    P1 --> P2["P2 인증서·진입점"]
+    P2 --> P3["P3 OpenBao + 초기화"]
+    P3 --> P4["P4 PostgreSQL"]
+    P4 --> P5["P5 Keycloak + 설정"]
+    P5 --> P6["P6 Harbor·Jenkins·Argo CD + 설정"]
+    P6 --> P7["P7 테넌시·포털·대상 등록"]
+    P7 --> Root["루트 Application (상시 GitOps)"]
+```
+
+- 모든 Application 은 정확히 한 단계에 있어야 한다. 부트스트랩이 시작할 때 검사한다.
+- 단계는 멱등이다. 멈추면 같은 명령으로 다시 실행한다.
+
 **클러스터 접근 가드의 일반화** [확정, 2단계 시작 전 공통 부트스트랩(Ansible)을 쓸 때 적용]. 지금 가드는 `k3d-` 컨텍스트 접두사로 로컬 클러스터를 판별한다. NKS 프로필이 생기면 이 Mac의 사내 NKS 컨텍스트와 이름이 섞일 수 있으므로 접두사만으로는 부족하다. 다음으로 바꾼다.
 
 | 규칙 | 내용 |

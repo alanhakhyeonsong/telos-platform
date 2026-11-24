@@ -1,0 +1,24 @@
+# 부트스트랩 단계 하나 (ADR 0026). 플레이북이 bootstrap-phases.yml 의 단계(앱 정규화 뒤)를 넘긴다
+bootstrap_phase_def: {}
+# true 면 PHASE_FROM 앞 단계다: before 와 앱 적용을 건너뛰고, 앱 상태는 짧게만 확인하며, after 는 resume 항목만 실행한다
+bootstrap_phase_resume: false
+
+# Application 대기. 처음 대기가 끝나면 Argo CD 에 refresh 를 요청하고 한 번 더 기다린다 (합계 약 20분)
+bootstrap_phase_app_retries: 90
+bootstrap_phase_app_delay: 10
+bootstrap_phase_refresh_retries: 30
+# PHASE_FROM 앞 단계의 확인 (이미 끝난 단계라 짧게)
+bootstrap_phase_resume_retries: 3
+bootstrap_phase_resume_delay: 5
+
+# 준비 조건 대기 (ClusterSecretStore 재검증 기본 주기 5분, ACME DNS-01 발급을 견딘다)
+bootstrap_phase_ready_retries: 60
+bootstrap_phase_ready_delay: 10
+
+# 구현한 준비 조건 어휘. 그 밖의 이름은 단계 시작 전에 막는다
+bootstrap_phase_checks:
+  - certificates-ready
+  - gateway-lb-address
+  - clustersecretstore-valid
+  - cnpg-cluster-healthy
+  - apps-healthy

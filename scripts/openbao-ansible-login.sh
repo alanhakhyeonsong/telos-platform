@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# make configure 앞에서 Ansible 의 OpenBao 신원을 준비한다 (ADR 0020, Runbook R5).
+# make bootstrap·configure 앞에서 Ansible 의 OpenBao 신원을 준비한다 (ADR 0020, Runbook R5). local 프로필 전용 (Makefile 이 다른 프로필에서는 부르지 않는다).
 #   1. 운영자 OpenBao 토큰(OIDC, operate)을 확인한다. 없거나 만료됐으면 브라우저 로그인(bao login -method=oidc)을 띄운다.
 #      토큰은 세션(8시간) 동안 $TELOS_STATE_DIR/openbao/operator-token (0600)에 둔다. secret_id 발급 외 권한이 없다.
 #   2. 그 토큰으로 AppRole telos-ansible 의 secret_id 를 응답 래핑(15분)으로 발급해 ansible-secret-id.wrap (0600)에 둔다.
@@ -26,6 +26,11 @@ if [[ "$(yq -r '.capabilities.secrets.enabled // false' "$caps")" != "true" || "
 fi
 [[ "$MODE" == "bootstrap" ]] && exit 0
 [[ -d "$OB_DIR" ]] || exit 0             # OpenBao 초기화 전 (첫 make configure): bootstrap 경로
+# make bootstrap 이 OpenBao(P3) 배포 전에도 이 스크립트를 부른다 (ADR 0026). 클러스터를 다시 만들면 상태 디렉토리만 남아 있을 수 있다
+if ! kctl "$TELOS_CTX_MGMT" -n telos-openbao get svc openbao >/dev/null 2>&1; then
+  log "OpenBao: 아직 배포 전이라 건너뜀 (부트스트랩 P3 가 초기화·기반 설정 토큰을 만든다)"
+  exit 0
+fi
 
 hdr="$(mktemp "$OB_DIR/hdr.XXXXXX")"     # 토큰은 헤더 파일로만 curl 에 넘긴다 (프로세스 인자에 남기지 않는다)
 cleanup() { rm -f "$hdr"; pf_close_all; }

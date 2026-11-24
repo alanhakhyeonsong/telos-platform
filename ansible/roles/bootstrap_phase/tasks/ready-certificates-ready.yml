@@ -1,0 +1,17 @@
+# certificates-ready: {namespace}. 네임스페이스의 Certificate 가 하나 이상 있고 모두 Ready=True
+- name: "Certificate Ready: {{ bootstrap_phase_def.name ~ ' ' ~ bootstrap_phase_check_value.namespace }}"
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ telos_mgmt_context }}"
+    api_version: cert-manager.io/v1
+    kind: Certificate
+    namespace: "{{ bootstrap_phase_check_value.namespace }}"
+  register: bootstrap_phase_certs
+  until: >-
+    (bootstrap_phase_certs.resources | default([]) | length) > 0
+    and (bootstrap_phase_certs.resources
+         | map(attribute='status.conditions', default=[])
+         | map('selectattr', 'type', 'equalto', 'Ready') | map('selectattr', 'status', 'equalto', 'True')
+         | map('list') | reject('equalto', []) | list | length) == (bootstrap_phase_certs.resources | length)
+  retries: "{{ bootstrap_phase_ready_retries }}"
+  delay: "{{ bootstrap_phase_ready_delay }}"

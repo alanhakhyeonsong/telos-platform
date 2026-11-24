@@ -11,23 +11,9 @@
   retries: 90
   delay: 10
 
-# Harbor core 가 issuer(https://sso.<도메인>) TLS 를 검증하도록 프로필 CA 를 넣는다 (values caBundleSecretName, 공개 인증서)
+# Harbor core 가 issuer TLS 를 검증하도록 프로필 CA 를 넣는다. 부트스트랩은 Harbor 배포 전(P6 before)에 같은 파일을 부른다
 - name: Harbor CA 번들
-  kubernetes.core.k8s:
-    kubeconfig: "{{ telos_kubeconfig }}"
-    context: "{{ telos_mgmt_context }}"
-    state: present
-    definition:
-      apiVersion: v1
-      kind: Secret
-      metadata:
-        name: telos-ca-bundle
-        namespace: telos-harbor
-        labels: { telos.io/managed-by: ansible }
-      type: Opaque
-      stringData:
-        ca.crt: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.crt') }}"
-  when: telos_capabilities['identity'].enabled | default(false)
+  ansible.builtin.include_tasks: ca-bundle.yml
 
 - name: Harbor API 연결
   ansible.builtin.include_role:

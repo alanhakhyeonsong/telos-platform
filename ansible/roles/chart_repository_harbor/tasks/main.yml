@@ -73,3 +73,5 @@
     namespace: telos-argocd
     definition:
       data: "{{ {telos_registry_host: lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.crt')} }}"
+  # 공인 인증서 프로필은 시스템 CA 로 검증한다
+  when: telos_cert_issuer == 'profile-ca'
