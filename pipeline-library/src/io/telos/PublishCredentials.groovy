@@ -22,7 +22,11 @@ class PublishCredentials implements Serializable {
   private static final long serialVersionUID = 1L
 
   static final String TOKEN_FILE = '/var/run/secrets/telos/openbao/token'
-  static final String LOGIN_PATH = 'auth/jwt-telos-mgmt/login'
+  /**
+   * JWT auth 마운트 이름은 Management CLUSTER_ID 에 따라 다르다 (local jwt-telos-mgmt, nhncloud jwt-telos-mgmt-kr1).
+   * Controller 환경 TELOS_OPENBAO_JWT_MOUNT 에서 읽는다 (사용자 Pipeline 의 withEnv 로 바뀌지 않는다)
+   */
+  static final String JWT_MOUNT_ENV = 'TELOS_OPENBAO_JWT_MOUNT'
   static final String ROLE = 'jenkins-controller'
   /**
    * 자격 증명 디렉토리 이름 접두사. 작업 공간(= 이미지 빌드 컨텍스트) 밖, 같은 공유 볼륨의 형제 디렉토리에 둔다.
@@ -203,9 +207,13 @@ class PublishCredentials implements Serializable {
   private static String login(String addr) {
     requireAllowed()
     String jwt = new File(TOKEN_FILE).text.trim()
-    def res = http('POST', "${addr}/v1/${LOGIN_PATH}", null, JsonOutput.toJson([role: ROLE, jwt: jwt]))
+    String mount = requiredEnv(JWT_MOUNT_ENV)
+    if (!(mount ==~ /jwt-telos-[a-z0-9]([a-z0-9-]*[a-z0-9])?/)) {
+      throw new IllegalStateException("${JWT_MOUNT_ENV} 형식 오류 (${mount})")
+    }
+    def res = http('POST', "${addr}/v1/auth/${mount}/login", null, JsonOutput.toJson([role: ROLE, jwt: jwt]))
     if (res.code != 200) {
-      throw new IllegalStateException("OpenBao 로그인 실패 (HTTP ${res.code})")
+      throw new IllegalStateException("OpenBao 로그인 실패 (auth/${mount}, HTTP ${res.code})")
     }
     return new JsonSlurper().parseText(res.body).auth.client_token as String
   }

@@ -68,7 +68,7 @@ pipeline-library/
 
 | 규칙 | 내용 |
 |---|---|
-| 인증 | Controller ServiceAccount 의 projected 토큰(audience `openbao`, `/var/run/secrets/telos/openbao/token`)으로 `auth/jwt-telos-mgmt` 역할 `jenkins-controller` 로그인. 읽은 뒤 토큰을 폐기한다 |
+| 인증 | Controller ServiceAccount 의 projected 토큰(audience `openbao`, `/var/run/secrets/telos/openbao/token`)으로 `auth/<TELOS_OPENBAO_JWT_MOUNT>`(Controller 환경, local `jwt-telos-mgmt`, nhncloud `jwt-telos-mgmt-kr1`) 역할 `jenkins-controller` 로그인. 읽은 뒤 토큰을 폐기한다 |
 | 판정 | 자격 증명에 닿는 모든 메서드가 첫 줄에서 `Gate.allowed()` 를 확인한다 |
 | 신뢰 입력 | 테넌트는 실행 중인 빌드의 job 경로 첫 폴더, 레지스트리 호스트·OpenBao 주소는 Controller 프로세스 환경(`TELOS_REGISTRY_HOST`, `TELOS_OPENBAO_ADDR`). Pipeline 환경 변수(`JOB_NAME`, `REGISTRY_HOST`)는 `withEnv` 로 바뀌므로 쓰지 않는다 |
 | 전달 | 값은 `hudson.util.Secret` 으로만 다루고 0600 파일로 쓴다. 위치는 작업 공간(= 이미지 빌드 컨텍스트) **밖**의 형제 디렉토리 `.telos-secret-<작업 공간 이름>`. 작업 공간 안에 두면 Dockerfile 의 `COPY . .` 이 이미지에 넣는다 |
