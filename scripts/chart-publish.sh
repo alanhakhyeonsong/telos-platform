@@ -13,7 +13,7 @@ readonly GITOPS_DIR="${TELOS_GITOPS_DIR:-$ROOT_DIR/../telos-gitops}"
 readonly CHART_DIR="$GITOPS_DIR/charts/$CHART"
 readonly REGISTRY="harbor.${TELOS_DOMAIN}"
 readonly PROJECT="telos-charts"
-readonly CA_FILE="$TELOS_STATE_DIR/pki/ca.crt"
+CA_FILE="$(trust_ca_file)"; readonly CA_FILE
 readonly ROBOT_FILE="$TELOS_STATE_DIR/secrets/harbor-robot-${PROJECT}-publish.json"
 
 [[ -d "$CHART_DIR" ]] || die "차트가 없습니다: $CHART_DIR"
