@@ -31,10 +31,12 @@ final String IMAGE_BUILD_SCRIPT = '''
 
 @groovy.transform.Field
 final Map TOOLCHAINS = [
+  // 컨테이너 안에서는 Gradle·Kotlin 이 노드 CPU 수만큼 일꾼을 띄우고 Kotlin 컴파일러 데몬을 따로 띄워 메모리 limit 을 넘는다
+  // (portal-api 여러 모듈 빌드가 6Gi 에서도 OOMKilled, 2026-11-24). 일꾼 2개, Kotlin 컴파일은 Gradle 프로세스 안에서
   gradle: [
     pod: 'gradle',
-    test: './gradlew --no-daemon test -Ptelos.failTest=${FORCE_TEST_FAILURE}',
-    pack: './gradlew --no-daemon bootJar -x test',
+    test: './gradlew --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process test -Ptelos.failTest=${FORCE_TEST_FAILURE}',
+    pack: './gradlew --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process bootJar -x test',
     // 여러 모듈 저장소(portal-api)도 모은다. 단일 모듈은 루트 build/ 만 맞는다
     junit: '**/build/test-results/test/*.xml',
     allowEmpty: false,
