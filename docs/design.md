@@ -720,6 +720,7 @@ flowchart LR
 | C. 서로 다른 호스트 | `portal.<domain>` 과 `api.portal.<domain>` | 외부 자동화(팀 서비스 계정)가 API 호스트를 따로 써야 할 때. CORS 와 쿠키 범위 설정이 늘어난다 |
 
 - BFF 세션 규칙 [제안]: Keycloak 토큰(access·refresh)은 `portal-api` 세션에만 두고 브라우저에 내려보내지 않는다. 세션 저장소는 포털 PostgreSQL 이다(`portal-api` 를 여러 개 띄워도 세션이 이어진다). 상태를 바꾸는 요청은 CSRF 토큰을 요구한다. 세션 만료는 Keycloak refresh 토큰 수명을 넘지 않고, 로그아웃은 세션 삭제와 Keycloak 로그아웃을 함께 한다.
+- 이미지·빌드 [확정] (5-5 P7, 2026-11-24): `portal-api` 는 Temurin 25 JRE(비루트 10001), `portal-web` 은 nginx-unprivileged 1.30(비루트 101, SPA 경로는 index.html, CSP·nosniff·frame-ancestors none, 해시 정적 파일 1년 캐시). 둘 다 표준 앱 차트 제약(루트 파일시스템 읽기 전용, `/tmp` 만 쓰기)에서 돌고 프로브는 `/healthz`·`/readyz` 다(`portal-api` readiness 는 DB 포함). 한 저장소 두 앱은 앱마다 Jenkinsfile(app.yaml `source.jenkinsfile`, 프로비저너가 Job scriptPath 로 건다)과 표준 파이프라인 인자 `dir`·`context`·`services` 로 빌드한다(D3). 빌드 Pod 에 Docker 가 없어 포털 통합 시험은 PostgreSQL 사이드카(`services: ['postgres']`)를 쓴다 (파이프라인 실행은 라이브 미검증)
 - FE 로그인·로그아웃·개발 실행 [확정] (5-5 P6): 신원 조회가 401 이면 로그인 화면(버튼)을 보이고 자동으로 보내지 않는다(같은 SSO 토큰으로 되풀이되는 것을 막는다). 로그아웃은 `POST /logout` 에 `Accept: application/json` 을 보내면 BE 가 302 대신 `{redirectUrl}`(Keycloak end-session)을 주고 FE 가 브라우저를 옮긴다. 403 `CSRF_INVALID` 는 토큰을 새로 받아 한 번만 다시 보낸다. 로컬 개발(`make portal-dev WEB=true`)은 Vite 가 브라우저 포트(Keycloak redirect URI 그대로)를 맡고 `/api`·`/oauth2`·`/login`·`/logout` 을 다음 포트의 `portal-api` 로 넘긴다. Host 를 바꾸지 않아 Management Gateway 경로 분기와 같은 모양이다 (실제 로그인 왕복은 라이브 미검증)
 - 구현 기술 [확정] ([ADR 0018](adr/0018-portal-stack-and-scm-ports.md)):
 
