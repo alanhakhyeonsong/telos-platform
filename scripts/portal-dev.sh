@@ -5,7 +5,7 @@
 #   3. KV kv/platform/portal/* 에서 DB 비밀번호, OIDC client secret, 배포 기록 조회 계정(Jenkins·Argo CD 조회, GitHub App)을 읽어
 #      configtree 디렉토리(0700, 파일 0600)에 둔다.
 #      값은 화면·로그·프로세스 인자·환경 변수에 남기지 않는다. 포털 토큰은 읽은 뒤 바로 폐기한다
-#   4. PostgreSQL·Jenkins·Argo CD 에 port-forward 를 열고 portal-app 을 프로필 portal-local 로 127.0.0.1:<localDevPort> 에 띄운다 (Ctrl-C 로 끝낸다)
+#   4. 대상 클러스터 런타임 조회용 kubeconfig(포털 런타임 조회 SA 의 8시간 토큰)를 만들고, PostgreSQL·Jenkins·Argo CD·Harbor 에 port-forward 를 열고 portal-app 을 프로필 portal-local 로 127.0.0.1:<localDevPort> 에 띄운다 (Ctrl-C 로 끝낸다)
 #   5. JVM 은 프로필 CA 를 더한 신뢰 저장소를 쓴다 (sso.<도메인> 은 프로필 CA 로 서명돼 있다)
 #   6. 인가 정책은 telos-gitops 작업 사본의 iam/ 을 읽는다 (바꾸면 30초 안에 다시 읽는다)
 # 브라우저: http://127.0.0.1:<localDevPort>/oauth2/authorization/keycloak 로 로그인하면 /api/me 로 돌아온다
@@ -51,6 +51,8 @@ chmod 700 "$OUT_DIR"
 WORK="$(mktemp -d "$OUT_DIR/dev.XXXXXX")"
 chmod 700 "$WORK"
 readonly SECRETS_DIR="$WORK/secrets"
+# 실행 중에 IDE·Gradle 이 app.jar 를 다시 만들면 실행 중인 JVM 이 jar 안 클래스를 잃는다(2026-11-24). 작업 디렉토리 사본으로 실행한다
+cp "$APP_JAR" "$WORK/app.jar"
 (umask 077; mkdir -p "$SECRETS_DIR")
 
 APP_PID=""
@@ -92,10 +94,16 @@ kv_to_file platform/portal/oidc clientSecret spring.security.oauth2.client.regis
 # 배포 기록 주기 조회 (5-5 P4): 도구마다 따로인 포털 조회 계정 (design.md §3.11.4)
 kv_to_file platform/portal/ci-engine/read clientId telos.portal.delivery.ci-engine.client-id
 kv_to_file platform/portal/ci-engine/read clientSecret telos.portal.delivery.ci-engine.client-secret
+# 빌드 실행·중단 전용 계정 (5-5 P5b, ADR 0017: 조회와 실행 분리)
+kv_to_file platform/portal/ci-engine/run clientId telos.portal.delivery.ci-engine-run.client-id
+kv_to_file platform/portal/ci-engine/run clientSecret telos.portal.delivery.ci-engine-run.client-secret
 kv_to_file platform/portal/gitops-cd/read clientId telos.portal.delivery.gitops-cd.client-id
 kv_to_file platform/portal/gitops-cd/read clientSecret telos.portal.delivery.gitops-cd.client-secret
 kv_to_file platform/portal/source-control appId telos.portal.delivery.source-control.app-id
 kv_to_file platform/portal/source-control privateKey telos.portal.delivery.source-control.private-key
+# 이미지 조회 robot (5-5 P5c, 읽기 전용)
+kv_to_file platform/portal/container-registry/read username telos.portal.delivery.container-registry.username
+kv_to_file platform/portal/container-registry/read password telos.portal.delivery.container-registry.password
 # 도구 이벤트 수신 토큰 (5-5 P4). 출처마다 따로다. 로컬 개발에서는 운영자가 curl 로 이벤트를 흉내 낼 때 쓴다
 kv_to_file platform/portal/webhook/ci-engine token telos.portal.hooks.ci-engine-token
 kv_to_file platform/portal/webhook/gitops-cd token telos.portal.hooks.gitops-cd-token
@@ -110,18 +118,46 @@ chmod 600 "$WORK/truststore.p12"
 "$KEYTOOL" -importcert -noprompt -alias telos-profile-ca -file "$TELOS_STATE_DIR/pki/ca.crt" \
   -keystore "$WORK/truststore.p12" -storepass changeit >/dev/null 2>&1 || die "프로필 CA 를 신뢰 저장소에 넣지 못했습니다"
 
+# 런타임 조회 (5-5 P5d): 대상 클러스터마다 포털 런타임 조회 SA(telos-portal/telos-portal-runtime)의 짧은 토큰으로 전용 kubeconfig 를 만든다.
+# 서버·CA 는 프로필 kubeconfig 에서, 사용자는 SA 토큰. 토큰은 파일로만 옮기고 작업 디렉토리와 함께 지운다. SA 가 없는 클러스터는 건너뛴다
+readonly RUNTIME_KUBECONFIG="$WORK/runtime-kubeconfig"
+readonly RUNTIME_TOKEN_TTL="8h"
+(umask 077; : > "$RUNTIME_KUBECONFIG")
+runtime_clusters=""
+for cluster in "${TELOS_CLUSTERS[@]}"; do
+  ctx="$(ctx_of "$cluster")"
+  if ! kctl "$ctx" -n telos-portal get serviceaccount telos-portal-runtime >/dev/null 2>&1; then
+    continue
+  fi
+  (umask 077; kctl "$ctx" -n telos-portal create token telos-portal-runtime --duration="$RUNTIME_TOKEN_TTL" | tr -d '\n' > "$WORK/runtime.tok")
+  [[ -s "$WORK/runtime.tok" ]] || die "$ctx 런타임 조회 SA 토큰 발급 실패"
+  cluster_json="$(kubectl --kubeconfig "$KUBECONFIG" config view --raw --minify --context "$ctx" -o json | jq -c '.clusters[0].cluster')"
+  CTX="$ctx" CL="$cluster_json" TOKFILE="$WORK/runtime.tok" yq -i '
+    .apiVersion = "v1" | .kind = "Config" |
+    .clusters += [{"name": strenv(CTX), "cluster": (strenv(CL) | from_json)}] |
+    .users += [{"name": strenv(CTX), "user": {"token": load_str(strenv(TOKFILE))}}] |
+    .contexts += [{"name": strenv(CTX), "context": {"cluster": strenv(CTX), "user": strenv(CTX)}}]
+  ' "$RUNTIME_KUBECONFIG"
+  rm -f "$WORK/runtime.tok"
+  runtime_clusters="$runtime_clusters $cluster"
+  log "런타임 조회: $ctx SA telos-portal/telos-portal-runtime 토큰 ($RUNTIME_TOKEN_TTL)"
+done
+[[ -n "$runtime_clusters" ]] || log "런타임 조회: 포털 런타임 조회 SA 가 있는 대상 클러스터가 없어 끈다"
+
 pf_open PG "$TELOS_CTX_MGMT" telos-postgresql svc/telos-postgresql-rw 5432
 pf_open JK "$TELOS_CTX_MGMT" telos-jenkins svc/jenkins 8080
 pf_open AC "$TELOS_CTX_MGMT" telos-argocd svc/argocd-server 80
+pf_open HB "$TELOS_CTX_MGMT" telos-harbor svc/harbor-core 80
 
 (umask 077; : > "$APP_LOG")
 log "portal-app 시작 (http://127.0.0.1:$DEV_PORT, 프로필 portal-local, 로그 $APP_LOG)"
 log "로그인: http://127.0.0.1:$DEV_PORT/oauth2/authorization/keycloak (끝내려면 Ctrl-C)"
 TELOS_PORTAL_PORT="$DEV_PORT" TELOS_PORTAL_DB_PORT="${PG##*:}" TELOS_PORTAL_SECRETS_DIR="$SECRETS_DIR" TELOS_PORTAL_POLICY_DIR="$POLICY_DIR" \
-  TELOS_JENKINS_URL="$JK" TELOS_ARGOCD_URL="$AC" \
+  TELOS_JENKINS_URL="$JK" TELOS_ARGOCD_URL="$AC" TELOS_HARBOR_URL="$HB" \
+  TELOS_PORTAL_RUNTIME_KUBECONFIG="${runtime_clusters:+$RUNTIME_KUBECONFIG}" \
   SPRING_PROFILES_ACTIVE=portal-local \
   "$JAVA_BIN" -Djavax.net.ssl.trustStore="$WORK/truststore.p12" -Djavax.net.ssl.trustStoreType=PKCS12 \
-  -Djavax.net.ssl.trustStorePassword=changeit -jar "$APP_JAR" >> "$APP_LOG" 2>&1 &
+  -Djavax.net.ssl.trustStorePassword=changeit -jar "$WORK/app.jar" >> "$APP_LOG" 2>&1 &
 APP_PID=$!
 
 ready=""
