@@ -6,8 +6,13 @@ spec:
   containers:
     - name: jnlp
       # 게시 단계(publish.sh, oci-tag.sh)만 쓴다: GITOPS_REPO, DEPLOY_ENV, GITOPS_BRANCH, REGISTRY_HOST
-      envFrom:
-        - configMapRef: { name: telos-build-sources }
+      env:
+        # ConfigMap 전체를 envFrom 으로 넣지 않는다. ca.crt(nhncloud 공개 루트 번들 약 233KB)가 환경변수 한도 128KB 를 넘어 컨테이너가 뜨지 않는다 (2026-11-25 실측)
+        - { name: REGISTRY_HOST, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: REGISTRY_HOST, optional: true } } }
+        - { name: REGISTRY_PROJECT, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: REGISTRY_PROJECT, optional: true } } }
+        - { name: GITOPS_REPO, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: GITOPS_REPO, optional: true } } }
+        - { name: GITOPS_BRANCH, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: GITOPS_BRANCH, optional: true } } }
+        - { name: DEPLOY_ENV, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: DEPLOY_ENV, optional: true } } }
       # 게시 자격 증명은 마운트하지 않는다. Jenkins Controller 가 OpenBao 에서 받아 게시 단계에만 파일로 넘긴다 (ADR 0016)
       volumeMounts:
         - { name: gitops-known-hosts, mountPath: /home/jenkins/.telos/gitops, readOnly: true }
@@ -42,8 +47,12 @@ spec:
         # DOCKER_CONFIG 는 보호 브랜치 빌드의 Image 단계에서만 라이브러리가 지정한다 (자격 증명 파일 경로)
         # 레지스트리 토큰은 buildctl 클라이언트가 받는다. buildkitd.toml 의 ca 는 클라이언트에 적용되지 않으므로 SSL_CERT_DIR 로 같은 CA 를 준다
         - { name: SSL_CERT_DIR, value: /etc/telos }
-      envFrom:
-        - configMapRef: { name: telos-build-sources }
+        # ConfigMap 전체를 envFrom 으로 넣지 않는다. ca.crt(nhncloud 공개 루트 번들 약 233KB)가 환경변수 한도 128KB 를 넘어 컨테이너가 뜨지 않는다 (2026-11-25 실측)
+        - { name: REGISTRY_HOST, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: REGISTRY_HOST, optional: true } } }
+        - { name: REGISTRY_PROJECT, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: REGISTRY_PROJECT, optional: true } } }
+        - { name: GITOPS_REPO, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: GITOPS_REPO, optional: true } } }
+        - { name: GITOPS_BRANCH, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: GITOPS_BRANCH, optional: true } } }
+        - { name: DEPLOY_ENV, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: DEPLOY_ENV, optional: true } } }
       securityContext:
         runAsUser: 1000
         runAsGroup: 1000

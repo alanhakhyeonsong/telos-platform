@@ -5,8 +5,12 @@
       args: ["infinity"]
       env:
         - { name: MAVEN_USER_HOME, value: /home/jenkins/agent/.m2 }   # wrapper 가 받은 Maven 배포본 위치
-      envFrom:
-        - configMapRef: { name: telos-build-sources }
+        # ConfigMap 전체를 envFrom 으로 넣지 않는다. ca.crt(nhncloud 공개 루트 번들 약 233KB)가 환경변수 한도 128KB 를 넘어 컨테이너가 뜨지 않는다 (2026-11-25 실측)
+        - { name: REGISTRY_HOST, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: REGISTRY_HOST, optional: true } } }
+        - { name: REGISTRY_PROJECT, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: REGISTRY_PROJECT, optional: true } } }
+        - { name: GITOPS_REPO, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: GITOPS_REPO, optional: true } } }
+        - { name: GITOPS_BRANCH, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: GITOPS_BRANCH, optional: true } } }
+        - { name: DEPLOY_ENV, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: DEPLOY_ENV, optional: true } } }
       resources:
         requests: { cpu: "1", memory: 1536Mi }
         limits: { memory: 2560Mi }
