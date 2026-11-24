@@ -9,6 +9,10 @@ telosPipeline(type: 'gradle', app: 'sample-app')
 
 - `type`: `gradle` | `maven` | `go` | `npm` | `pnpm`
 - `app`: 테넌트 GitOps 저장소의 `apps/<app>` 이름, 레지스트리 저장소 이름 (`[a-z0-9-]`)
+- `dir` (선택, 기본 `.`): 툴체인 명령(시험·패키지)을 돌릴 저장소 안 하위 경로
+- `context` (선택, 기본 `dir`): 이미지 빌드 컨텍스트이자 `Dockerfile` 위치
+- `services` (선택): 시험 사이드카. `postgres` 는 빌드 Pod 에 PostgreSQL 18 을 붙이고(127.0.0.1, 비밀번호 없음) 시험에 `TELOS_TEST_POSTGRES_URL`·`TELOS_TEST_POSTGRES_USER` 를 넘긴다. 빌드 Pod 에는 Docker 가 없어 Testcontainers 를 못 쓰기 때문이다. 메모리 limit 512Mi 가 더해지므로 빌드 네임스페이스 쿼터에 여유가 있는 테넌트만 쓴다
+- 한 저장소에 앱이 여럿이면 앱마다 Jenkinsfile 을 두고 app.yaml `source.jenkinsfile` 로 경로를 준다 (5-5 D3). 예: `telos-portal` 의 `portal-app/Jenkinsfile`(`type: 'gradle', app: 'portal-api', context: 'portal-app', services: ['postgres']`), `frontend/Jenkinsfile`(`type: 'npm', app: 'portal-web', dir: 'frontend'`). 경로 인자 셋은 (라이브 미검증)
 - Job 은 테넌트 폴더 아래 있어야 한다. 테넌트 = `JOB_NAME` 첫 경로 (`team-sample/sample-app` → `team-sample`), Agent cloud = `build-<tenant>`.
 
 상태: gradle 은 3단계 샘플 앱 Jenkinsfile 을 옮긴 것이다. 라이브러리 형태와 게시 단계, maven·go·npm·pnpm 은 (라이브 미검증).
@@ -30,6 +34,7 @@ pipeline-library/
 └── resources/io/telos/
     ├── pod/base.yaml                  # 공통 Pod (jnlp 추가 마운트, buildkit, volumes)
     ├── pod/{gradle,maven,go,node}.yaml # 툴체인 build 컨테이너 (base.yaml 자리표시에 끼운다)
+    ├── pod/services/postgres.yaml     # 시험 사이드카 (services: ['postgres'])
     ├── publish.sh                     # 게시 단계 (GitOps 커밋)
     └── oci-tag.sh                     # 같은 digest 에 배포 태그 추가 (OCI Distribution API)
 ```

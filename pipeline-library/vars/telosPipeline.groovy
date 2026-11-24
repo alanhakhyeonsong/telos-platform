@@ -1,6 +1,11 @@
 // Telos 표준 앱 파이프라인 (design.md §4.4, ADR 0012·0013). 사용자 Jenkinsfile:
 //   @Library('telos') _
 //   telosPipeline(type: 'gradle', app: 'sample-app')
+// 한 저장소에 앱이 여럿이면(5-5 D3) 앱마다 Jenkinsfile 을 두고 경로를 준다:
+//   telosPipeline(type: 'npm', app: 'portal-web', dir: 'frontend')                       // 툴체인 명령·이미지 컨텍스트 = frontend/
+//   telosPipeline(type: 'gradle', app: 'portal-api', context: 'portal-app', services: ['postgres'])
+//   dir: 툴체인 명령(시험·패키지)을 돌릴 하위 경로 (기본 저장소 루트). context: 이미지 빌드 컨텍스트이자 Dockerfile 위치 (기본 dir).
+//   services: 시험 사이드카. postgres 는 TELOS_TEST_POSTGRES_URL 로 시험에 알린다
 // 단계: Checkout -> Test -> Package -> Image -> Record -> Publish(app.yaml autoDeploy: true 일 때 커밋)
 // 레지스트리 push, 서명·SBOM attestation(OpenBao Transit, cosign 형식), Publish 는 보호 브랜치 빌드만 한다. 판정은 io.telos.Gate (SCM head 기준, ADR 0016). 다른 빌드는 이미지를 만들기만 한다.
 // Agent 는 테넌트 빌드 cloud build-<tenant> 에서 뜬다. tenant 는 Job 경로 첫 폴더다.
@@ -14,7 +19,7 @@ final String IMAGE_BUILD_SCRIPT = '''
   IMAGE="${REGISTRY_HOST}/${REGISTRY_PROJECT}/${APP}"
   buildctl-daemonless.sh build \\
     --frontend dockerfile.v0 \\
-    --local context=. --local dockerfile=. \\
+    --local context="${TELOS_CONTEXT}" --local dockerfile="${TELOS_CONTEXT}" \\
     --opt platform=linux/amd64,linux/arm64 \\
     --opt build-arg:TELOS_SOURCE_SHA="${SOURCE_SHA}" \\
     --opt build-arg:TELOS_BUILD_ID="${BUILD_TAG}" \\
@@ -29,7 +34,8 @@ final Map TOOLCHAINS = [
     pod: 'gradle',
     test: './gradlew --no-daemon test -Ptelos.failTest=${FORCE_TEST_FAILURE}',
     pack: './gradlew --no-daemon bootJar -x test',
-    junit: 'build/test-results/test/*.xml',
+    // 여러 모듈 저장소(portal-api)도 모은다. 단일 모듈은 루트 build/ 만 맞는다
+    junit: '**/build/test-results/test/*.xml',
     allowEmpty: false,
   ],
   maven: [
@@ -63,9 +69,32 @@ final Map TOOLCHAINS = [
   ],
 ]
 
+// 시험 사이드카: 이름 → Pod 조각과 시험에 넘길 환경 변수
+@groovy.transform.Field
+final Map SERVICES = [
+  postgres: [pod: 'io/telos/pod/services/postgres.yaml', env: ['TELOS_TEST_POSTGRES_URL=jdbc:postgresql://127.0.0.1:5432/postgres', 'TELOS_TEST_POSTGRES_USER=postgres']],
+]
+
+// 저장소 안 상대 경로 (. 또는 a/b), .. 금지. 셸·YAML 에 들어가므로 허용 문자만
+@groovy.transform.Field
+final String RELATIVE_PATH = /\.|[A-Za-z0-9_-][A-Za-z0-9_.-]*(\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*/
+
 def call(Map cfg = [:]) {
   String type = cfg.type
   String app = cfg.app
+  String workDir = cfg.dir ?: '.'
+  String context = cfg.context ?: workDir
+  List<String> services = (cfg.services ?: []) as List<String>
+  String invalid = invalidLayout(workDir, context, services)
+  if (invalid) {
+    error "telosPipeline: ${invalid}"
+  }
+  List<String> serviceEnv = []
+  String serviceContainers = ''
+  for (String name in services) {          // libraryResource 는 단계라 클로저 밖 반복문에서 부른다 (CPS)
+    serviceEnv.addAll(SERVICES[name].env as List<String>)
+    serviceContainers += libraryResource(SERVICES[name].pod as String)
+  }
   Map tc = TOOLCHAINS[type]
   if (tc == null) {
     error "telosPipeline: type 은 ${TOOLCHAINS.keySet()} 중 하나다 (받음: ${type})"
@@ -82,7 +111,8 @@ def call(Map cfg = [:]) {
 
   String podYaml = libraryResource('io/telos/pod/base.yaml')
     .replace('    # @@BUILD_CONTAINER@@\n', libraryResource("io/telos/pod/${tc.pod}.yaml"))
-  if (podYaml.contains('@@BUILD_CONTAINER@@') || !podYaml.contains('- name: build')) {
+  podYaml = podYaml.replace('    # @@SERVICE_CONTAINERS@@\n', serviceContainers)
+  if (podYaml.contains('@@BUILD_CONTAINER@@') || podYaml.contains('@@SERVICE_CONTAINERS@@') || !podYaml.contains('- name: build')) {
     error 'telosPipeline: Pod 템플릿 조립 실패 (base.yaml 자리표시 확인)'
   }
 
@@ -108,6 +138,7 @@ def call(Map cfg = [:]) {
     }
     environment {
       APP = "${app}"
+      TELOS_CONTEXT = "${context}"
     }
     stages {
       stage('Checkout') {
@@ -134,15 +165,21 @@ def call(Map cfg = [:]) {
       }
       stage('Test') {
         steps {
-          sh tc.test
+          withEnv(serviceEnv) {
+            dir(workDir) {
+              sh tc.test
+            }
+          }
         }
         post {
-          always { junit allowEmptyResults: tc.allowEmpty, testResults: tc.junit }
+          always { junit allowEmptyResults: tc.allowEmpty, testResults: (workDir == '.' ? tc.junit : "${workDir}/${tc.junit}") }
         }
       }
       stage('Package') {
         steps {
-          sh tc.pack
+          dir(workDir) {
+            sh tc.pack
+          }
         }
       }
       stage('Image') {
@@ -264,4 +301,16 @@ def call(Map cfg = [:]) {
       }
     }
   }
+}
+
+/** dir·context 는 저장소 안 상대 경로, services 는 아는 이름만. 틀리면 사유, 맞으면 null (CPS 밖에서 컬렉션 메서드를 쓴다) */
+@NonCPS
+String invalidLayout(String workDir, String context, List<String> services) {
+  for (Map.Entry<String, String> e in [dir: workDir, context: context].entrySet()) {
+    if (!(e.value ==~ RELATIVE_PATH) || e.value.tokenize('/').contains('..')) {
+      return "${e.key} 는 저장소 안 상대 경로다 (받음: ${e.value})"
+    }
+  }
+  List<String> unknown = services.findAll { !SERVICES.containsKey(it) }
+  return unknown ? "services 는 ${SERVICES.keySet()} 중에서 고른다 (받음: ${unknown})" : null
 }

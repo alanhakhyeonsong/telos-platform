@@ -1,0 +1,13 @@
+    # 시험용 PostgreSQL 사이드카 (services: ['postgres'], 5-5 P7). 빌드 Pod 에는 Docker 가 없어 Testcontainers 를 못 쓴다.
+    # 127.0.0.1 에서만 받고 비밀번호 없이(trust) 접속한다. 빌드가 끝나면 Pod 와 함께 사라지는 시험 데이터만 있다
+    - name: postgres
+      image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+      args: ["-c", "listen_addresses=127.0.0.1", "-c", "max_connections=300", "-c", "fsync=off"]
+      env:
+        - { name: POSTGRES_HOST_AUTH_METHOD, value: trust }
+      securityContext:
+        runAsUser: 70
+        runAsGroup: 70
+      resources:
+        requests: { cpu: 100m, memory: 256Mi }
+        limits: { memory: 512Mi }
