@@ -1,31 +1,53 @@
 # 상태 판정 (wait.yml 이 부른다).
 #   Application   : sync Synced, wait=healthy 면 health Healthy
-#   ApplicationSet: 조건 ResourcesUpToDate=True, 생성한 Application(status.resources) 이 모두 Synced, wait=healthy 면 모두 Healthy
+#   ApplicationSet: 조건 ResourcesUpToDate=True, 생성한 Application 이 모두 Synced, wait=healthy 면 모두 Healthy.
+#                   status.resources 의 sync·health 는 생성 직후 한동안 비어 있다가 늦게 채워진다 (2026-11-25 실측, P7 에서 수 분).
+#                   이름만 쓰고 상태는 Application 객체에서 읽는다. ApplicationSet 과 Application 을 한 번의 kubectl 로 받아
+#                   until 재시도마다 함께 다시 읽는다. kubernetes lookup 은 macOS 에서 작업 프로세스가 죽어 쓰지 않는다 (2026-11-25 실측)
 - name: "상태: {{ bootstrap_phase_def.name ~ ' ' ~ bootstrap_phase_app.name ~ ' ' ~ bootstrap_phase_app_obj.kind }}"
   kubernetes.core.k8s_info:
     kubeconfig: "{{ telos_kubeconfig }}"
     context: "{{ telos_mgmt_context }}"
     api_version: argoproj.io/v1alpha1
-    kind: "{{ bootstrap_phase_app_obj.kind }}"
+    kind: Application
     namespace: "{{ bootstrap_phase_app_obj.metadata.namespace }}"
     name: "{{ bootstrap_phase_app_obj.metadata.name }}"
   register: bootstrap_phase_app_status
   until: >-
     (bootstrap_phase_app_status.resources | default([]) | length) > 0
-    and (
-      (bootstrap_phase_app_obj.kind == 'Application'
-       and bootstrap_phase_app_status.resources[0].status.sync.status | default('') == 'Synced'
-       and (bootstrap_phase_app.wait == 'synced'
-            or bootstrap_phase_app_status.resources[0].status.health.status | default('') == 'Healthy'))
-      or
-      (bootstrap_phase_app_obj.kind == 'ApplicationSet'
-       and (bootstrap_phase_app_status.resources[0].status.conditions | default([])
-            | selectattr('type', 'equalto', 'ResourcesUpToDate') | selectattr('status', 'equalto', 'True') | list | length) > 0
-       and (bootstrap_phase_app_status.resources[0].status.resources | default([])
-            | map(attribute='status', default='') | reject('equalto', 'Synced') | list | length) == 0
-       and (bootstrap_phase_app.wait == 'synced'
-            or (bootstrap_phase_app_status.resources[0].status.resources | default([])
-                | map(attribute='health.status', default='') | reject('equalto', 'Healthy') | list | length) == 0))
-    )
+    and bootstrap_phase_app_status.resources[0].status.sync.status | default('') == 'Synced'
+    and (bootstrap_phase_app.wait == 'synced'
+         or bootstrap_phase_app_status.resources[0].status.health.status | default('') == 'Healthy')
   retries: "{{ bootstrap_phase_status_retries | int }}"
   delay: "{{ bootstrap_phase_status_delay | int }}"
+  when: bootstrap_phase_app_obj.kind == 'Application'
+
+- name: "상태: {{ bootstrap_phase_def.name ~ ' ' ~ bootstrap_phase_app.name ~ ' ' ~ bootstrap_phase_app_obj.kind }}"
+  ansible.builtin.command:
+    argv: [kubectl, --kubeconfig, "{{ telos_kubeconfig }}", --context, "{{ telos_mgmt_context }}",
+           -n, "{{ bootstrap_phase_app_obj.metadata.namespace }}", get, "applicationsets.argoproj.io,applications.argoproj.io", -o, json]
+  register: bootstrap_phase_appset_raw
+  changed_when: false
+  until: >-
+    bootstrap_phase_appset_raw.rc == 0
+    and bootstrap_phase_appset_obj | length > 0
+    and (bootstrap_phase_appset_obj[0].status.conditions | default([])
+         | selectattr('type', 'equalto', 'ResourcesUpToDate') | selectattr('status', 'equalto', 'True') | list | length) > 0
+    and (bootstrap_phase_appset_apps | length) == (bootstrap_phase_appset_names | length)
+    and (bootstrap_phase_appset_apps | map(attribute='status.sync.status', default='') | reject('equalto', 'Synced') | list | length) == 0
+    and (bootstrap_phase_app.wait == 'synced'
+         or (bootstrap_phase_appset_apps | map(attribute='status.health.status', default='') | reject('equalto', 'Healthy') | list | length) == 0)
+  vars:
+    bootstrap_phase_appset_items: "{{ (bootstrap_phase_appset_raw.stdout | default('{}') | from_json).get('items', []) }}"
+    bootstrap_phase_appset_obj: >-
+      {{ bootstrap_phase_appset_items | selectattr('kind', 'equalto', 'ApplicationSet')
+         | selectattr('metadata.name', 'equalto', bootstrap_phase_app_obj.metadata.name) | list }}
+    bootstrap_phase_appset_names: >-
+      {{ (bootstrap_phase_appset_obj[0].status.resources | default([]) | map(attribute='name') | list)
+         if bootstrap_phase_appset_obj | length > 0 else [] }}
+    bootstrap_phase_appset_apps: >-
+      {{ bootstrap_phase_appset_items | selectattr('kind', 'equalto', 'Application')
+         | selectattr('metadata.name', 'in', bootstrap_phase_appset_names) | list }}
+  retries: "{{ bootstrap_phase_status_retries | int }}"
+  delay: "{{ bootstrap_phase_status_delay | int }}"
+  when: bootstrap_phase_app_obj.kind == 'ApplicationSet'
