@@ -16,10 +16,12 @@ Telos 플랫폼 운영자 저장소다. 설계 문서, ADR, 환경 프로필, �
 이 저장소를 쓰는 Mac 의 기본 kubeconfig 에는 사내 클러스터가 있을 수 있다. Telos 명령이 그쪽으로 가면 안 된다.
 
 - 명령 전에 `source profiles/<프로필>/env.sh` 로 `KUBECONFIG=$HOME/.telos/<프로필>/kubeconfig` 를 쓴다. `~/.kube/config` 는 읽지도 쓰지도 않고, 프로필 kubeconfig 를 거기에 병합하지 않는다.
-- 컨텍스트 이름은 `telos-<프로필>-<CLUSTER_ID>` 다 (로컬: `telos-local-mgmt`, `telos-local-alpha`). 모든 kubectl·helm 호출에 `--context` 를 명시한다.
+- 컨텍스트 이름은 `telos-<프로필>-<CLUSTER_ID>` 다 (로컬: `telos-local-mgmt`, `telos-local-alpha`, nhncloud: `telos-nhncloud-mgmt-kr1`, `telos-nhncloud-alpha-kr1`). 모든 kubectl·helm 호출에 `--context` 를 명시한다.
 - 프로필 kubeconfig 의 current-context 는 비워 둔다. `kubectl config use-context` 로 채우지 않는다.
 - 프로필 인벤토리(`profiles/<프로필>/inventory.yaml`)에 없는 컨텍스트에는 어떤 명령도 보내지 않는다. 이름 접두사로 판단하지 않는다.
 - 스크립트에서 클러스터 호출은 `scripts/lib.sh` 의 `kctl` 만 쓴다. Ansible 은 `guard` 역할을 먼저 실행한다.
+- `scripts/lib.sh` 를 쓰는 스크립트(up, down, start, stop, status, verify-*, provision 등)는 아직 local 프로필 전용이다. 셸에 다른 프로필을 source 했으면 멈춘다. 프로필을 바꿀 때는 새 셸을 연다.
+- nhncloud(NHN Cloud NKS, ADR 0024)의 클러스터·FIP 생성과 삭제는 Terraform(`make tf-*`)만 쓴다. 콘솔에서 고치지 않는다. 같은 프로젝트의 팀 클러스터·자원에는 접근하지 않는다 (`telos-` 접두사 자원과 zone `telos-srep.cloud.` 만).
 - 클러스터·네트워크를 지우는 명령은 `make down CONFIRM=yes` 만 쓴다. `docker system prune --volumes` 같은 일괄 정리는 쓰지 않는다.
 
 ## 3. 비밀값
@@ -27,6 +29,8 @@ Telos 플랫폼 운영자 저장소다. 설계 문서, ADR, 환경 프로필, �
 - 토큰, kubeconfig, deploy key, 비밀번호는 저장소에 커밋하지 않는다. 보관 위치는 `$HOME/.telos/<프로필>/` (디렉토리 0700, 파일 0600).
 - 스크립트와 플레이북은 비밀값을 화면·로그·프로세스 인자에 남기지 않는다. curl 인증은 0600 설정 파일(`-K`)로, Ansible 은 `no_log: true` 로 다룬다.
 - 예시에는 `<REDACTED>` 또는 `<...>` 자리표시를 쓴다.
+- nhncloud 자격 증명은 `$HOME/.telos/nhncloud/` 의 `uak.env`(User Access Key), `instance.env`(NKS 프로젝트 Instance appkey), `dnsplus.env`(DNS Plus appkey), `ghcr-pull.env`·`ghcr-push.env`(GHCR 토큰), API 사설 주소는 `api-private/<id>.json` 이다. Terraform state 도 이 디렉토리에 둔다 (저장소 밖).
+- 사내 프로젝트 이름·ID, 팀 자원 이름, 사설 IP 는 저장소(코드·문서·ADR)에 적지 않는다. Telos 가 소유한 공인 FIP 는 `telos-gitops` 에만 둔다.
 
 ## 4. 도구 경계 (ADR 0006, 0007, 0009)
 
@@ -34,6 +38,8 @@ Telos 플랫폼 운영자 저장소다. 설계 문서, ADR, 환경 프로필, �
 |---|---|---|
 | 인프라 자원 (관리형 Kubernetes) | Terraform | 클러스터 안 앱 설치 (`helm_release` 금지) |
 | 클러스터 생성 (로컬) | `scripts/up.sh` (k3d) | |
+| 클러스터 생성 (nhncloud) | Terraform (`terraform/`, `scripts/tf.sh`, plan-guard) | LB 직접 생성 (CCM 이 Gateway Service 로 만든다) |
+| DNS 레코드 (nhncloud) | `scripts/dnsplus-sync.py` (`profiles/nhncloud/dns.toml`) | 레코드 삭제 (스크립트는 삭제하지 않는다) |
 | 공통 부트스트랩, 도구 기반 설정 | Ansible (`ansible/`) | Argo CD 가 관리하는 리소스를 계속 고치기 |
 | 클러스터 안 상태 | Argo CD (`telos-gitops`) | 이 저장소에서 kubectl apply 로 직접 배포하기 |
 
@@ -62,7 +68,23 @@ make lint               # 커밋 전 필수: bash -n, shellcheck, ansible-lint
 make down CONFIRM=yes
 ```
 
-- 버전은 고정한다: `mise.toml`(kubectl 1.35, helm 3.19.5), `ansible/requirements.txt`, `ansible/requirements.yml`, k3d 정의의 k3s 이미지.
+**nhncloud 프로필** (ADR 0024·0025, 계획: 작업 공간 `docs/plans/target-nhncloud-nks/`)
+
+```bash
+source profiles/nhncloud/env.sh                         # KUBECONFIG=$HOME/.telos/nhncloud/kubeconfig, NHN 자격 증명
+make tf-plan  PROFILE=nhncloud ENV=mgmt-kr1             # 저장 plan + plan-guard (삭제·재생성, telos- 밖 이름 거부)
+make tf-apply PROFILE=nhncloud ENV=mgmt-kr1 CONFIRM=yes # 재생성이 꼭 필요할 때만 ALLOW_DESTROY=1
+scripts/nks-kubeconfig.sh mgmt-kr1                      # kubeconfig 와 API 사설 주소 수집 (클러스터마다)
+make dns-plan PROFILE=nhncloud                          # DNS Plus 레코드 차이 (변경 있으면 종료 코드 2)
+make dns-apply PROFILE=nhncloud                         # yes 입력 뒤 반영
+make bootstrap PROFILE=nhncloud && make configure PROFILE=nhncloud
+```
+
+- 노드 역할 라벨·테인트와 기본 StorageClass 는 bootstrap 의 `cluster_baseline` 이 인벤토리 `nodeRoles`·`storageClass` 로 건다. NKS 노드를 교체·증설한 뒤에는 `make bootstrap` 을 다시 실행한다.
+- NKS labels(API 공개 여부, user script, 이미지)는 바꾸면 클러스터·노드그룹이 다시 만들어진다. keypair 는 RSA 만 받는다.
+- 인증서는 Let's Encrypt + DNS Plus DNS-01 솔버(`cert-manager-webhook-dnsplus/`, ADR 0025)다. 솔버 이미지는 GHCR 비공개 digest 로 배포한다.
+
+- 버전은 고정한다: `mise.toml`(kubectl 1.35, helm 3.19.5, terraform), `ansible/requirements.txt`, `ansible/requirements.yml`, k3d 정의의 k3s 이미지.
 - helm 은 Argo CD 내부 Helm 과 같은 v3 를 쓴다. helm 설정·캐시는 `env.sh` 가 프로필 상태 디렉토리로 격리한다.
 - `make bootstrap` 은 `telos-gitops` 작업 사본이 깨끗하고 원격 main 과 같을 때만 돈다. Argo CD 는 원격을 읽는다.
 - 팀·앱 단위 오브젝트는 프로비저너가 만든다(5-4, `make provision`, 기본 드라이런. 적용은 `DRY_RUN=false`). `make configure` 는 테넌트 저장소 작업 사본을 읽지 않는다. 새 환경은 `make configure` 뒤 `make provision DRY_RUN=false` 다. 대상 클러스터 테넌트 오브젝트(스토어, 검증 정책, Gateway 리스너)도 프로비저너가 만든다.
@@ -95,6 +117,7 @@ make down CONFIRM=yes
 **알려진 함정**
 - yq 의 `//` 는 `false` 도 대체값으로 바꾼다. 불리언 판정에 쓰지 않는다.
 - Jenkins 는 대기 시간 중인 같은 Job 요청을 합친다. 시험에서 빌드를 연달아 걸 때는 `delay=0sec` 를 붙이고 빌드 생성을 확인한다.
+- NHN Cloud IaaS 토큰의 project id 자리에는 콘솔 주소의 프로젝트 ID 가 아니라 Instance appkey 를 넣는다 (그 밖의 값은 401).
 
 ## 7. 문서
 

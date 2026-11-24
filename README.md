@@ -13,8 +13,11 @@ Telos 플랫폼 운영자 저장소. 설계 문서, ADR, 환경 프로필과 부
 | `profiles/local/env.sh` | 로컬 프로필 환경 변수 (KUBECONFIG 격리) |
 | `profiles/local/k3d/` | k3d 클러스터 정의 |
 | `profiles/local/inventory.yaml` | 클러스터 인벤토리 (CLUSTER_ID) |
-| `mise.toml` | 도구 버전 (kubectl) |
-| `scripts/` | preflight, up, status, verify-stage1~4, verify-tenancy, provision, verify-provisioner(-identity), portal-dev, verify-portal-identity, gitops-deploy-key, down |
+| `profiles/nhncloud/` | NHN Cloud NKS 대상 프로필 (ADR 0024): env.sh, inventory.yaml(노드 역할·StorageClass), capabilities.yaml, dns.toml |
+| `terraform/` | nhncloud NKS·노드그룹·Gateway FIP 모듈과 env(`mgmt-kr1`, `alpha-kr1`). state 는 `$HOME/.telos/nhncloud/terraform/` |
+| `cert-manager-webhook-dnsplus/` | DNS Plus DNS-01 솔버 (cert-manager webhook, ADR 0025) |
+| `mise.toml` | 도구 버전 (kubectl, helm, terraform) |
+| `scripts/` | preflight, up, status, verify-stage1~4, verify-tenancy, provision, verify-provisioner(-identity), portal-dev, verify-portal-identity, gitops-deploy-key, down (여기까지 local 전용), tf·plan-guard·nks-kubeconfig·dnsplus-sync (nhncloud) |
 | `pipeline-library/` | Jenkins 공유 라이브러리 (표준 앱 파이프라인 `telosPipeline`) |
 | `ansible/` | 공통 부트스트랩 플레이북과 역할 (ADR 0006) |
 
@@ -46,3 +49,19 @@ make down CONFIRM=yes    # 로컬 프로필 리소스만 삭제
 `make lint` 는 셸 스크립트를 `bash -n` 과 shellcheck 로 검사한다.
 
 Telos 포털은 Management 에 `https://portal.telos.internal` 로 배포돼 있다(5-5 P7, 플랫폼 테넌트 앱 `portal-api`·`portal-web`, 배포 값은 `telos-gitops-platform`). 접속은 [접속 가이드](docs/guides/local-access.md) §4.2.
+
+## nhncloud 프로필 (NHN Cloud NKS)
+
+클러스터 `mgmt-kr1`(Management), `alpha-kr1`(대상), 도메인 `telos-srep.cloud`. 결정은 ADR 0024(대상 프로필·소유 경계·LB), ADR 0025(DNS-01 솔버).
+
+```bash
+source profiles/nhncloud/env.sh        # 새 셸에서. local 전용 스크립트는 이 셸에서 멈춘다
+make tf-init PROFILE=nhncloud ENV=mgmt-kr1
+make tf-apply PROFILE=nhncloud ENV=mgmt-kr1 CONFIRM=yes   # alpha-kr1 도 같은 방식
+scripts/nks-kubeconfig.sh mgmt-kr1     # alpha-kr1 도. 컨텍스트 telos-nhncloud-<id>
+make dns-plan PROFILE=nhncloud && make dns-apply PROFILE=nhncloud
+make bootstrap PROFILE=nhncloud
+make configure PROFILE=nhncloud
+```
+
+필요한 자격 증명(`$HOME/.telos/nhncloud/`, 0600): `uak.env`, `instance.env`, `dnsplus.env`, `ghcr-pull.env`. Terraform 은 삭제·재생성 plan 을 거부한다 (재생성이 꼭 필요하면 `ALLOW_DESTROY=1`).
