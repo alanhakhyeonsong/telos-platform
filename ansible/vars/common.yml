@@ -14,6 +14,7 @@ telos_gitops_repo_url: git@github.com:alanhakhyeonsong/telos-gitops.git
 telos_gitops_deploy_key: "{{ telos_state_dir }}/gitops-deploy-key"
 telos_identity_cm: telos-cluster-identity
 telos_dnsplus_solver_ns: telos-cert-manager-dnsplus   # DNS-01 솔버 전용 네임스페이스 (ADR 0025)
+telos_cert_sync_ns: telos-cert-sync                    # 대상 클러스터 테넌트 인증서 발급·OpenBao 게시 (acme-dnsplus, N6 계약 D2)
 # 부트스트랩 단계 목록 (ADR 0026). 순서의 단일 원본이다
 telos_bootstrap_phases_file: "{{ playbook_dir }}/../bootstrap-phases.yml"
 telos_registry_host: "harbor.{{ telos_domain }}"

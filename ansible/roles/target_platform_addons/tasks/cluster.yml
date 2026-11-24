@@ -36,6 +36,8 @@
       stringData:
         tls.crt: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.crt') }}"
         tls.key: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.key') }}"
+  # 프로필 CA 발급자(gateway 차트 issuer.type ca)만 쓴다. acme-dnsplus 대상 클러스터는 발급자가 없다 (N6 계약 D4·D5)
+  when: telos_cert_issuer == 'profile-ca'
   no_log: true
 
 - name: "Cert-manager: {{ target.id }}"
@@ -86,7 +88,11 @@
 
 # 로컬 차트는 helm 모듈이 버전으로 비교하지 못해 매번 upgrade 한다. 렌더링해서 적용한다 (멱등)
 # 테넌트 리스너(tenant-<t>)와 인증서는 프로비저너가 public Gateway 에 server-side apply 한다 (5-4 P7 A안).
-# 여기서는 테넌트 목록을 넣지 않고, 리스너가 하나도 없는 Gateway(public)는 건너뛴다. 나머지도 server-side apply 로 자기 필드만 가진다
+# 여기서는 테넌트 목록을 넣지 않고, 리스너가 하나도 없는 Gateway(public)는 건너뛴다. 나머지도 server-side apply 로 자기 필드만 가진다.
+# Gateway 가 아닌 오브젝트(GatewayClass, EnvoyProxy, ClientTrafficPolicy, ClusterIssuer)는 모두 적용한다. alpha-kr1 은 GatewayClass
+# parametersRef 의 EnvoyProxy 로 NHN LB 설정을 물려주므로(N6 계약 D4), 프로비저너가 나중에 만드는 Gateway 도 같은 LB 를 받는다
+# 클래스 EnvoyProxy 는 Envoy Gateway 컨트롤러 네임스페이스(telos-envoy-gateway, values gatewayClass.envoyProxy.namespace)에 있다.
+# 아래 적용의 namespace 는 오브젝트에 네임스페이스가 없을 때만 쓰이므로 그 값이 유지되고, 네임스페이스는 위 Envoy Gateway 설치가 먼저 준비한다
 - name: "Gateway 렌더링: {{ target.id }}"
   ansible.builtin.command:
     argv: "{{ ['helm', 'template', 'gateway', telos_gitops_dir ~ '/charts/telos-gateway', '-n', 'telos-gateway',
@@ -114,7 +120,8 @@
     label: "{{ item.kind }}/{{ item.metadata.name }}"
 
 # ---------------------------------------------------------------- ESO (5-1, design.md §3.13.7)
-# alpha ESO 는 ops Gateway(openbao.ops.<도메인>) 로 Management OpenBao 에 들어온다. TLS 는 프로필 CA 로 검증한다 (공개 인증서만)
+# 대상 ESO 는 ops Gateway(openbao.ops.<도메인>) 로 Management OpenBao 에 들어온다. TLS 는 신뢰 CA 번들(telos_trust_ca_file:
+# profile-ca 는 프로필 CA, acme-dnsplus 는 Let's Encrypt 루트)로 검증한다. 공개 인증서만이고, 스토어 caProvider 는 프로필과 무관하게 이 ConfigMap 이다
 - name: "ESO CA 번들: {{ target.id }}"
   kubernetes.core.k8s:
     kubeconfig: "{{ telos_kubeconfig }}"
@@ -127,7 +134,7 @@
         name: telos-ca-bundle
         namespace: telos-external-secrets
       data:
-        ca.crt: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.crt') }}"
+        ca.crt: "{{ lookup('ansible.builtin.file', telos_trust_ca_file) }}"
   when: telos_capabilities['secrets'].enabled | default(false)
 
 - name: "External Secrets Operator: {{ target.id }}"
@@ -229,11 +236,44 @@
                   audiences: [openbao]
                   expirationSeconds: 600
 
-# 프로필 CA(공개 인증서)를 values 파일로 만든다. 인라인 values 로 넘기면 helm 모듈이 매번 upgrade 한다 (2026-11-17 실측)
+# 테넌트 와일드카드 인증서 동기화 (acme-dnsplus, N6 계약 D2). Management cert-manager 가 발급해 OpenBao kv/clusters/<id>/tls/ 에 넣은 것을
+# 프로비저너가 만드는 telos-gateway 의 ExternalSecret public-<tenant>-tls 가 이 스토어로 읽는다. 역할 eso-gateway 는 그 경로 읽기만 한다
+- name: "Gateway 인증서 스토어: {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: external-secrets.io/v1
+      kind: ClusterSecretStore
+      metadata:
+        name: openbao-gateway
+      spec:
+        conditions:
+          - namespaces: [telos-gateway]
+        provider:
+          vault:
+            server: "https://openbao.ops.{{ telos_domain }}"
+            path: kv
+            version: v2
+            caProvider: { type: ConfigMap, name: telos-ca-bundle, namespace: telos-external-secrets, key: ca.crt }
+            auth:
+              jwt:
+                path: "jwt-telos-{{ target.id }}"
+                role: eso-gateway
+                kubernetesServiceAccountToken:
+                  serviceAccountRef: { name: external-secrets, namespace: telos-external-secrets }
+                  audiences: [openbao]
+                  expirationSeconds: 600
+  when:
+    - telos_cert_issuer == 'acme-dnsplus'
+    - telos_capabilities['secrets'].enabled | default(false)
+
+# 신뢰 CA 번들(공개 인증서, Harbor 에서 서명을 읽을 때 TLS 검증)을 values 파일로 만든다. 인라인 values 로 넘기면 helm 모듈이 매번 upgrade 한다 (2026-11-17 실측)
 - name: "Kyverno CA values 파일: {{ target.id }}"
   ansible.builtin.copy:
     dest: "{{ telos_state_dir }}/kyverno-ca-values-{{ target.id }}.yaml"
-    content: "{{ {'global': {'caCertificates': {'data': lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.crt') ~ '\n'}}} | to_nice_yaml }}"
+    content: "{{ {'global': {'caCertificates': {'data': lookup('ansible.builtin.file', telos_trust_ca_file) ~ '\n'}}} | to_nice_yaml }}"
     mode: "0644"
 
 - name: "Kyverno: {{ target.id }}"
@@ -245,7 +285,7 @@
     chart_repo_url: https://kyverno.github.io/kyverno
     chart_version: "{{ target_platform_addons_kyverno_chart_version }}"
     release_namespace: telos-kyverno
-    # 프로필 CA (Harbor 에서 서명을 읽을 때 TLS 검증)는 위에서 만든 파일로 넘긴다
+    # 신뢰 CA 번들은 위에서 만든 파일로 넘긴다
     values_files:
       - "{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/kyverno/values.yaml"
       - "{{ telos_state_dir }}/kyverno-ca-values-{{ target.id }}.yaml"

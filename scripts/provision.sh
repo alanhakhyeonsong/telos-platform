@@ -8,6 +8,7 @@
 #   대상: all (기본) | tenants/<tenant> | tenants/<tenant>/apps/<app>
 #   드라이런: true (기본, 차이만 보고) | false (적용)
 # TELOS_PORTAL_DIR: telos-portal 작업 사본 (기본: 작업 공간의 telos-portal)
+# Spring 프로필은 local(관리 API, provisioner 묶음)과 provisioner-<프로필>(클러스터·도메인·CA 파일 등 프로필 값)이다 (N6 계약)
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -28,6 +29,10 @@ readonly APP_LOG="$OUT_DIR/portal-app.log"
   || die "대상은 all, tenants/<tenant>, tenants/<tenant>/apps/<app> 중 하나입니다 (입력: $TARGET)"
 [[ "$DRY_RUN" == "true" || "$DRY_RUN" == "false" ]] || die "드라이런은 true 또는 false 입니다 (입력: $DRY_RUN)"
 [[ -x "$PORTAL_DIR/gradlew" ]] || die "telos-portal 작업 사본이 없습니다 ($PORTAL_DIR). TELOS_PORTAL_DIR 로 지정하세요"
+# 프로비저너 설정 ca-cert-file 이 가리키는 파일 (빌드 네임스페이스 ConfigMap 의 ca.crt). 없으면 대조가 실행 중에 실패한다
+CA_FILE="$(build_ca_file)"
+readonly CA_FILE
+[[ -s "$CA_FILE" ]] || die "신뢰 CA 번들이 없습니다 ($CA_FILE). make bootstrap 또는 make configure 를 먼저 실행하세요"
 
 log "portal-app 실행 파일 (Gradle bootJar)"
 (cd "$PORTAL_DIR" && ./gradlew -q :portal-app:bootJar) || die "portal-app 빌드 실패"
@@ -56,7 +61,7 @@ PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); 
 log "portal-app 시작 (127.0.0.1:$PORT, 로그 $APP_LOG)"
 TELOS_OPENBAO_URL="$OB" TELOS_HARBOR_URL="$HB" TELOS_KEYCLOAK_URL="$KC" \
   TELOS_PROVISIONER_DIR="$OUT_DIR" TELOS_STATE_DIR="$TELOS_STATE_DIR" TELOS_PORTAL_PORT="$PORT" \
-  SPRING_PROFILES_ACTIVE=local "$JAVA_BIN" -jar "$APP_JAR" >> "$APP_LOG" 2>&1 &
+  SPRING_PROFILES_ACTIVE="local,provisioner-$TELOS_PROFILE" "$JAVA_BIN" -jar "$APP_JAR" >> "$APP_LOG" 2>&1 &
 APP_PID=$!
 
 ready=""

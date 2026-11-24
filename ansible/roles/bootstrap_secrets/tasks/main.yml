@@ -59,6 +59,9 @@
     # DNS-01 솔버 전용 (ADR 0025). appkey Secret 은 이 네임스페이스에만 둔다
     bootstrap_secrets_solver_namespaces:
       - { name: "{{ telos_dnsplus_solver_ns }}", purpose: platform-tool, capability: tls-issuer }
+      # 대상 클러스터 테넌트 와일드카드 인증서 (N6 계약 D2). Certificate·PushSecret(telos-tenant 차트)이 여기 있고,
+      # ClusterSecretStore openbao-cert-push(P1 external-secrets)가 이 네임스페이스만 받는다
+      - { name: "{{ telos_cert_sync_ns }}", purpose: platform-tool, capability: tls-issuer }
   loop_control:
     label: "{{ item.name }}"
 

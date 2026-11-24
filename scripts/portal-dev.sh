@@ -6,10 +6,10 @@
 #      configtree 디렉토리(0700, 파일 0600)에 둔다.
 #      값은 화면·로그·프로세스 인자·환경 변수에 남기지 않는다. 포털 토큰은 읽은 뒤 바로 폐기한다
 #   4. 대상 클러스터 런타임 조회용 kubeconfig(포털 런타임 조회 SA 의 8시간 토큰)를 만들고, PostgreSQL·Jenkins·Argo CD·Harbor 에 port-forward 를 열고 portal-app 을 프로필 portal-local 로 127.0.0.1:<localDevPort> 에 띄운다 (Ctrl-C 로 끝낸다)
-#   5. JVM 은 프로필 CA 를 더한 신뢰 저장소를 쓴다 (sso.<도메인> 은 프로필 CA 로 서명돼 있다)
+#   5. JVM 은 신뢰 CA 번들(profile-ca 는 프로필 CA, acme-dnsplus 는 Let's Encrypt 루트)을 더한 신뢰 저장소를 쓴다
 #   6. 인가 정책은 telos-gitops 작업 사본의 iam/ 을 읽는다 (바꾸면 30초 안에 다시 읽는다)
 #   7. 인자 true(make portal-dev PROVISIONER=true)면 프로비저너도 켠다 (5-5 P5g, D2): provisioner-login.sh 로 머신 신원(래핑 secret_id,
-#      프로비저너 SA kubeconfig)을 준비하고 프로필 portal-local,provisioner 로 띄운다. 운영 > 대조 실행(/api/platform)과
+#      프로비저너 SA kubeconfig)을 준비하고 프로필 portal-local,provisioner,provisioner-<프로필> 로 띄운다. 운영 > 대조 실행(/api/platform)과
 #      팀 관리자 앱 대조(/api/teams/.../reconcile)가 이때만 동작한다(꺼져 있으면 503 PROVISIONER_DISABLED).
 #      인증 없는 관리 API(/internal/provisioner)는 이 실행에서 열리지 않는다(make provision 전용)
 #   8. 둘째 인자 true(make portal-dev WEB=true)면 FE 개발 서버(Vite)를 127.0.0.1:<localDevPort> 에 띄우고 portal-app 은 <localDevPort+1> 로 옮긴다.
@@ -144,13 +144,25 @@ kv_to_file platform/portal/webhook/gitops-cd token telos.portal.hooks.gitops-cd-
 curl -s -o /dev/null -X POST -H @"$WORK/ob.hdr" "$OB/v1/auth/token/revoke-self" || true
 rm -f "$WORK/ob.hdr"
 
-log "JVM 신뢰 저장소 (JDK cacerts + 프로필 CA)"
+CA_FILE="$(trust_ca_file)"
+readonly CA_FILE
+[[ -s "$CA_FILE" ]] || die "신뢰 CA 번들이 없습니다 ($CA_FILE). make bootstrap 또는 make configure 를 먼저 실행하세요"
+log "JVM 신뢰 저장소 (JDK cacerts + $CA_FILE)"
 JAVA_HOME_25="$(cd "$(dirname "$JAVA_BIN")/.." && pwd)"
 cp "$JAVA_HOME_25/lib/security/cacerts" "$WORK/truststore.p12"
 chmod 600 "$WORK/truststore.p12"
+# 번들에 인증서가 여러 개일 수 있다 (Let's Encrypt X1·X2). keytool 은 파일의 첫 인증서만 읽으므로 하나씩 나눠 넣는다.
 # JDK 기본 cacerts 비밀번호(changeit)는 공개된 기본값이다. 신뢰 저장소에는 공개 인증서만 있다
-"$KEYTOOL" -importcert -noprompt -alias telos-profile-ca -file "$TELOS_STATE_DIR/pki/ca.crt" \
-  -keystore "$WORK/truststore.p12" -storepass changeit >/dev/null 2>&1 || die "프로필 CA 를 신뢰 저장소에 넣지 못했습니다"
+awk -v dir="$WORK" '/-----BEGIN CERTIFICATE-----/{n++} n{print > (dir "/trust-" n ".pem")}' "$CA_FILE"
+ca_count=0
+for pem in "$WORK"/trust-*.pem; do
+  [[ -s "$pem" ]] || continue
+  ca_count=$((ca_count + 1))
+  "$KEYTOOL" -importcert -noprompt -alias "telos-trust-$ca_count" -file "$pem" \
+    -keystore "$WORK/truststore.p12" -storepass changeit >/dev/null 2>&1 || die "$pem 을 신뢰 저장소에 넣지 못했습니다"
+  rm -f "$pem"
+done
+[[ "$ca_count" -gt 0 ]] || die "$CA_FILE 에 인증서가 없습니다"
 
 # 런타임 조회 (5-5 P5d): 대상 클러스터마다 포털 런타임 조회 SA(telos-portal/telos-portal-runtime)의 짧은 토큰으로 전용 kubeconfig 를 만든다.
 # 서버·CA 는 프로필 kubeconfig 에서, 사용자는 SA 토큰. 토큰은 파일로만 옮기고 작업 디렉토리와 함께 지운다. SA 가 없는 클러스터는 건너뛴다
@@ -184,7 +196,7 @@ if [[ "$WITH_PROVISIONER" == "true" ]]; then
   log "프로비저너 머신 신원 준비 (대조 실행을 켠다)"
   "$ROOT_DIR/scripts/provisioner-login.sh"
   pf_open KC "$TELOS_CTX_MGMT" telos-keycloak svc/keycloak-keycloakx-http 80
-  profiles="portal-local,provisioner"
+  profiles="portal-local,provisioner,provisioner-$TELOS_PROFILE"
 fi
 
 pf_open PG "$TELOS_CTX_MGMT" telos-postgresql svc/telos-postgresql-rw 5432

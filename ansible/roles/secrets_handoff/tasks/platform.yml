@@ -142,11 +142,15 @@
 - name: 포털 GitHub App 개인키가 있어야 한다
   ansible.builtin.assert:
     that:
+      # appId 0 은 App 을 아직 만들지 않았다는 자리표시다 (profiles/<프로필>/portal.yaml). 그대로 KV 에 넣지 않는다
+      - (telos_portal.sourceControl.github.appId | default(0) | int) > 0
       - secrets_handoff_portal_app_key.stat.exists
       - secrets_handoff_portal_app_key.stat.mode == '0600'
     fail_msg: >-
       {{ telos_state_dir ~ '/' ~ telos_portal.sourceControl.github.privateKeyFile }} 가 없거나 0600 이 아니다.
-      GitHub App 설정 화면 Credentials > Key pairs 에서 개인키를 발급해 이 경로에 0600 으로 두세요
+      GitHub App 설정 화면 Credentials > Key pairs 에서 개인키를 발급해 이 경로에 0600 으로 두세요.
+      또는 profiles/{{ telos_profile }}/portal.yaml 의 sourceControl.github.appId 가 0(아직 만들지 않은 App)이다.
+      App {{ telos_portal.sourceControl.github.appSlug | default('') }} 을 만들고 App ID 를 적으세요
     quiet: true
   when: telos_portal.sourceControl.github is defined
 
@@ -171,11 +175,15 @@
 - name: 프로비저너 GitHub App 개인키가 있어야 한다
   ansible.builtin.assert:
     that:
+      # appId 0 은 App 을 아직 만들지 않았다는 자리표시다 (profiles/<프로필>/provisioner.yaml). 그대로 KV 에 넣지 않는다
+      - (telos_provisioner.sourceControl.github.appId | default(0) | int) > 0
       - secrets_handoff_github_app_key.stat.exists
       - secrets_handoff_github_app_key.stat.mode == '0600'
     fail_msg: >-
       {{ telos_state_dir ~ '/' ~ telos_provisioner.sourceControl.github.privateKeyFile }} 가 없거나 0600 이 아니다.
-      GitHub App 설정 화면 Credentials 에서 개인키를 발급해 이 경로에 0600 으로 두세요 (ADR 0022)
+      GitHub App 설정 화면 Credentials 에서 개인키를 발급해 이 경로에 0600 으로 두세요 (ADR 0022).
+      또는 profiles/{{ telos_profile }}/provisioner.yaml 의 sourceControl.github.appId 가 0(아직 만들지 않은 App)이다.
+      App {{ telos_provisioner.sourceControl.github.appSlug | default('') }} 을 만들고 App ID 를 적으세요
     quiet: true
   when: telos_provisioner.sourceControl.github is defined
 

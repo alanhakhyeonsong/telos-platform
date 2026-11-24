@@ -1,0 +1,14 @@
+# 포털 프로필 설정 (5-5, design.md §3.11, ADR 0018). 비밀값은 두지 않는다.
+# 비밀값(DB 비밀번호, OIDC client secret)은 make configure 가 프로필 상태 디렉토리(0600)에 만들고 OpenBao kv/platform/portal/* 로 옮긴다
+# 포털은 mgmt-kr1 에 플랫폼 테넌트 앱(portal-api, portal-web)으로 배포된다 (bootstrap-phases P7 portal)
+enabled: true
+# 로컬 개발 실행(운영자 Mac)의 BFF 주소. Keycloak redirect URI 에 들어가므로 고정 포트다
+localDevPort: 18080
+# 테넌트 GitOps 저장소 쓰기용 GitHub App. 롤백 커밋·PR, 저장소 연결 PR. 권한 contents·pull_requests 쓰기, metadata 읽기.
+# 로컬(telos-portal-local)과 나눠 프로필별로 키를 회수한다 (N6 계약 D3 와 같은 방식). 저장소마다 사람이 설치하고 설치 ID 는 두지 않는다
+sourceControl:
+  github:
+    appId: 5909691
+    appSlug: telos-portal-nhncloud
+    # $TELOS_STATE_DIR 기준 상대 경로. OpenBao kv/platform/portal/source-control 로 옮긴다
+    privateKeyFile: secrets/github-app-telos-portal-nhncloud.pem

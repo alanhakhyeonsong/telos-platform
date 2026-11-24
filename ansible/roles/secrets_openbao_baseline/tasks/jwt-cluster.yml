@@ -71,9 +71,19 @@
                             'policy': 'jenkins-publish'}) -%}
       {%- set _ = r.append({'name': 'jenkins-scm', 'subject': 'system:serviceaccount:telos-jenkins:jenkins',
                             'policy': 'jenkins-scm'}) -%}
+      {#- 대상 클러스터 테넌트 인증서를 OpenBao 에 게시하는 PushSecret 스토어 openbao-cert-push (acme-dnsplus, N6 계약 D2) -#}
+      {%- if telos_cert_issuer == 'acme-dnsplus' -%}
+      {%- set _ = r.append({'name': 'eso-cert-push', 'subject': eso,
+                            'policy': 'eso-telos-' ~ secrets_openbao_baseline_cluster.id ~ '-cert-push'}) -%}
+      {%- endif -%}
       {%- else -%}
       {%- set _ = r.append({'name': 'eso-kyverno', 'subject': eso,
                             'policy': 'eso-telos-' ~ secrets_openbao_baseline_cluster.id ~ '-kyverno'}) -%}
+      {#- Management 가 게시한 테넌트 인증서를 telos-gateway 로 받는 스토어 openbao-gateway (acme-dnsplus, N6 계약 D2) -#}
+      {%- if telos_cert_issuer == 'acme-dnsplus' -%}
+      {%- set _ = r.append({'name': 'eso-gateway', 'subject': eso,
+                            'policy': 'eso-telos-' ~ secrets_openbao_baseline_cluster.id ~ '-gateway'}) -%}
+      {%- endif -%}
       {#- 테넌트 역할 eso-<tenant> 는 프로비저너가 쓴다 (D3) -#}
       {%- endif -%}
       {{ r }}

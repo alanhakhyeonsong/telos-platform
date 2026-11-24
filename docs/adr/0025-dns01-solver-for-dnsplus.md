@@ -18,7 +18,7 @@
 | 발급 경로 | cert-manager ACME(Let's Encrypt) + webhook 솔버 `nhncloud-dnsplus` (group `acme.telos.io`). staging 으로 검증한 뒤 production 으로 바꾼다 |
 | 솔버 동작 | `Present` 는 TXT 레코드 세트 생성, `CleanUp` 은 그 레코드 세트만 삭제 |
 | 코드 제한 | 허용 zone 은 상수 `telos-srep.cloud.` 하나. 이름이 `_acme-challenge.` 로 시작하는 TXT 만 다룬다. 다른 zone·타입·이름 요청은 거부한다. appkey 는 로그·오류에 남기지 않는다 |
-| 배치 | `mgmt-kr1` 의 전용 네임스페이스 하나. appkey 사본을 늘리지 않도록 대상 클러스터에는 두지 않는다. 대상 클러스터 인증서도 Management cert-manager 가 발급하고, OpenBao 를 거쳐 ESO 가 대상 클러스터에 TLS Secret 으로 동기화한다 (2026-11-25 결정) |
+| 배치 | `mgmt-kr1` 의 전용 네임스페이스 하나. appkey 사본을 늘리지 않도록 대상 클러스터에는 두지 않는다. 대상 클러스터 인증서도 Management cert-manager 가 발급하고, OpenBao 를 거쳐 ESO 가 대상 클러스터에 TLS Secret 으로 동기화한다 (2026-11-25 결정). 구체 경로(N6 계약 D2): `mgmt-kr1` 네임스페이스 `telos-cert-sync` 의 Certificate `<대상 id>-public-<tenant>-tls`(dnsNames `*.<tenant>.apps.<도메인>`, ClusterIssuer `telos-ca`)와 같은 이름 PushSecret(telos-tenant 차트, 스토어 `openbao-cert-push`, OpenBao 역할 `eso-cert-push`)이 OpenBao `kv/clusters/<대상 id>/tls/public-<tenant>` 에 `tls.crt`·`tls.key` 를 넣는다. 대상 클러스터에서는 프로비저너가 `telos-gateway` 에 ExternalSecret `public-<tenant>-tls`(스토어 `openbao-gateway`, 역할 `eso-gateway`, `kubernetes.io/tls`)를 만들고 Gateway 리스너가 이 Secret 을 쓴다. OpenBao 역할·정책과 대상 스토어, `telos-cert-sync` 네임스페이스는 Ansible 이 만들고 프로비저너 정책은 두 역할 변경을 거부한다. 대상 ESO 는 Let's Encrypt 루트(ISRG X1·X2) 번들로 `openbao.ops.<도메인>` 을 검증한다. 갱신은 cert-manager 갱신 → PushSecret → ExternalSecret 새로 고침 두 단계라 동기화 지연을 감시한다 |
 | 비밀값 | appkey 원본은 OpenBao KV, ESO 가 솔버 네임스페이스에만 Secret 을 만든다. 5단계 이전에는 부트스트랩이 같은 이름·키로 만든다 |
 | 네트워크·권한 | 솔버 Pod egress 는 DNS 와 DNS Plus API 만 (NetworkPolicy). Secret 읽기는 솔버 ServiceAccount 만 |
 | 사고 대응 | appkey 노출이 의심되면 팀에 먼저 알리고 재발급을 신청한다 (재발급은 고객 지원 문의이며 같은 appkey 를 쓰는 다른 작업도 바뀐다) |

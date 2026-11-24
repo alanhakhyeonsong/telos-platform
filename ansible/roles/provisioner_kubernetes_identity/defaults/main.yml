@@ -16,8 +16,10 @@ provisioner_kubernetes_identity_ci_label: jenkins-jenkins-config
 provisioner_kubernetes_identity_gateway_namespace: telos-gateway
 provisioner_kubernetes_identity_gateway_name: public
 provisioner_kubernetes_identity_gateway_class: telos
-# 테넌트 이름으로 쓰면 시스템 오브젝트와 겹치는 값 (ClusterSecretStore openbao-kyverno 등)
-provisioner_kubernetes_identity_reserved_tenants: [kyverno]
+# 테넌트 이름으로 쓰면 시스템 오브젝트와 겹치는 값 (ClusterSecretStore openbao-kyverno·openbao-gateway, OpenBao 역할 eso-kyverno·eso-gateway)
+provisioner_kubernetes_identity_reserved_tenants: [kyverno, gateway]
+# 대상 클러스터 테넌트 인증서를 Management 에서 받는 스토어 (acme-dnsplus, N6 계약 D2. target_platform_addons 가 만든다)
+provisioner_kubernetes_identity_gateway_store: openbao-gateway
 # Management 포털의 대상 클러스터 런타임 조회 토큰 (5-5 P7). Argo CD 대상 등록 토큰과 같은 수명·갱신 주기
 provisioner_kubernetes_identity_runtime_token_duration: 720h
 provisioner_kubernetes_identity_runtime_renew_after_days: 20

@@ -3,7 +3,8 @@
 #   telos-jenkins 의 앱 JCasC 조각 ConfigMap jenkins-casc-<t>-app-<a> (5-4 P7)
 # - 대상: 앱 네임스페이스와 그 안의 RoleBinding·ResourceQuota·LimitRange·NetworkPolicy·ExternalSecret,
 #   테넌트 오브젝트(ClusterSecretStore openbao-<t>, telos-kyverno/registry-pull-<t>, 검증 정책 telos-verify-<t>·telos-sbom-<t>,
-#   telos-gateway 의 인증서 public-<t>-tls 와 public Gateway 의 리스너 tenant-<t>) (5-4 P7 결정 A안)
+#   telos-gateway 의 인증서 public-<t>-tls 와 public Gateway 의 리스너 tenant-<t>) (5-4 P7 결정 A안).
+#   acme-dnsplus 프로필은 인증서 대신 telos-gateway 의 ExternalSecret public-<t>-tls (스토어 openbao-gateway, N6 계약 D2)
 # 정책 본문은 프로비저너의 고정 템플릿이다. 여기서는 이름·대상·모양을 막는다 (Kyverno ClusterPolicy 는 verifyImages 규칙만)
 # 지우기는 5-4 범위가 아니다(orphan 보고만). RBAC 에 delete 를 주지 않고 정책에서도 거부한다
 - name: "프로비저너 규칙 선택: {{ provisioner_kubernetes_identity_cluster.id }}"
@@ -12,6 +13,9 @@
     provisioner_kubernetes_identity_user: >-
       system:serviceaccount:{{ provisioner_kubernetes_identity_namespace }}:{{ provisioner_kubernetes_identity_sa }}
     provisioner_kubernetes_identity_write: [get, list, watch, create, update, patch]
+    # 대상 클러스터 테넌트 인증서를 Management 에서 받는다 (acme-dnsplus). local(profile-ca)은 지금처럼 Certificate 를 만든다
+    provisioner_kubernetes_identity_tls_external: >-
+      {{ provisioner_kubernetes_identity_cluster.role != 'management' and telos_cert_issuer == 'acme-dnsplus' }}
 
 - name: "프로비저너 네임스페이스·SA·RBAC: {{ provisioner_kubernetes_identity_cluster.id }}"
   kubernetes.core.k8s:
@@ -144,7 +148,7 @@
       - expression: "!variables.del"
         message: "프로비저너는 지우지 않는다 (5-4, orphan 보고만)"
       - expression: "variables.esShapeOk"
-        message: "프로비저너 ExternalSecret 은 ClusterSecretStore, extract 키만, 대상 Secret 이름은 자기 이름(Owner)이어야 한다"
+        message: "프로비저너 ExternalSecret 은 ClusterSecretStore, data(remoteRef) 또는 dataFrom extract 키만, 대상 Secret 이름은 자기 이름(Owner)이어야 한다"
     provisioner_kubernetes_identity_mgmt_validations:
       - expression: >-
           variables.del || object.kind != 'ConfigMap' || (
@@ -176,13 +180,15 @@
       - expression: >-
           variables.del || object.kind in ['Namespace', 'ClusterSecretStore', 'ImageValidatingPolicy', 'ClusterPolicy']
           || (object.kind == 'ExternalSecret' && namespaceObject.metadata.name == 'telos-kyverno')
+          || ({{ provisioner_kubernetes_identity_tls_external | bool | lower }} && object.kind == 'ExternalSecret'
+            && namespaceObject.metadata.name == '{{ provisioner_kubernetes_identity_gateway_namespace }}')
           || (object.kind in ['Certificate', 'Gateway'] && namespaceObject.metadata.name == '{{ provisioner_kubernetes_identity_gateway_namespace }}')
           || (namespaceObject.metadata.name.startsWith('app-')
             && namespaceObject.metadata.?labels['telos.io/purpose'].orValue('') == 'app'
             && !(object.kind in ['Certificate', 'Gateway']))
         message: >-
           프로비저너는 앱 네임스페이스(app-*, purpose=app) 안, telos-kyverno 의 ExternalSecret,
-          {{ provisioner_kubernetes_identity_gateway_namespace }} 의 인증서·Gateway 에만 쓴다
+          {{ provisioner_kubernetes_identity_gateway_namespace }} 의 인증서·Gateway(acme-dnsplus 는 인증서 ExternalSecret 포함)에만 쓴다
       - expression: >-
           variables.del || !(object.kind in ['ClusterSecretStore', 'ImageValidatingPolicy', 'ClusterPolicy', 'Certificate'])
           || (variables.tenant != '-' && !(variables.tenant in {{ provisioner_kubernetes_identity_reserved_tenants | to_json }}))
@@ -250,10 +256,30 @@
             && object.metadata.name.startsWith('registry-pull-')
             && object.spec.secretStoreRef.name == 'openbao-kyverno'
             && variables.esKeys.all(k, k == 'tenants/' + object.metadata.name.substring(14) + '/container-registry/pull'))
-          || (namespaceObject.metadata.name != 'telos-kyverno' &&
+          || ({{ provisioner_kubernetes_identity_tls_external | bool | lower }}
+            && namespaceObject.metadata.name == '{{ provisioner_kubernetes_identity_gateway_namespace }}'
+            && object.metadata.name.matches('^{{ provisioner_kubernetes_identity_gateway_name }}-[a-z0-9]([-a-z0-9]*[a-z0-9])?-tls$')
+            && !(object.metadata.name.substring({{ (provisioner_kubernetes_identity_gateway_name | length) + 1 }}, object.metadata.name.size() - 4)
+                 in {{ provisioner_kubernetes_identity_reserved_tenants | to_json }})
+            && object.metadata.?labels['telos.io/tenant'].orValue('-')
+               == object.metadata.name.substring({{ (provisioner_kubernetes_identity_gateway_name | length) + 1 }}, object.metadata.name.size() - 4)
+            && object.metadata.?labels['telos.io/managed-by'].orValue('') == 'telos-provisioner'
+            && object.spec.secretStoreRef.name == '{{ provisioner_kubernetes_identity_gateway_store }}'
+            && object.spec.?dataFrom.orValue([]).size() == 0
+            && object.spec.?target.?template.?type.orValue('') == 'kubernetes.io/tls'
+            && object.spec.data.all(d, d.remoteRef.?property.orValue('') in ['tls.crt', 'tls.key'])
+            && variables.esKeys.size() > 0
+            && variables.esKeys.all(k, k == 'clusters/{{ provisioner_kubernetes_identity_cluster.id }}/tls/'
+                 + object.metadata.name.substring(0, object.metadata.name.size() - 4)))
+          || (namespaceObject.metadata.name != 'telos-kyverno'
+            && namespaceObject.metadata.name != '{{ provisioner_kubernetes_identity_gateway_namespace }}' &&
             object.spec.secretStoreRef.name == 'openbao-' + namespaceObject.metadata.?labels['telos.io/tenant'].orValue('-')
             && variables.esKeys.all(k, k.startsWith('tenants/' + namespaceObject.metadata.?labels['telos.io/tenant'].orValue('-') + '/')))
-        message: "프로비저너 ExternalSecret 은 앱 네임스페이스에서는 그 테넌트 스토어 openbao-<tenant> 와 키만, telos-kyverno 에서는 registry-pull-<tenant> 와 그 테넌트 pull 키만"
+        message: >-
+          프로비저너 ExternalSecret 은 앱 네임스페이스에서는 그 테넌트 스토어 openbao-<tenant> 와 키만, telos-kyverno 에서는 registry-pull-<tenant> 와
+          그 테넌트 pull 키만, {{ provisioner_kubernetes_identity_gateway_namespace }} 에서는(acme-dnsplus)
+          {{ provisioner_kubernetes_identity_gateway_name }}-<tenant>-tls 와 스토어 {{ provisioner_kubernetes_identity_gateway_store }},
+          키 clusters/{{ provisioner_kubernetes_identity_cluster.id }}/tls/{{ provisioner_kubernetes_identity_gateway_name }}-<tenant> 만
 
 # 포털 런타임 조회 신원 (5-5). 대상 클러스터에만 둔다
 - name: "포털 런타임 조회 신원: {{ provisioner_kubernetes_identity_cluster.id }}"

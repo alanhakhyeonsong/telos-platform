@@ -64,6 +64,54 @@
   ansible.builtin.set_fact:
     telos_mgmt_apps: "{{ telos_gitops_dir }}/clusters/{{ telos_mgmt_id }}"
 
+# 대상 클러스터(ESO·Kyverno)와 운영자 Mac(프로비저너, 포털 개발 실행)이 Management 공개 이름(openbao.ops, harbor 등)의
+# TLS 를 검증하는 CA 번들 파일. 공개 인증서만 담는다 (N6 계약)
+#   profile-ca   : 프로필 CA (scripts/local-pki.sh)
+#   acme-dnsplus : Let's Encrypt 루트 ISRG X1·X2. 원본은 telos-gitops clusters/<mgmt>/gateway/manifests/letsencrypt-roots.yaml
+#                  (data ca.crt) 하나다. 여기서 $TELOS_STATE_DIR/pki/letsencrypt-roots.pem 으로 옮긴다
+- name: 신뢰 CA 번들 파일 경로
+  ansible.builtin.set_fact:
+    telos_trust_ca_file: >-
+      {{ telos_state_dir ~ ('/pki/ca.crt' if telos_cert_issuer == 'profile-ca' else '/pki/letsencrypt-roots.pem') }}
+
+- name: Let's Encrypt 루트 파일 (acme-dnsplus)
+  when: telos_cert_issuer == 'acme-dnsplus'
+  vars:
+    telos_letsencrypt_roots: >-
+      {{ (lookup('ansible.builtin.file', telos_mgmt_apps ~ '/gateway/manifests/letsencrypt-roots.yaml') | from_yaml).data['ca.crt'] }}
+  block:
+    - name: Let's Encrypt 루트 원본이 인증서다
+      ansible.builtin.assert:
+        that:
+          - telos_letsencrypt_roots is string
+          - telos_letsencrypt_roots is search('-----BEGIN CERTIFICATE-----')
+        fail_msg: "{{ telos_mgmt_apps }}/gateway/manifests/letsencrypt-roots.yaml 의 data.ca.crt 가 PEM 인증서가 아니다"
+        quiet: true
+
+    - name: PKI 디렉토리 (0700)
+      ansible.builtin.file:
+        path: "{{ telos_state_dir }}/pki"
+        state: directory
+        mode: "0700"
+
+    - name: Let's Encrypt 루트 파일 쓰기 (공개 인증서, 0644)
+      ansible.builtin.copy:
+        dest: "{{ telos_trust_ca_file }}"
+        content: "{{ telos_letsencrypt_roots }}"
+        mode: "0644"
+
+    # 빌드 CA 번들 (프로비저너 설정 ca-cert-file, N6 계약). 프로비저너가 빌드 네임스페이스 ConfigMap telos-build-sources 의 ca.crt 로 넣고,
+    # 빌드 Pod 는 이 파일을 SSL_CERT_FILE·SSL_CERT_DIR 로 쓴다 (pipeline-library pod/base.yaml). 시스템 루트를 대체하므로
+    # Let's Encrypt 루트만 두면 github.com·Maven Central·Docker Hub 같은 다른 공개 호스트 검증이 깨진다.
+    # 공개 루트 전체(.venv 의 certifi, Mozilla 루트 묶음)에 Let's Encrypt 루트를 더한다. local 은 지금처럼 프로필 CA 만 쓴다
+    - name: 빌드 CA 번들 쓰기 (공개 루트 + Let's Encrypt 루트, 0644)
+      ansible.builtin.copy:
+        dest: "{{ telos_state_dir }}/pki/build-ca-bundle.pem"
+        content: >-
+          {{ lookup('ansible.builtin.file', lookup('ansible.builtin.pipe',
+               ansible_playbook_python ~ ' -c "import certifi; print(certifi.where())"')) ~ '\n' ~ telos_letsencrypt_roots }}
+        mode: "0644"
+
 - name: 플랫폼 네임스페이스 (Application 정의의 destination 에서 읽는다)
   ansible.builtin.set_fact:
     telos_ns_argocd: "{{ (lookup('ansible.builtin.file', telos_mgmt_apps ~ '/argocd/application.yaml') | from_yaml).spec.destination.namespace }}"

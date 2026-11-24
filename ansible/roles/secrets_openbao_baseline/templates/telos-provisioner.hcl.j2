@@ -1,6 +1,7 @@
 # 프로비저너 (5-4, ADR 0022, design.md §3.14.1). 팀 단위 오브젝트만 다룬다. 테넌트 platform 도 테넌트 파일이 있는 테넌트라 포함한다.
 # 막는 것: Management 의 ESO 정책·역할(플랫폼 소비자, kv/platform/* 읽기)과 대상 클러스터의 Kyverno 역할.
 # 같은 이름 eso-telos-<cluster>-platform 이 Management 에서는 플랫폼 소비자, 대상 클러스터에서는 테넌트 platform 이다.
+# 테넌트 인증서 동기화(N6 계약 D2)의 Management eso-cert-push 와 대상 eso-gateway 역할·정책도 막는다 (테넌트 이름 gateway 는 예약)
 # deny 목록은 Ansible 이 인벤토리에서 만든다
 path "auth/token/lookup-self" { capabilities = ["read"] }
 path "auth/token/revoke-self" { capabilities = ["update"] }
@@ -25,9 +26,12 @@ path "sys/policies/acl/eso-telos-*" { capabilities = ["create", "read", "update"
 {% for c in telos_clusters %}
 {% if c.role == 'management' %}
 path "sys/policies/acl/eso-telos-{{ c.id }}-*" { capabilities = ["deny"] }
+path "auth/jwt-telos-{{ c.id }}/role/eso-cert-push" { capabilities = ["deny"] }
 {% else %}
 path "sys/policies/acl/eso-telos-{{ c.id }}-kyverno" { capabilities = ["deny"] }
+path "sys/policies/acl/eso-telos-{{ c.id }}-gateway" { capabilities = ["deny"] }
 path "auth/jwt-telos-{{ c.id }}/role/eso-*" { capabilities = ["create", "read", "update"] }
 path "auth/jwt-telos-{{ c.id }}/role/eso-kyverno" { capabilities = ["deny"] }
+path "auth/jwt-telos-{{ c.id }}/role/eso-gateway" { capabilities = ["deny"] }
 {% endif %}
 {% endfor %}

@@ -1,0 +1,13 @@
+# 프로비저너 프로필 설정 (design.md §3.14.1, ADR 0022). 비밀값은 두지 않는다.
+# 개인키 같은 비밀값은 프로필 상태 디렉토리($TELOS_STATE_DIR, 0600)에 두고 make configure 가 OpenBao 로 옮긴다.
+sourceControl:
+  github:
+    # 계정 소유 GitHub App. 로컬(telos-provisioner-local)과 나눠 프로필별로 키를 회수한다 (N6 계약 D3).
+    # 저장소마다 "Only select repositories" 로 사람이 설치한다. 설치 ID 는 두지 않는다 (저장소마다 조회)
+    appId: 5909656
+    appSlug: telos-provisioner-nhncloud
+    # $TELOS_STATE_DIR 기준 상대 경로. OpenBao kv/platform/provisioner/source-control 로 옮긴다
+    privateKeyFile: secrets/github-app-telos-provisioner-nhncloud.pem
+# main 보호 확인 (design.md §3.13.10 E2). 저장소가 개인 무료 계정의 private 저장소라 보호를 걸 수 없어 로컬과 같이 예외로 둔다
+branchProtection:
+  required: false

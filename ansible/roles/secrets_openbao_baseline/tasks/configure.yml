@@ -88,6 +88,13 @@
   ansible.builtin.set_fact:
     secrets_openbao_baseline_policies: >-
       {%- set p = {} -%}
+      {#- Management 플랫폼 소비자는 kv/clusters/* 를 읽지만 테넌트 인증서 개인키(clusters/<id>/tls/*)는 읽지 않는다.
+          '+' 경로는 우선순위가 낮아 clusters/* 를 이기지 못하므로 클러스터마다 적는다 -#}
+      {%- set tls_deny = [] -%}
+      {%- for t in telos_clusters -%}
+      {%- set _ = tls_deny.append('path "kv/data/clusters/' ~ t.id ~ '/tls/*" { capabilities = ["deny"] }\n') -%}
+      {%- endfor -%}
+      {%- set telos_tls_deny = tls_deny | join('') -%}
       {%- for c in telos_clusters -%}
       {%- if c.role == 'management' -%}
       {%- set _ = p.update({'eso-telos-' ~ c.id ~ '-platform':
@@ -96,7 +103,18 @@
             ~ 'path "kv/data/platform/portal/*" { capabilities = ["deny"] }\n'
             ~ 'path "kv/data/platform/portal/database" { capabilities = ["read"] }\n'
             ~ 'path "kv/data/clusters/*" { capabilities = ["read"] }\n'
+            ~ telos_tls_deny
             ~ 'path "kv/data/tenants/+/gitops-repository/argocd-read" { capabilities = ["read"] }\n'}) -%}
+      {#- 대상 클러스터 테넌트 인증서 게시 (PushSecret, N6 계약 D2). ESO PushSecret 은 데이터 읽기·쓰기와 메타데이터
+          (managed-by 표시 확인·기록)를 쓴다. deletionPolicy None 이라 삭제는 주지 않는다. 대상 클러스터 경로만 -#}
+      {%- if telos_cert_issuer == 'acme-dnsplus' -%}
+      {%- set push = [] -%}
+      {%- for t in telos_clusters if t.role != 'management' -%}
+      {%- set _ = push.append('path "kv/data/clusters/' ~ t.id ~ '/tls/*" { capabilities = ["create", "read", "update"] }\n'
+            ~ 'path "kv/metadata/clusters/' ~ t.id ~ '/tls/*" { capabilities = ["create", "read", "update"] }\n') -%}
+      {%- endfor -%}
+      {%- set _ = p.update({'eso-telos-' ~ c.id ~ '-cert-push': push | join('')}) -%}
+      {%- endif -%}
       {#- 포털 앱 네임스페이스(app-platform-portal-*, 5-5 P7)의 스토어 openbao-portal. 포털 자기 자격 증명과 플랫폼 테넌트 pull robot 만.
           테넌트 스토어 이름 openbao-platform·역할 eso-platform 은 플랫폼 도구가 이미 쓰고 있어 따로 둔다 -#}
       {%- set _ = p.update({'eso-telos-' ~ c.id ~ '-portal':
@@ -113,6 +131,11 @@
       {%- else -%}
       {%- set _ = p.update({'eso-telos-' ~ c.id ~ '-kyverno':
             'path "kv/data/tenants/+/container-registry/pull" { capabilities = ["read"] }\n'}) -%}
+      {#- 자기 클러스터 테넌트 인증서 읽기 (스토어 openbao-gateway, N6 계약 D2) -#}
+      {%- if telos_cert_issuer == 'acme-dnsplus' -%}
+      {%- set _ = p.update({'eso-telos-' ~ c.id ~ '-gateway':
+            'path "kv/data/clusters/' ~ c.id ~ '/tls/*" { capabilities = ["read"] }\n'}) -%}
+      {%- endif -%}
       {#- 테넌트 정책 eso-telos-<cluster>-<tenant> 는 프로비저너가 쓴다 (D3) -#}
       {%- endif -%}
       {%- endfor -%}

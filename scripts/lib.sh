@@ -74,6 +74,26 @@ require_profile() {
   die "$(basename "$0") 는 프로필 $* 전용입니다 (현재 TELOS_PROFILE=$TELOS_PROFILE)"
 }
 
+# Management 공개 이름(openbao.ops, harbor, sso)의 TLS 를 검증하는 CA 번들 파일 (공개 인증서만, N6 계약).
+#   certificate-issuer profile-ca(기본)   : 프로필 CA (scripts/local-pki.sh)
+#   certificate-issuer acme-dnsplus       : Let's Encrypt 루트 (make bootstrap·configure 가 telos-gitops 원본에서 만든다)
+trust_ca_file() {
+  local issuer
+  issuer="$(yq -r '.capabilities."certificate-issuer".provider // "profile-ca"' "$ROOT_DIR/profiles/$TELOS_PROFILE/capabilities.yaml")"
+  if [[ "$issuer" == "profile-ca" ]]; then
+    echo "$TELOS_STATE_DIR/pki/ca.crt"
+  else
+    echo "$TELOS_STATE_DIR/pki/letsencrypt-roots.pem"
+  fi
+}
+
+# 빌드 Pod 가 SSL_CERT_FILE 로 쓰는 CA 번들 (프로비저너 설정 ca-cert-file). 시스템 루트를 대체하므로 acme-dnsplus 는 공개 루트 전체를 담는다
+build_ca_file() {
+  local f
+  f="$(trust_ca_file)"
+  if [[ "$f" == */pki/ca.crt ]]; then echo "$f"; else echo "$TELOS_STATE_DIR/pki/build-ca-bundle.pem"; fi
+}
+
 # CLUSTER_ID → 컨텍스트 이름 telos-<프로필>-<CLUSTER_ID> (로컬은 k3d 이름과 CLUSTER_ID 가 같다)
 ctx_of() { echo "telos-$TELOS_PROFILE-$1"; }
 
