@@ -18,3 +18,6 @@ provisioner_kubernetes_identity_gateway_name: public
 provisioner_kubernetes_identity_gateway_class: telos
 # 테넌트 이름으로 쓰면 시스템 오브젝트와 겹치는 값 (ClusterSecretStore openbao-kyverno 등)
 provisioner_kubernetes_identity_reserved_tenants: [kyverno]
+# Management 포털의 대상 클러스터 런타임 조회 토큰 (5-5 P7). Argo CD 대상 등록 토큰과 같은 수명·갱신 주기
+provisioner_kubernetes_identity_runtime_token_duration: 720h
+provisioner_kubernetes_identity_runtime_renew_after_days: 20

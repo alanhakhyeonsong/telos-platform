@@ -97,6 +97,11 @@
             ~ 'path "kv/data/platform/portal/database" { capabilities = ["read"] }\n'
             ~ 'path "kv/data/clusters/*" { capabilities = ["read"] }\n'
             ~ 'path "kv/data/tenants/+/gitops-repository/argocd-read" { capabilities = ["read"] }\n'}) -%}
+      {#- 포털 앱 네임스페이스(app-platform-portal-*, 5-5 P7)의 스토어 openbao-portal. 포털 자기 자격 증명과 플랫폼 테넌트 pull robot 만.
+          테넌트 스토어 이름 openbao-platform·역할 eso-platform 은 플랫폼 도구가 이미 쓰고 있어 따로 둔다 -#}
+      {%- set _ = p.update({'eso-telos-' ~ c.id ~ '-portal':
+            'path "kv/data/platform/portal/*" { capabilities = ["read"] }\n'
+            ~ 'path "kv/data/tenants/platform/container-registry/pull" { capabilities = ["read"] }\n'}) -%}
       {#- 앱 소스 저장소 키(tenants/+/source-control/*)는 ESO 로 꺼내지 않는다. Jenkins 앱 JCasC 조각이 jenkins-scm 으로 읽는다 (5-4 P7) -#}
       {#- 앱 소스 저장소 읽기 키. 프로비저너가 만드는 앱별 JCasC 조각(Job DSL)이 Controller 에서 읽어 그 Job 범위 자격 증명으로 둔다 (5-4 P7) -#}
       {%- set _ = p.update({'jenkins-scm':

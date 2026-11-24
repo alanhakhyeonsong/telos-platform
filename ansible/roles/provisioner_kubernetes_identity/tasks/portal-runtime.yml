@@ -23,3 +23,68 @@
           - { apiGroups: [""], resources: [pods, pods/log, events], verbs: [get, list, watch] }
           - { apiGroups: [events.k8s.io], resources: [events], verbs: [get, list, watch] }
           - { apiGroups: [apps], resources: [deployments, replicasets], verbs: [get, list, watch] }
+
+# Management 에 배포한 포털(5-5 P7)이 이 클러스터를 읽는 자격 증명. Argo CD 대상 클러스터 등록과 같은 방식(사용자 결정 2026-11-24):
+# 기한 있는 SA 토큰을 발급해 상태 디렉토리(0600)에 두고 OpenBao KV platform/portal/runtime/<CLUSTER_ID> 의 kubeconfig 로 쓴다.
+# 포털은 스토어 openbao-portal 로 받는다. 회전은 configure 재실행(갱신 시점이 지나면 새로 발급)이다
+- name: "포털 런타임 조회 토큰 파일 확인: {{ provisioner_kubernetes_identity_cluster.id }}"
+  ansible.builtin.stat:
+    path: "{{ telos_state_dir }}/secrets/portal-runtime-{{ provisioner_kubernetes_identity_cluster.id }}.token"
+  register: provisioner_kubernetes_identity_runtime_token_file
+
+- name: "포털 런타임 조회 토큰 갱신 필요 여부: {{ provisioner_kubernetes_identity_cluster.id }}"
+  ansible.builtin.set_fact:
+    provisioner_kubernetes_identity_runtime_renew: >-
+      {{ not provisioner_kubernetes_identity_runtime_token_file.stat.exists or
+         (now(utc=true).timestamp() - provisioner_kubernetes_identity_runtime_token_file.stat.mtime)
+           > provisioner_kubernetes_identity_runtime_renew_after_days * 86400 }}
+
+- name: "포털 런타임 조회 토큰 발급 (없거나 갱신 시점): {{ provisioner_kubernetes_identity_cluster.id }}"
+  ansible.builtin.command:
+    argv: [kubectl, --kubeconfig, "{{ telos_kubeconfig }}", --context, "{{ provisioner_kubernetes_identity_cluster.context }}",
+           -n, "{{ provisioner_kubernetes_identity_namespace }}", create, token, "{{ provisioner_kubernetes_identity_portal_runtime_sa }}",
+           --duration, "{{ provisioner_kubernetes_identity_runtime_token_duration }}"]
+  register: provisioner_kubernetes_identity_runtime_token
+  when: provisioner_kubernetes_identity_runtime_renew | bool
+  changed_when: true
+  no_log: true
+
+- name: "포털 런타임 조회 토큰 저장 (0600): {{ provisioner_kubernetes_identity_cluster.id }}"
+  ansible.builtin.copy:
+    dest: "{{ telos_state_dir }}/secrets/portal-runtime-{{ provisioner_kubernetes_identity_cluster.id }}.token"
+    content: "{{ provisioner_kubernetes_identity_runtime_token.stdout }}"
+    mode: "0600"
+  when: provisioner_kubernetes_identity_runtime_renew | bool
+  no_log: true
+
+- name: "API CA (포털 런타임 조회): {{ provisioner_kubernetes_identity_cluster.id }}"
+  ansible.builtin.command:
+    argv: [kubectl, --kubeconfig, "{{ telos_kubeconfig }}", config, view, --raw, --minify,
+           --context, "{{ provisioner_kubernetes_identity_cluster.context }}",
+           -o, "jsonpath={.clusters[0].cluster.certificate-authority-data}"]
+  register: provisioner_kubernetes_identity_runtime_ca
+  changed_when: false
+
+- name: "포털 런타임 조회 자격 증명 KV: {{ provisioner_kubernetes_identity_cluster.id }}"
+  ansible.builtin.include_role:
+    name: secrets_handoff
+    tasks_from: register.yml
+  vars:
+    secrets_handoff_secret:
+      name: "portal-runtime-{{ provisioner_kubernetes_identity_cluster.id }}"
+      kvOnly: true
+      kvPath: "platform/portal/runtime/{{ provisioner_kubernetes_identity_cluster.id }}"
+      # 포털 런타임 모듈은 kubeconfig 파일을 읽는다(컨텍스트 이름 = 로컬 개발과 같은 telos-<프로필>-<CLUSTER_ID>). 파일 하나로 넘긴다
+      data:
+        kubeconfig: >-
+          {{ {'apiVersion': 'v1', 'kind': 'Config',
+              'clusters': [{'name': provisioner_kubernetes_identity_cluster.context,
+                            'cluster': {'server': 'https://k3d-' ~ provisioner_kubernetes_identity_cluster.k3d ~ '-server-0:6443',
+                                        'certificate-authority-data': provisioner_kubernetes_identity_runtime_ca.stdout}}],
+              'users': [{'name': provisioner_kubernetes_identity_cluster.context,
+                         'user': {'token': lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/portal-runtime-'
+                                                  ~ provisioner_kubernetes_identity_cluster.id ~ '.token')}}],
+              'contexts': [{'name': provisioner_kubernetes_identity_cluster.context,
+                            'context': {'cluster': provisioner_kubernetes_identity_cluster.context,
+                                        'user': provisioner_kubernetes_identity_cluster.context}}]} | to_nice_yaml }}
+  when: telos_capabilities['secrets'].enabled | default(false)
