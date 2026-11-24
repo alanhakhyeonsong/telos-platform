@@ -52,10 +52,16 @@
 
     - name: Management Application 디렉토리 목록
       ansible.builtin.set_fact:
+        # find 는 경로를 정규화해 돌려준다 (playbook_dir/../.. 의 .. 가 사라진다). 기준 경로도 realpath 로 맞춰 바로 아래 디렉토리만 고른다
         telos_present_apps: >-
-          {{ telos_mgmt_app_files.files | map(attribute='path')
-             | select('match', '^' ~ (telos_mgmt_apps | regex_escape) ~ '/[^/]+/application\.yaml$')
-             | map('dirname') | map('basename') | sort | list }}
+          {%- set base = telos_mgmt_apps | realpath -%}
+          {%- set out = [] -%}
+          {%- for f in telos_mgmt_app_files.files -%}
+          {%- if (f.path | dirname | dirname | realpath) == base -%}
+          {%- set _ = out.append(f.path | dirname | basename) -%}
+          {%- endif -%}
+          {%- endfor -%}
+          {{ out | sort }}
 
     # 누락 방지 (ADR 0026): clusters/<id>/*/application.yaml 은 정확히 한 단계에 있어야 한다. 목록에만 있고 프로필에 없는 앱은 괜찮다
     - name: 단계 목록 대조
