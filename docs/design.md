@@ -635,7 +635,7 @@ flowchart LR
 
 | 기능 | 사용자가 보는 것 | 포털이 실제로 하는 일 | 단계 |
 |---|---|---|---|
-| 저장소 연결 | 저장소와 대상 환경 선택 | GitHub App 설치 확인, Jenkins Job 생성(Job DSL), GitOps 앱 디렉토리 생성 PR | 5 |
+| 저장소 연결 | 저장소와 대상 환경 선택 | 팀 GitOps 저장소에 앱 디렉토리 생성 PR, 병합 뒤 프로비저너 앱 대조(소스 저장소 GitHub App 설치 확인, deploy key, Jenkins Job, 앱 네임스페이스) | 5 |
 | 빌드 | 실행, 진행 상황, 로그 | Jenkins API로 Job 실행과 로그 조회 | 5 |
 | **배포 추적** | 커밋 하나의 여정: CI 성공 → GitOps 반영 → 배포 정상 | 아래 배포 기록을 모아 표시 | **5 (MVP 핵심)** |
 | 롤백 | "이전 정상 버전으로" 버튼 | GitOps 저장소에 revert 커밋(Alpha) 또는 PR(Beta·Prod) | 5 |
@@ -678,6 +678,7 @@ flowchart LR
 
 - 도구 이벤트(Jenkins 빌드, Argo CD notifications)는 `POST /hooks/delivery/{ci-engine|gitops-cd}` 로 받는다. 출처마다 따로인 토큰(`Authorization: Bearer`, OpenBao `kv/platform/portal/webhook/<출처>`)으로 인증하고, 세션·CSRF 가 없다. 이벤트 본문의 상태는 쓰지 않는다. 상태가 앞으로만 가므로 꾸민 이벤트를 반영하면 잘못된 상태가 영구히 남기 때문이다. 이벤트는 "이 앱을 지금 다시 조회하라"는 신호이고, 대상은 Job 경로(`<tenant>/<app>/<branch>`)와 Application 이름에서 다시 계산해 Argo CD 에서 확인한다. 토큰이 새도 조회 호출만 는다. [확정] (5-5 P4, 발신 쪽 연결은 포털 클러스터 주소가 생기는 P7)
 - 롤백(`deploy:Rollback`)은 대상 배포가 처음 GitOps 에 반영된 리비전의 `values-image.yaml` 을 그대로 되살린다(digest 와 `trace.sourceSha` 가 함께 맞는다). CI 자동 배포 환경(Alpha)은 기본 브랜치에 바로 커밋하고, 그 밖의 환경은 PR 이다. 커밋 메시지·PR 본문에 요청 추적 ID 와 사용자가 남는다. 대상은 기본으로 바로 이전 `DEPLOYED` 이고 지정할 수 있다. 없으면 409 다. 지금 배포 중인 커밋은 동기화 관찰이 가장 최근인 `DEPLOYED` 기록이다(롤백으로 되돌아온 기록은 동기화 정보만 새로 한다) [확정] (5-5 P5e, GitHub 쓰기는 라이브 미검증)
+- 저장소 연결(`repo:Connect`, `team-admin`)은 팀 GitOps 저장소에 `apps/<app>/`(`app.yaml`, `values.yaml`, 환경별 `values.yaml`) 를 커밋 하나로 만든 브랜치 `telos/connect/<app>` 와 PR 을 연다. 팀 GitOps 저장소와 고를 수 있는 환경은 Argo CD 테넌트 프로젝트 `tenant-<id>` 의 `sourceRepos`(GitHub 주소 하나)와 `destinations` 에서 읽는다(포털은 플랫폼 카탈로그를 읽지 않는다). 첫 환경이 CI 자동 배포 대상이다. 앱 이름은 RFC 1123, 40자 이하, `app-<tenant>-<app>` 63자 이하다. 앱이 이미 있거나 연결 PR 이 열려 있으면 409 다. 병합 뒤에는 팀 관리자가 `POST /api/teams/{team}/apps/{app}/reconcile` 로 프로비저너 앱 대조를 적용한다(실패는 실패 단계 코드). 연결 상태(`PULL_REQUEST_OPEN`·`PULL_REQUEST_CLOSED`·`WAITING_RECONCILE`·`READY`)는 저장하지 않고 PR·앱 정의·Argo CD 앱·CI Job 을 그때 읽는다. 저장소 생성과 프로비저너 App 설치는 사람이 한다(ADR 0022) [확정] (5-5 P5f, GitHub 쓰기는 라이브 미검증)
 - 보관은 처음 본 시각 기준 1년이다. 앱·환경마다 최근 `DEPLOYED` 10개는 롤백 대상이라 기간과 관계없이 남긴다. Harbor 보존 규칙(§3.7)의 N 은 이보다 작지 않아야 한다. 하루 한 번 지운다 [확정] (2026-11-24 사용자 결정)
 
 #### 3.11.4 권한 모델
