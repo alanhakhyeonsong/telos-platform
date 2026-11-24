@@ -1,0 +1,56 @@
+# DNS Plus 레코드 선언. zone 레코드의 원하는 상태를 적는 원본이다 (계획서 "DNS Plus 구성").
+# scripts/dnsplus-sync.py 가 이 파일과 DNS Plus 의 현재 상태를 비교해 생성·수정만 한다.
+#
+# 원칙
+# - 삭제 없음: 이 파일에서 지워도 DNS Plus 의 레코드는 남는다. 지우는 것은 콘솔에서 사람이 한다.
+# - 이 파일에 없는 레코드, SOA, apex NS 는 건드리지 않는다. ACME 챌린지 TXT 도 범위 밖이다.
+# - 앵커 A 는 Terraform output 을 따른다 (from_output = "<env>.gateway_fips[<key>]").
+#   output 을 읽지 못하면 그 레코드는 건너뛰고 경고만 낸다. value 대체값은 두지 않는다.
+# - DNS Plus 자격 증명(appkey)은 운영자 Mac 에서만 쓴다. 클러스터에 두지 않는다.
+#   같은 프로젝트의 다른 zone 까지 바꿀 수 있는 키이기 때문이다.
+zone        = "telos-srep.cloud."
+default_ttl = 300
+
+# 앵커 A (Terraform: telos-platform/terraform/envs/nhncloud/<env> 의 gateway_fips output)
+[[records]]
+name        = "mgmt-public-anchor"
+type        = "A"
+from_output = "mgmt-kr1.gateway_fips[mgmt-kr1-public]"
+
+[[records]]
+name        = "mgmt-ops-anchor"
+type        = "A"
+from_output = "mgmt-kr1.gateway_fips[mgmt-kr1-ops]"
+
+[[records]]
+name        = "alpha-public-anchor"
+type        = "A"
+from_output = "alpha-kr1.gateway_fips[alpha-kr1-public]"
+
+# 서비스 이름은 앵커를 가리키는 CNAME
+[[records]]
+name  = "portal"
+type  = "CNAME"
+value = "mgmt-public-anchor.telos-srep.cloud."
+
+[[records]]
+name  = "sso"
+type  = "CNAME"
+value = "mgmt-public-anchor.telos-srep.cloud."
+
+[[records]]
+name  = "harbor"
+type  = "CNAME"
+value = "mgmt-ops-anchor.telos-srep.cloud."
+
+# 와일드카드: DNS Plus 가 받는 것을 2026-11-25 실측했다 (`*.n1-probe` A, 여러 단계 이름 a.b.n1-probe 도 응답).
+# *.ops 는 도구 UI, *.apps 는 테넌트 앱(<app>.<tenant>.apps)을 한 줄로 받는다. 명시 레코드(harbor 등)가 우선한다.
+[[records]]
+name  = "*.ops"
+type  = "CNAME"
+value = "mgmt-ops-anchor.telos-srep.cloud."
+
+[[records]]
+name  = "*.apps"
+type  = "CNAME"
+value = "alpha-public-anchor.telos-srep.cloud."

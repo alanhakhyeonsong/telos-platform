@@ -79,8 +79,10 @@
         kubeconfig: >-
           {{ {'apiVersion': 'v1', 'kind': 'Config',
               'clusters': [{'name': provisioner_kubernetes_identity_cluster.context,
-                            'cluster': {'server': 'https://k3d-' ~ provisioner_kubernetes_identity_cluster.k3d ~ '-server-0:6443',
-                                        'certificate-authority-data': provisioner_kubernetes_identity_runtime_ca.stdout}}],
+                            'cluster': {'server': provisioner_kubernetes_identity_cluster.in_cluster_api.server,
+                                        'certificate-authority-data': provisioner_kubernetes_identity_runtime_ca.stdout}
+                                       | combine({'tls-server-name': provisioner_kubernetes_identity_cluster.in_cluster_api.serverName}
+                                                 if provisioner_kubernetes_identity_cluster.in_cluster_api.serverName else {})}],
               'users': [{'name': provisioner_kubernetes_identity_cluster.context,
                          'user': {'token': lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/portal-runtime-'
                                                   ~ provisioner_kubernetes_identity_cluster.id ~ '.token')}}],

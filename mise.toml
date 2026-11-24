@@ -5,3 +5,5 @@ kubectl = "1.35"
 helm = "3.19.5"
 # OpenBao CLI: 운영자 OIDC 로그인(make configure 의 AppRole secret_id 발급, ADR 0020). 서버와 같은 버전
 openbao = "2.7.2"
+# Terraform: 대상 프로필 nhncloud 의 인프라 자원 (ADR 0006, 0024). provider nhn-cloud/nhncloud 1.0.x 는 1.14.9 로 검증했다
+terraform = "1.14.9"

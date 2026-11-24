@@ -17,6 +17,7 @@
     telos_gitops_repo_url: git@github.com:alanhakhyeonsong/telos-gitops.git
     telos_gitops_deploy_key: "{{ telos_state_dir }}/gitops-deploy-key"
     telos_identity_cm: telos-cluster-identity
+    telos_dnsplus_solver_ns: telos-cert-manager-dnsplus   # DNS-01 솔버 전용 네임스페이스 (ADR 0025)
     telos_capabilities_file: "{{ playbook_dir }}/../../profiles/{{ telos_profile }}/capabilities.yaml"
     # 역할별로 지금 구현된 구현체 (design.md §3.16). 여기에 없는 구현체를 켜면 부트스트랩이 멈춘다
     telos_implemented_providers:
@@ -28,6 +29,8 @@
       ingress-gateway: [envoy-gateway]
       secrets: [openbao]
       identity: [keycloak]
+      certificate-issuer: [profile-ca, acme-dnsplus]   # §3.16.1, ADR 0025
+      dns: [nhncloud-dnsplus]                          # 레코드는 scripts/dnsplus-sync.py 가 맞춘다 (Ansible 밖)
   pre_tasks:
     # 여러 역할이 쓰는 공통 사실값. 가드(guard 역할)가 이 값으로 kubeconfig 를 검사한다
     - name: 인벤토리 읽기
@@ -44,6 +47,10 @@
       ansible.builtin.set_fact:
         telos_capabilities: "{{ (lookup('ansible.builtin.file', telos_capabilities_file) | from_yaml).capabilities }}"
 
+    - name: 인증서 발급 방식 (없으면 프로필 CA)
+      ansible.builtin.set_fact:
+        telos_cert_issuer: "{{ (telos_capabilities['certificate-issuer'] | default({'provider': 'profile-ca'})).provider }}"
+
     - name: 켠 역할은 구현된 구현체여야 한다
       ansible.builtin.assert:
         that:
@@ -54,18 +61,23 @@
       loop_control:
         label: "{{ item.key }}={{ item.value.provider }}"
 
+    # GitOps 경로는 clusters/<Management CLUSTER_ID>/, 루트 Application 은 root-<Management CLUSTER_ID> (로컬은 mgmt)
+    - name: Management 클러스터 지정
+      ansible.builtin.set_fact:
+        telos_mgmt_id: "{{ (telos_clusters | selectattr('role', 'equalto', 'management') | first).id }}"
+        telos_mgmt_context: "{{ (telos_clusters | selectattr('role', 'equalto', 'management') | first).context }}"
+
+    - name: Management GitOps 경로
+      ansible.builtin.set_fact:
+        telos_mgmt_apps: "{{ telos_gitops_dir }}/clusters/{{ telos_mgmt_id }}"
+
     - name: 플랫폼 네임스페이스 (Application 정의의 destination 에서 읽는다)
       ansible.builtin.set_fact:
         telos_ns_argocd: "{{ (lookup('ansible.builtin.file', telos_mgmt_apps ~ '/argocd/application.yaml') | from_yaml).spec.destination.namespace }}"
         telos_ns_jenkins: "{{ (lookup('ansible.builtin.file', telos_mgmt_apps ~ '/jenkins/application.yaml') | from_yaml).spec.destination.namespace }}"
-      vars:
-        telos_mgmt_apps: "{{ telos_gitops_dir }}/clusters/mgmt"
-
-    - name: Management 컨텍스트 지정
-      ansible.builtin.set_fact:
-        telos_mgmt_context: "{{ (telos_clusters | selectattr('role', 'equalto', 'management') | first).context }}"
   roles:
     - guard
     - cluster_identity
+    - cluster_baseline
     - bootstrap_secrets
     - argocd_bootstrap

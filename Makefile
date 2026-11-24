@@ -1,12 +1,12 @@
 SHELL := /bin/bash
 # mise 로 설치한 shellcheck 는 전역 버전이 없을 수 있어 버전을 명시해 실행한다
 SHELLCHECK ?= mise x shellcheck@0.10.0 -- shellcheck
-SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/cluster-hosts.sh scripts/stop.sh scripts/start.sh scripts/openbao-ansible-login.sh scripts/provisioner-login.sh scripts/provision.sh scripts/portal-dev.sh scripts/verify-provisioner-identity.sh scripts/verify-provisioner.sh scripts/verify-portal-identity.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/verify-stage3.sh scripts/verify-stage4.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh scripts/chart-publish.sh pipeline-library/resources/io/telos/publish.sh pipeline-library/resources/io/telos/oci-tag.sh
+SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/cluster-hosts.sh scripts/stop.sh scripts/start.sh scripts/openbao-ansible-login.sh scripts/provisioner-login.sh scripts/provision.sh scripts/portal-dev.sh scripts/verify-provisioner-identity.sh scripts/verify-provisioner.sh scripts/verify-portal-identity.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/verify-stage3.sh scripts/verify-stage4.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh scripts/chart-publish.sh scripts/tf.sh scripts/plan-guard.sh scripts/tests/test-plan-guard.sh pipeline-library/resources/io/telos/publish.sh pipeline-library/resources/io/telos/oci-tag.sh
 VENV := .venv
 PROFILE ?= local
 ANSIBLE_PLAYBOOK := cd ansible && ../$(VENV)/bin/ansible-playbook -i localhost,
 
-.PHONY: help tools gitops-deploy-key provisioner-login provision portal-dev verify-provisioner-identity verify-provisioner verify-portal-identity preflight cluster stop start bootstrap configure chart-publish up status verify-stage1 verify-stage2 verify-tenancy verify-stage3 verify-stage4 down lint
+.PHONY: dns-plan dns-apply tf-init tf-plan tf-apply tf-test help tools gitops-deploy-key provisioner-login provision portal-dev verify-provisioner-identity verify-provisioner verify-portal-identity preflight cluster stop start bootstrap configure chart-publish up status verify-stage1 verify-stage2 verify-tenancy verify-stage3 verify-stage4 down lint
 
 help:
 	@echo "make tools              Ansible 실행 환경 (.venv, 컬렉션) 설치"
@@ -31,6 +31,12 @@ help:
 	@echo "make portal-dev            포털 BFF 로컬 개발 실행 (5-5, 127.0.0.1:18080, Ctrl-C 로 끝낸다. PROVISIONER=true 면 대조 실행, WEB=true 면 FE 도 띄운다)"
 	@echo "make verify-portal-identity  포털 머신 신원·도구 계정 권한 대조군 (5-5, configure 뒤)"
 	@echo "make verify-provisioner 프로비저너 완료 기준 (새 테넌트 team-prove 등록·빌드·배포·테넌트 간 거부, 약 15분)"
+	@echo "make dns-plan            DNS Plus 레코드 비교 (PROFILE=nhncloud, 읽기 전용, 변경 있으면 종료 코드 2)"
+	@echo "make dns-apply           DNS Plus 레코드 생성·수정 (PROFILE=nhncloud, 확인 질문, 삭제 없음)"
+	@echo "make tf-init            Terraform init (PROFILE=nhncloud ENV=mgmt-kr1|alpha-kr1, state 는 \$$HOME/.telos/nhncloud/terraform/<ENV>/)"
+	@echo "make tf-plan            Terraform plan + plan-guard (삭제·재생성, telos- 밖 이름이면 실패. 읽기 전용)"
+	@echo "make tf-apply CONFIRM=yes  Terraform apply (guard 를 통과한 plan 만. 자원을 만든다)"
+	@echo "make tf-test            Terraform fmt -check, validate, mock 테스트 (자격 증명 불필요)"
 	@echo "make down CONFIRM=yes   로컬 프로필 리소스 삭제"
 	@echo "make lint               셸·Ansible 정적 검사"
 	@echo ""
@@ -108,10 +114,40 @@ down:
 	@scripts/down.sh --yes
 
 lint:
-	@for f in $(SCRIPTS) profiles/local/env.sh; do bash -n $$f || exit 1; done
-	@$(SHELLCHECK) -x -P SCRIPTDIR $(SCRIPTS) profiles/local/env.sh
+	@for f in $(SCRIPTS) profiles/local/env.sh profiles/nhncloud/env.sh; do bash -n $$f || exit 1; done
+	@$(SHELLCHECK) -x -P SCRIPTDIR $(SCRIPTS) profiles/local/env.sh profiles/nhncloud/env.sh
 	@cd ansible && ../$(VENV)/bin/ansible-lint -q playbooks roles
 	@echo "lint OK"
 
 chart-publish:
 	@scripts/chart-publish.sh $(CHART)
+
+# DNS Plus 레코드 동기화 (nhncloud 프로필). 자격 증명은 TELOS_DNSPLUS_APPKEY 또는 ~/.telos/nhncloud/dnsplus.env
+dns-plan:
+	@scripts/dnsplus-sync.py plan profiles/$(PROFILE)/dns.toml
+
+dns-apply:
+	@scripts/dnsplus-sync.py apply profiles/$(PROFILE)/dns.toml
+
+# Terraform (nhncloud 프로필, ADR 0024). ENV=mgmt-kr1|alpha-kr1. 자격 증명은 profiles/nhncloud/env.sh 가 export 한다.
+tf-init:
+	@scripts/tf.sh init $(PROFILE) "$(ENV)"
+
+tf-plan:
+	@scripts/tf.sh plan $(PROFILE) "$(ENV)"
+
+# 자원을 만든다. CONFIRM=yes 없이는 실행하지 않는다
+tf-apply:
+	@if [ "$(CONFIRM)" != "yes" ]; then echo "make tf-apply PROFILE=nhncloud ENV=<mgmt-kr1|alpha-kr1> CONFIRM=yes 로 실행하세요."; exit 1; fi
+	@CONFIRM=$(CONFIRM) scripts/tf.sh apply $(PROFILE) "$(ENV)"
+
+# 자격 증명 없이 도는 정적 검사 (mock provider). .terraform 이 없으면 init -backend=false 를 한다 (tf-init 한 env 의 backend 설정은 건드리지 않는다)
+tf-test:
+	@scripts/tests/test-plan-guard.sh
+	@for e in mgmt-kr1 alpha-kr1; do \
+	  d=terraform/envs/nhncloud/$$e; \
+	  { [ -d $$d/.terraform ] || terraform -chdir=$$d init -backend=false -input=false >/dev/null; } && \
+	  terraform fmt -check -recursive terraform && \
+	  terraform -chdir=$$d validate && \
+	  terraform -chdir=$$d test || exit 1; \
+	done

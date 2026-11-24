@@ -13,3 +13,18 @@ cosign.key
 .omc-workspace
 .venv/
 ansible/collections/
+
+# Terraform (nhncloud). state 는 저장소 밖 $HOME/.telos/<프로필>/terraform/ 에 둔다.
+# .terraform/ 은 provider 캐시와 backend 설정이라 올리지 않는다. .terraform.lock.hcl 은 provider 해시 고정이라 올린다.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+plan.bin
+plan.json
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*.auto.tfvars
+secrets.tfvars

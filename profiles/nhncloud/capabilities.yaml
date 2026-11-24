@@ -1,0 +1,16 @@
+# nhncloud 프로필의 역할(capability)별 구현체 선택 (design.md §3.16, ADR 0009·0024).
+# 처음에는 로컬과 같은 구성으로 시작하고, 클라우드가 바꾸는 역할(인증서, DNS)만 다르게 둔다.
+# 부트스트랩은 구현되지 않은 구현체를 고르면 멈춘다 (ansible/playbooks/bootstrap.yml 의 telos_implemented_providers).
+capabilities:
+  source-control:     { provider: github,    enabled: true }
+  gitops-repository:  { provider: github,    enabled: true }
+  gitops-cd:          { provider: argocd,    enabled: true }
+  ci-engine:          { provider: jenkins,   enabled: true }
+  container-registry: { provider: harbor,    placement: in-cluster, enabled: true }    # ADR 0011, 저장소는 블록 PVC
+  ingress-gateway:    { provider: envoy-gateway, enabled: true }    # ADR 0010, LB 는 NKS CCM (ADR 0024)
+  secrets:            { provider: openbao,   placement: in-cluster, enabled: true }    # ADR 0016
+  identity:           { provider: keycloak,  placement: in-cluster, enabled: true }    # ADR 0021
+  package-repository: { provider: nexus,     placement: in-cluster, enabled: false }
+  code-quality:       { provider: sonarqube, enabled: false }
+  certificate-issuer: { provider: acme-dnsplus, enabled: true }  # Let's Encrypt + DNS Plus DNS-01 솔버, Management 에만 (ADR 0025)
+  dns:                { provider: nhncloud-dnsplus, enabled: true }  # 레코드 원본 profiles/nhncloud/dns.toml

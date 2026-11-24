@@ -123,9 +123,12 @@
       refreshInterval: 1m
       data:
         name: "{{ target.id }}"
-        # 로컬 프로필: Management Pod 가 Docker 네트워크 이름으로 대상 API 에 닿는다 (API 인증서 SAN 에 포함)
-        server: "https://k3d-{{ target.k3d }}-server-0:6443"
+        # Management Pod 가 닿는 클러스터 안 주소 (configure.yml 의 in_cluster_api). NKS 는 VPC 사설 주소이고,
+        # 인증서 검증은 NKS 가 준 API 호스트 이름(serverName)으로 한다 (ADR 0024)
+        server: "{{ target.in_cluster_api.server }}"
         clusterResources: "false"
         config: >-
           {{ {'bearerToken': lookup('ansible.builtin.file', telos_state_dir ~ '/secrets/argocd-cluster-' ~ target.id ~ '.token'),
-              'tlsClientConfig': {'caData': target_cluster_registration_ca.stdout}} | to_json }}
+              'tlsClientConfig': {'caData': target_cluster_registration_ca.stdout}
+                                 | combine({'serverName': target.in_cluster_api.serverName} if target.in_cluster_api.serverName else {})}
+             | to_json }}

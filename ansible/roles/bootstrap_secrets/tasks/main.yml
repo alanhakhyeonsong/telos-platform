@@ -44,11 +44,16 @@
           telos.io/tenant: platform
           telos.io/purpose: "{{ item.purpose }}"
           telos.io/capability: "{{ item.capability }}"
-  loop:
-    - { name: "{{ telos_ns_argocd }}", purpose: platform-tool, capability: gitops-cd }
-    - { name: "{{ telos_ns_jenkins }}", purpose: platform-tool, capability: ci-engine }
-    - { name: telos-cert-manager, purpose: platform-tool, capability: tls-issuer }
-    - { name: telos-harbor, purpose: platform-tool, capability: container-registry }
+  loop: "{{ bootstrap_secrets_namespaces + (bootstrap_secrets_solver_namespaces if telos_cert_issuer == 'acme-dnsplus' else []) }}"
+  vars:
+    bootstrap_secrets_namespaces:
+      - { name: "{{ telos_ns_argocd }}", purpose: platform-tool, capability: gitops-cd }
+      - { name: "{{ telos_ns_jenkins }}", purpose: platform-tool, capability: ci-engine }
+      - { name: telos-cert-manager, purpose: platform-tool, capability: tls-issuer }
+      - { name: telos-harbor, purpose: platform-tool, capability: container-registry }
+    # DNS-01 솔버 전용 (ADR 0025). appkey Secret 은 이 네임스페이스에만 둔다
+    bootstrap_secrets_solver_namespaces:
+      - { name: "{{ telos_dnsplus_solver_ns }}", purpose: platform-tool, capability: tls-issuer }
   loop_control:
     label: "{{ item.name }}"
 
@@ -89,36 +94,81 @@
         sshPrivateKey: "{{ lookup('ansible.builtin.file', telos_gitops_deploy_key) }}"
   no_log: true
 
-# 프로필 CA (make cluster 가 scripts/local-pki.sh 로 만든다). cert-manager ClusterIssuer telos-ca 가 쓴다 (design.md §6.1.1)
-- name: 프로필 CA 파일 확인
-  ansible.builtin.stat:
-    path: "{{ telos_state_dir }}/pki/ca.key"
-  register: bootstrap_secrets_ca_key
+# 인증서 발급 방식은 capabilities 의 certificate-issuer 로 고른다 (design.md §3.16.1)
+#   profile-ca   : 프로필 CA (make cluster 가 scripts/local-pki.sh 로 만든다). cert-manager ClusterIssuer telos-ca 가 쓴다 (§6.1.1)
+#   acme-dnsplus : Let's Encrypt + DNS Plus DNS-01 솔버 (ADR 0025). 솔버 네임스페이스에만 appkey Secret 을 둔다
+- name: 프로필 CA
+  when: telos_cert_issuer == 'profile-ca'
+  block:
+    - name: 프로필 CA 파일 확인
+      ansible.builtin.stat:
+        path: "{{ telos_state_dir }}/pki/ca.key"
+      register: bootstrap_secrets_ca_key
 
-- name: 프로필 CA 가 있고 개인키가 0600 이다
-  ansible.builtin.assert:
-    that:
-      - bootstrap_secrets_ca_key.stat.exists
-      - bootstrap_secrets_ca_key.stat.mode == '0600'
-    fail_msg: "{{ telos_state_dir }}/pki/ca.key 가 없거나 권한이 다릅니다 (scripts/local-pki.sh)"
-    quiet: true
+    - name: 프로필 CA 가 있고 개인키가 0600 이다
+      ansible.builtin.assert:
+        that:
+          - bootstrap_secrets_ca_key.stat.exists
+          - bootstrap_secrets_ca_key.stat.mode == '0600'
+        fail_msg: "{{ telos_state_dir }}/pki/ca.key 가 없거나 권한이 다릅니다 (scripts/local-pki.sh)"
+        quiet: true
 
-- name: CA 발급자 Secret (telos-cert-manager/telos-ca)
-  kubernetes.core.k8s:
-    kubeconfig: "{{ telos_kubeconfig }}"
-    context: "{{ telos_mgmt_context }}"
-    state: present
-    definition:
-      apiVersion: v1
-      kind: Secret
-      metadata:
-        name: telos-ca
-        namespace: telos-cert-manager
-      type: kubernetes.io/tls
-      stringData:
-        tls.crt: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.crt') }}"
-        tls.key: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.key') }}"
-  no_log: true
+    - name: CA 발급자 Secret (telos-cert-manager/telos-ca)
+      kubernetes.core.k8s:
+        kubeconfig: "{{ telos_kubeconfig }}"
+        context: "{{ telos_mgmt_context }}"
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: telos-ca
+            namespace: telos-cert-manager
+          type: kubernetes.io/tls
+          stringData:
+            tls.crt: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.crt') }}"
+            tls.key: "{{ lookup('ansible.builtin.file', telos_state_dir ~ '/pki/ca.key') }}"
+      no_log: true
+
+# 5단계 OpenBao + ESO 로 넘기기 전까지 부트스트랩이 같은 이름·키로 만든다 (ADR 0025 비밀값 행)
+- name: DNS Plus appkey (DNS-01 솔버 전용)
+  when: telos_cert_issuer == 'acme-dnsplus'
+  block:
+    - name: DNS Plus appkey 파일 확인
+      ansible.builtin.stat:
+        path: "{{ telos_state_dir }}/dnsplus.env"
+      register: bootstrap_secrets_dnsplus_env
+
+    - name: DNS Plus appkey 파일이 있고 0600 이다
+      ansible.builtin.assert:
+        that:
+          - bootstrap_secrets_dnsplus_env.stat.exists
+          - bootstrap_secrets_dnsplus_env.stat.mode == '0600'
+        fail_msg: "{{ telos_state_dir }}/dnsplus.env 가 없거나 권한이 0600 이 아닙니다"
+        quiet: true
+
+    - name: DNS Plus appkey 읽기
+      ansible.builtin.set_fact:
+        bootstrap_secrets_dnsplus_appkey: >-
+          {{ (lookup('ansible.builtin.file', telos_state_dir ~ '/dnsplus.env').splitlines()
+              | select('match', '^TELOS_DNSPLUS_APPKEY=') | first).split('=', 1)[1] }}
+      no_log: true
+
+    - name: DNS Plus appkey Secret (솔버 네임스페이스에만)
+      kubernetes.core.k8s:
+        kubeconfig: "{{ telos_kubeconfig }}"
+        context: "{{ telos_mgmt_context }}"
+        state: present
+        definition:
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: dnsplus-appkey
+            namespace: "{{ telos_dnsplus_solver_ns }}"
+          type: Opaque
+          stringData:
+            appkey: "{{ bootstrap_secrets_dnsplus_appkey }}"
+      no_log: true
 
 - name: Harbor 관리자 비밀번호 (없으면 생성)
   ansible.builtin.set_fact:

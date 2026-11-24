@@ -3,7 +3,7 @@
 # Argo CD 가 자기 Application 을 갖게 된 뒤에는 helm 으로 다시 설치하지 않는다.
 - name: Argo CD Application 정의 읽기
   ansible.builtin.set_fact:
-    argocd_bootstrap_app: "{{ lookup('ansible.builtin.file', telos_gitops_dir ~ '/clusters/mgmt/argocd/application.yaml') | from_yaml }}"
+    argocd_bootstrap_app: "{{ lookup('ansible.builtin.file', telos_mgmt_apps ~ '/argocd/application.yaml') | from_yaml }}"
 
 - name: 차트 소스 선택
   ansible.builtin.set_fact:
@@ -52,7 +52,7 @@
     chart_version: "{{ argocd_bootstrap_chart.targetRevision }}"
     release_namespace: "{{ telos_ns_argocd }}"
     values_files:
-      - "{{ telos_gitops_dir }}/clusters/mgmt/argocd/values.yaml"
+      - "{{ telos_mgmt_apps }}/argocd/values.yaml"
     wait: true
     wait_timeout: 20m       # 클러스터를 새로 만들면 이미지 캐시가 없어 quay.io 내려받기가 오래 걸릴 수 있다
   when: argocd_bootstrap_self_app.resources | default([]) | length == 0
@@ -64,12 +64,12 @@
     state: present
     src: "{{ telos_gitops_dir }}/projects/platform-mgmt.yaml"
 
-- name: 루트 Application root-mgmt
+- name: 루트 Application root-{{ telos_mgmt_id }}
   kubernetes.core.k8s:
     kubeconfig: "{{ telos_kubeconfig }}"
     context: "{{ telos_mgmt_context }}"
     state: present
-    src: "{{ telos_gitops_dir }}/bootstrap/root-mgmt.yaml"
+    src: "{{ telos_gitops_dir }}/bootstrap/root-{{ telos_mgmt_id }}.yaml"
 
 - name: 루트 Application 동기화 대기
   kubernetes.core.k8s_info:
@@ -78,7 +78,7 @@
     api_version: argoproj.io/v1alpha1
     kind: Application
     namespace: "{{ telos_ns_argocd }}"
-    name: root-mgmt
+    name: root-{{ telos_mgmt_id }}
   register: argocd_bootstrap_root
   until: >-
     argocd_bootstrap_root.resources | length > 0

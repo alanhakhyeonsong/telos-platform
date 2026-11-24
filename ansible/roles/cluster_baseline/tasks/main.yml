@@ -1,0 +1,66 @@
+# 클라우드가 정해 주지 않는 클러스터 바탕을 맞춘다 (ADR 0024, 2026-11-25 결정).
+# 인벤토리의 nodeRoles·storageClass 가 있는 클러스터에만 적용한다. 로컬(k3d)은 정의 파일이 이미 정하므로 해당 없음.
+# NKS 는 노드 교체·증설 때 라벨을 다시 붙이지 않는다. 노드를 바꾼 뒤에는 make bootstrap 을 다시 실행한다.
+- name: 노드그룹별 노드 목록
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ item.0.context }}"
+    kind: Node
+    label_selectors:
+      - "magnum.openstack.org/nodegroup={{ item.1.nodegroup }}"
+  loop: "{{ telos_clusters | subelements('nodeRoles', skip_missing=True) }}"
+  loop_control:
+    label: "{{ item.0.id }}/{{ item.1.nodegroup }}"
+  register: cluster_baseline_nodes
+
+- name: 노드그룹마다 노드가 하나 이상 있다 (노드그룹 이름 오타 방지)
+  ansible.builtin.assert:
+    that:
+      - item.resources | length > 0
+    fail_msg: "{{ item.item.0.id }} 에 노드그룹 {{ item.item.1.nodegroup }} 노드가 없습니다"
+    quiet: true
+  loop: "{{ cluster_baseline_nodes.results }}"
+  loop_control:
+    label: "{{ item.item.0.id }}/{{ item.item.1.nodegroup }}"
+
+# 테인트는 이 역할이 정한 key 의 것만 바꾸고, 클라우드나 다른 컨트롤러가 붙인 테인트는 그대로 둔다
+- name: 역할 라벨과 테인트
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ item.0.item.0.context }}"
+    state: patched
+    kind: Node
+    name: "{{ item.1.metadata.name }}"
+    definition:
+      metadata:
+        labels: "{{ item.0.item.1.labels | default({}) }}"
+      spec:
+        taints: >-
+          {{ (item.1.spec.taints | default([]) | rejectattr('key', 'in', wanted_keys) | list)
+             + (item.0.item.1.taints | default([])) }}
+  vars:
+    wanted_keys: "{{ item.0.item.1.taints | default([]) | map(attribute='key') | list }}"
+  loop: "{{ cluster_baseline_nodes.results | subelements('resources') }}"
+  loop_control:
+    label: "{{ item.0.item.0.id }}/{{ item.1.metadata.name }}"
+
+- name: 기본 StorageClass
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ item.context }}"
+    state: present
+    definition:
+      apiVersion: storage.k8s.io/v1
+      kind: StorageClass
+      metadata:
+        name: "{{ item.storageClass.name }}"
+        annotations:
+          storageclass.kubernetes.io/is-default-class: "true"
+      provisioner: "{{ item.storageClass.provisioner }}"
+      parameters: "{{ item.storageClass.parameters | default({}) }}"
+      reclaimPolicy: "{{ item.storageClass.reclaimPolicy | default('Delete') }}"
+      volumeBindingMode: "{{ item.storageClass.volumeBindingMode | default('WaitForFirstConsumer') }}"
+      allowVolumeExpansion: "{{ item.storageClass.allowVolumeExpansion | default(false) }}"
+  loop: "{{ telos_clusters | selectattr('storageClass', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.id }}/{{ item.storageClass.name }}"

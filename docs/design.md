@@ -75,10 +75,11 @@
 | **[확정]** | 플랫폼은 도구가 아니라 역할(capability)에 의존한다. 도구는 역할의 구현체로 추가·교체하고, IAM 액션·빌드 설정·포털 어댑터는 역할 단위로 고정한다(§3.16, ADR 0009). |
 | **[확정]** | 플랫폼 도구는 Argo CD Application으로 설치하고, 도구 내부 설정은 Argo CD에 맡기지 않는다. 시스템 수준 기반 설정은 Ansible, 팀·앱 단위 설정은 Telos 프로비저너가 소유한다(§3.14, [ADR 0007](adr/0007-tool-lifecycle-and-config-ownership.md)). |
 | **[확정]** | 관리형 Kubernetes의 인프라 자원은 **Terraform**, 호스트 구성과 모든 프로필 공통 부트스트랩은 **Ansible**, 부트스트랩 이후 클러스터 안 상태는 **Argo CD**가 맡는다. Makefile은 얇은 진입점이다(§3.9.3, [ADR 0006](adr/0006-terraform-ansible-gitops-layers.md)). |
+| **[확정]** | 첫 대상 프로필은 **`nhncloud`**: NHN Cloud NKS 두 클러스터 `mgmt-kr1`·`alpha-kr1`, 도메인 `telos-srep.cloud`(DNS Plus). 사내 공유 프로젝트 안에서 `telos-` 접두사와 소유 경계로 분리하고, LB 는 Envoy Gateway Service 를 보고 CCM 이 만들며 TLS 는 Envoy 가 종단한다(§3.9, §6.1.1, [ADR 0024](adr/0024-nhncloud-target-profile.md)). 와일드카드 인증서는 직접 작성한 DNS Plus DNS-01 솔버로 발급하고 솔버를 격리한다([ADR 0025](adr/0025-dns01-solver-for-dnsplus.md)). |
 | **[확정]** | 로그·트레이스·메트릭 보관 주기는 **30일**이다(§6.5). 감사 기록은 이 정책과 분리한다. |
 | **[확정]** | 클러스터 안 도구와 사용자 앱의 배포 정의는 **Helm 차트 + Git의 values** 로 둔다. 플랫폼 도구는 upstream 차트, 사용자 앱은 Telos 표준 앱 차트를 쓴다(§3.5, [ADR 0004](adr/0004-helm-as-default-packaging.md)). |
 | **[제안]** | 참조 VM 구성(§3.9), 단일 Jenkins Controller, BuildKit rootless, Kyverno 이미지 검증, ESO, 정책 기반 인가 모델(§3.13.4), 관측 스택 Prometheus·Grafana·Loki·Alloy (Tempo는 5단계, §6.5). |
-| **[미결정]** | 호스트와 Kubernetes 배포판, 운영자 kubectl 직접 접근 규칙(§3.13.6), Beta·Prod 승인 규칙·취약점 차단 수치와 RTO·RPO 수치, 서비스 메시(Istio) 도입 여부(§8.2). |
+| **[미결정]** | 호스트와 Kubernetes 배포판(`nhncloud` 프로필 밖의 환경), 운영자 kubectl 직접 접근 규칙(§3.13.6), Beta·Prod 승인 규칙·취약점 차단 수치와 RTO·RPO 수치, 서비스 메시(Istio) 도입 여부(§8.2). |
 
 ---
 
@@ -519,17 +520,18 @@ Telos는 같은 배포 정의(GitOps 저장소)를 여러 환경에 배포한다
 |---|---|---|---|
 | `local` | 24 GB Mac + k3d. 1~4단계 검증, 5단계 일부 (§3.10) | `profiles/local/`, [로컬 환경 프로필](profiles/local-k3d.md) | 사용 중 |
 | `reference-vm` | 아래 7 VM 참조 구성. 노드 장애·백업 복구 등 로컬에서 못 하는 6단계 검증 | 미작성 | [제안] |
-| `target` | 실제 배포 대상 환경 (사내 VM 또는 클라우드) | 미작성 | [미결정] |
+| `nhncloud` | 첫 대상 환경. NHN Cloud(KR1) NKS `mgmt-kr1`·`alpha-kr1`, 도메인 `telos-srep.cloud` ([ADR 0024](adr/0024-nhncloud-target-profile.md)) | `profiles/nhncloud/`, `terraform/envs/nhncloud/` | [확정] 구축 중 |
+| `target` (그 밖) | 다른 대상 환경 (사내 VM 또는 다른 클라우드) | 미작성 | [미결정] |
 
-| 프로필마다 달라지는 값 | local | 정할 곳 |
-|---|---|---|
-| 클러스터 배포판·노드 구성 | k3d (k3s), mgmt 3노드, alpha 1노드 | 프로필 |
-| 외부 노출 (LoadBalancer, Ingress/Gateway) | 고정 IP 엣지 프록시(SNI 라우팅) → k3s ServiceLB → Gateway API + Envoy Gateway | §6.1.1 |
-| StorageClass | k3s `local-path` | 프로필 |
-| 레지스트리 배치 | 클러스터 밖 Harbor (ADR 0003) | §3.12.3 |
-| DNS·TLS 발급자 | `*.telos.internal`, 프로필 자체 CA | 프로필 |
-| 자격 증명 보관 | `$HOME/.telos/local/` (5단계 전), 이후 OpenBao | §3.13.7 |
-| 클러스터 인벤토리 (`CLUSTER_ID`) | `profiles/local/inventory.yaml` | 프로필 (§3.3.1) |
+| 프로필마다 달라지는 값 | local | nhncloud (ADR 0024, 라이브 미검증) | 정할 곳 |
+|---|---|---|---|
+| 클러스터 배포판·노드 구성 | k3d (k3s), mgmt 3노드, alpha 1노드 | NKS(Terraform). `mgmt-kr1`: platform 3대(m2.c4m8) + ci-build 1대(m2.c8m16), `alpha-kr1`: 1대(m2.c2m4). 노드 사용자 스크립트 `systemctl restart rpcbind` | 프로필 |
+| 외부 노출 (LoadBalancer, Ingress/Gateway) | 고정 IP 엣지 프록시(SNI 라우팅) → k3s ServiceLB → Gateway API + Envoy Gateway | NHN LB(CCM, TCP 443, 프록시 프로토콜) + Terraform 소유 FIP → Envoy Gateway | §6.1.1 |
+| StorageClass | k3s `local-path` | cinder-csi (블록) | 프로필 |
+| 레지스트리 배치 | 클러스터 안 Harbor (ADR 0011) | 클러스터 안 Harbor, 블록 PVC | §3.12.3 |
+| DNS·TLS 발급자 | `*.telos.internal`, 프로필 자체 CA | `telos-srep.cloud`(DNS Plus, `dns.toml` + `dnsplus-sync.py`), ACME + DNS Plus DNS-01 솔버 (ADR 0025) | 프로필 |
+| 자격 증명 보관 | `$HOME/.telos/local/` (5단계 전), 이후 OpenBao | `$HOME/.telos/nhncloud/` (UAK, Instance appkey, DNS Plus appkey), 이후 OpenBao | §3.13.7 |
+| 클러스터 인벤토리 (`CLUSTER_ID`) | `profiles/local/inventory.yaml` | `profiles/nhncloud/inventory.yaml` | 프로필 (§3.3.1) |
 
 - 차트의 공통 값은 GitOps 저장소의 values 기본값에, 환경별 값은 `clusters/<CLUSTER_ID>/` 의 values에 둔다. 차트와 정책은 프로필 사이에서 바꾸지 않는다. [제안]
 - 클러스터를 만들고 등록하는 부트스트랩은 프로필별 스크립트가 맡고, 등록 이후는 프로필과 무관하게 GitOps로 같다.
@@ -1429,6 +1431,8 @@ SonarQube, Nexus 같은 도구는 계속 추가되거나 바뀔 수 있다. 플�
 | `policy` | Kyverno (클러스터), 포털 평가기 (사용자 인가) | 5단계 | 대상 클러스터, 포털 |
 | `observability` | Prometheus, Loki, Grafana, Alloy | 6단계 | 운영자, 포털 |
 | `ingress-gateway` | Envoy Gateway (Gateway API) | 3단계 | 포털·사용자 앱·운영 도구 노출 (§6.1.1) |
+| `dns` | 로컬: host-alias·엣지, `nhncloud`: NHN Cloud DNS Plus (`dnsplus-sync.py`) | 대상 프로필 [제안] | 외부 이름 해석. 레코드 원본은 프로필 선언 파일 |
+| `certificate-issuer` | cert-manager. 로컬: 프로필 CA, `nhncloud`: ACME + DNS Plus DNS-01 솔버 (ADR 0025) | 대상 프로필 [제안] | Gateway 리스너 인증서 (§6.1.1) |
 
 역할과 구현체의 선택은 프로필마다 `profiles/<프로필>/capabilities.yaml` 에 둔다. 켜지 않은 선택 역할은 설치·설정·네트워크 경로가 모두 생기지 않는다.
 
@@ -1679,8 +1683,8 @@ trace:
 | 라우트 부착 | `public` 은 `telos.io/purpose=app` 네임스페이스와 포털·Keycloak 네임스페이스만, `ops` 는 플랫폼 도구 네임스페이스(`telos.io/purpose=platform-tool`)만 붙일 수 있다 (`allowedRoutes`) |
 | 호스트 이름 | 사용자 앱 `<app>.<tenant>.apps.<도메인>`, 플랫폼 `<도구>.ops.<도메인>`, 포털 `portal.<도메인>`, Keycloak `sso.<도메인>`. Kyverno 가 `HTTPRoute.hostnames` 를 테넌트 도메인으로 제한해 다른 테넌트 이름을 가로채지 못하게 한다 |
 | 구현체 고유 정책 | 속도 제한, 앞단 인증, 재시도 같은 구현체 정책은 플랫폼 디렉토리 한 곳에만 두고 테넌트 라우트에는 넣지 않는다 |
-| TLS | cert-manager 가 Gateway 리스너 인증서를 발급한다(Gateway API 연동 옵션). 발급자는 프로필별 (로컬 자체 CA, 대상 환경 사내 CA 또는 ACME). (라이브 미검증) |
-| 도메인 | 로컬 `telos.internal`. 대상 환경 도메인은 `target` 프로필에서 정한다 |
+| TLS | cert-manager 가 Gateway 리스너 인증서를 발급한다(Gateway API 연동 옵션). 발급자는 프로필별 (로컬 자체 CA, `nhncloud` 는 ACME(Let's Encrypt) + DNS Plus DNS-01 솔버, ADR 0025). 차트의 발급자 이름·종류는 values 로 뺀다. (라이브 미검증) |
+| 도메인 | 로컬 `telos.internal`, `nhncloud` 는 `telos-srep.cloud` (DNS Plus 위임 2026-11-24, 와일드카드 레코드 실측 2026-11-25). 와일드카드 `*.ops`·`*.apps` 와 앵커 A 레코드는 `profiles/nhncloud/dns.toml` |
 
 프로필별 LoadBalancer:
 
@@ -1688,7 +1692,8 @@ trace:
 |---|---|
 | `local` | `telos-local` 네트워크에 고정 IP 엣지 프록시(nginx stream, SNI 라우팅)를 두어 대상 환경의 "DNS → LB VIP" 를 흉내 낸다. `*.ops.<도메인>`·`harbor.<도메인>` → mgmt `ops` Gateway, `*.apps.<도메인>` → alpha `public` Gateway, 나머지 → mgmt `public` Gateway. 엣지는 호스트 443 만 열어 브라우저 URL 에 포트가 붙지 않는다. 노드·Pod 는 k3d `--host-alias` 로 같은 이름을 엣지 IP 로 찾는다. Gateway 는 ServiceLB 로 노드 포트(`public` 443, `ops` 8443)를 쓴다. 엣지는 노드 컨테이너 이름을 Docker 내장 DNS 로 주기적으로 다시 해석한다(`resolve`, 10초). 노드 IP 는 재기동 순서에 따라 바뀌기 때문이다 (2026-11-20 실측: 백엔드 IP 변경 10초 안 전환) (라이브 미검증) |
 | `reference-vm` | MetalLB(L2) 또는 kube-vip, Gateway 마다 IP |
-| `target` | 클라우드 LB (예: NHN Cloud LB, AWS Load Balancer Controller). Gateway 마다 LB |
+| `nhncloud` | Gateway(`public`, `ops`)마다 Envoy Gateway Service(`type: LoadBalancer`)를 보고 NKS CCM 이 NHN LB 를 만든다. annotation: TCP 리스너, 프록시 프로토콜, `shared`, LB 이름 `telos-<CLUSTER_ID>-<gateway>`, `keep-floatingip`. FIP 는 Terraform 이 소유하고 `spec.loadBalancerIP` 로 고정한다. TLS 는 Envoy 가 종단한다(LB `TERMINATED_HTTPS` 미사용). LB IP 접근 제어 annotation 이 없어 `ops` 출발지 제한은 Envoy `SecurityPolicy` 로 둔다 (ADR 0024) (라이브 미검증) |
+| `target` (그 밖) | 클라우드 LB (예: AWS Load Balancer Controller). Gateway 마다 LB |
 
 ### 6.2 스토리지와 백업
 
@@ -1916,8 +1921,8 @@ kubectl --context telos-<profile>-alpha -n app-<tenant>-<app> get pods \
 
 | 결정할 것 | 선택 기준 |
 |---|---|
-| 대상 환경(`target` 프로필) 호스트·배포판 | 빠른 로컬 검증은 k3d·kind, VM 참조 구성은 k3s, 노드·CNI 운영까지 직접 맡으면 kubeadm, 클라우드는 관리형(EKS 등). 실제 배포 대상이 정해지면 그 환경의 운영 주체·네트워크·스토리지에 맞춘다 |
-| Terraform 원격 백엔드 | 대상 클라우드가 정해지면 그 클라우드의 Object Storage + 잠금. 상태 접근 권한과 암호화를 먼저 정한다 |
+| 대상 환경 호스트·배포판 (`nhncloud` 밖의 환경, `nhncloud` 는 ADR 0024 로 NKS 확정) | 빠른 로컬 검증은 k3d·kind, VM 참조 구성은 k3s, 노드·CNI 운영까지 직접 맡으면 kubeadm, 클라우드는 관리형(EKS 등). 실제 배포 대상이 정해지면 그 환경의 운영 주체·네트워크·스토리지에 맞춘다 |
+| Terraform 원격 백엔드 | `nhncloud` 는 로컬 state(`$HOME/.telos/nhncloud/terraform/`)로 시작하고, IaC 계정으로 바꿀 때 NHN Object Storage(버저닝)로 옮긴다 (ADR 0024). 잠금 지원은 그때 확인한다 |
 | Harbor 저장소와 볼륨 | 저장 이미지 수, 백업 공간, 노드 이동 필요성으로 StorageClass와 이미지 저장소(볼륨 또는 S3 호환 저장소)를 정한다 |
 | Beta·Prod 취약점 차단 수치 | 스캐너(Trivy) 별도 구축 후, 6-5. 차단 심각도 Critical 을 출발점으로 기반 이미지 CVE 로 배포가 막히는 빈도와 허용 목록 운영 부담을 본다 |
 | 운영자 kubectl 직접 접근 규칙 | §3.13.6 표. 기본 조회 전용, 권한 상승은 break-glass, 사람별 신원과 감사. kubectl OIDC 도입(6단계 이후)과 Beta·Prod 등록 전에 정한다 |

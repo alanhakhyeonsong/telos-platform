@@ -73,6 +73,20 @@
         telos_clusters: >-
           {{ telos_clusters | default([]) + [item | combine({'context': 'telos-' ~ telos_profile ~ '-' ~ item.id})] }}
       loop: "{{ telos_inventory.clusters }}"
+    # Management Pod 가 대상 클러스터 API 에 닿는 주소 (Argo CD 클러스터 Secret, 포털 런타임 kubeconfig).
+    #   로컬(k3d): Docker 네트워크 이름 k3d-<이름>-server-0 (API 인증서 SAN 에 포함)
+    #   NKS: VPC 안 API LB 사설 주소 + TLS 서버 이름 (ADR 0024). scripts/nks-kubeconfig.sh 가 api-private/<id>.json 에 둔다
+    - name: 클러스터 안 API 주소
+      ansible.builtin.set_fact:
+        telos_clusters_with_api: >-
+          {{ telos_clusters_with_api | default([]) + [item | combine({'in_cluster_api':
+               {'server': 'https://k3d-' ~ item.k3d ~ '-server-0:6443', 'serverName': ''} if item.k3d is defined
+               else (lookup('ansible.builtin.file', telos_state_dir ~ '/api-private/' ~ item.id ~ '.json') | from_json)})] }}
+      loop: "{{ telos_clusters }}"
+      loop_control: { label: "{{ item.id }}" }
+    - name: 클러스터 목록에 API 주소 반영
+      ansible.builtin.set_fact:
+        telos_clusters: "{{ telos_clusters_with_api }}"
     - name: Management 컨텍스트
       ansible.builtin.set_fact:
         telos_mgmt_context: "{{ (telos_clusters | selectattr('role', 'equalto', 'management') | first).context }}"
