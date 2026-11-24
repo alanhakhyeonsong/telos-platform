@@ -12,7 +12,10 @@
 #      프로비저너 SA kubeconfig)을 준비하고 프로필 portal-local,provisioner 로 띄운다. 운영 > 대조 실행(/api/platform)과
 #      팀 관리자 앱 대조(/api/teams/.../reconcile)가 이때만 동작한다(꺼져 있으면 503 PROVISIONER_DISABLED).
 #      인증 없는 관리 API(/internal/provisioner)는 이 실행에서 열리지 않는다(make provision 전용)
-# 브라우저: http://127.0.0.1:<localDevPort>/oauth2/authorization/keycloak 로 로그인하면 /api/me 로 돌아온다
+#   8. 둘째 인자 true(make portal-dev WEB=true)면 FE 개발 서버(Vite)를 127.0.0.1:<localDevPort> 에 띄우고 portal-app 은 <localDevPort+1> 로 옮긴다.
+#      Vite 가 /api·/oauth2·/login·/logout 을 portal-app 으로 넘긴다(Management 의 Gateway 와 같은 모양). Keycloak redirect URI 는
+#      <localDevPort> 그대로라 Keycloak 설정을 바꾸지 않는다. 로그인 뒤 FE 첫 화면(/)으로 온다. Node 는 frontend/mise.toml 버전이다
+# 브라우저: http://127.0.0.1:<localDevPort>/oauth2/authorization/keycloak 로 로그인하면 /api/me 로 돌아온다 (WEB=true 면 http://127.0.0.1:<localDevPort>/)
 # 먼저: make configure (운영자 OpenBao 세션 $TELOS_STATE_DIR/openbao/operator-token)
 # TELOS_PORTAL_DIR: telos-portal 작업 사본 (기본: 작업 공간의 telos-portal)
 # shellcheck source=lib.sh
@@ -32,12 +35,14 @@ readonly OUT_DIR="$TELOS_STATE_DIR/portal"
 readonly APP_LOG="$OUT_DIR/portal-dev.log"
 readonly PORTAL_YAML="$ROOT_DIR/profiles/$TELOS_PROFILE/portal.yaml"
 readonly WITH_PROVISIONER="${1:-false}"
+readonly WITH_WEB="${2:-false}"
 readonly PROVISIONER_DIR="$TELOS_STATE_DIR/provisioner"
 # 인가 정책 원본 (5-5 P3). 로컬 개발은 telos-gitops 작업 사본의 iam/ 을 읽는다 (Management 배포는 ConfigMap 마운트)
 POLICY_DIR="${TELOS_GITOPS_DIR:-$ROOT_DIR/../telos-gitops}/iam"
 readonly POLICY_DIR
 
 [[ "$WITH_PROVISIONER" == "true" || "$WITH_PROVISIONER" == "false" ]] || die "PROVISIONER 는 true 또는 false 입니다 (입력: $WITH_PROVISIONER)"
+[[ "$WITH_WEB" == "true" || "$WITH_WEB" == "false" ]] || die "WEB 은 true 또는 false 입니다 (입력: $WITH_WEB)"
 [[ -x "$PORTAL_DIR/gradlew" ]] || die "telos-portal 작업 사본이 없습니다 ($PORTAL_DIR). TELOS_PORTAL_DIR 로 지정하세요"
 [[ -d "$POLICY_DIR" ]] || die "인가 정책 디렉토리가 없습니다 ($POLICY_DIR). TELOS_GITOPS_DIR 로 telos-gitops 작업 사본을 지정하세요"
 [[ -s "$OPERATOR_TOKEN" ]] || die "$OPERATOR_TOKEN 이 없습니다. make configure 로 운영자 세션을 먼저 만드세요"
@@ -47,6 +52,23 @@ readonly DEV_PORT
 if lsof -nP -iTCP:"$DEV_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
   die "127.0.0.1:$DEV_PORT 를 이미 쓰고 있습니다 (Keycloak redirect URI 가 이 포트로 고정돼 있다)"
 fi
+# 브라우저가 보는 포트(DEV_PORT)는 그대로 두고, FE 를 함께 띄우면 portal-app 은 바로 다음 포트다
+if [[ "$WITH_WEB" == "true" ]]; then
+  API_PORT=$((DEV_PORT + 1))
+  if lsof -nP -iTCP:"$API_PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+    die "127.0.0.1:$API_PORT 를 이미 쓰고 있습니다 (WEB=true 에서 portal-app 포트)"
+  fi
+  readonly WEB_DIR="$PORTAL_DIR/frontend"
+  [[ -f "$WEB_DIR/package-lock.json" ]] || die "FE 작업 사본이 없습니다 ($WEB_DIR)"
+  WEB_NODE="$(sed -n 's/^node *= *"\([0-9.]*\)".*/\1/p' "$WEB_DIR/mise.toml")"
+  [[ -n "$WEB_NODE" ]] || die "$WEB_DIR/mise.toml 에 node 버전이 없습니다"
+  readonly WEB_NODE
+  POST_LOGIN_PATH="/"
+else
+  API_PORT="$DEV_PORT"
+  POST_LOGIN_PATH="/api/me"
+fi
+readonly API_PORT POST_LOGIN_PATH
 
 log "portal-app 실행 파일 (Gradle bootJar)"
 (cd "$PORTAL_DIR" && ./gradlew -q :portal-app:bootJar) || die "portal-app 빌드 실패"
@@ -63,7 +85,12 @@ cp "$APP_JAR" "$WORK/app.jar"
 (umask 077; mkdir -p "$SECRETS_DIR")
 
 APP_PID=""
+WEB_PID=""
 cleanup() {
+  if [[ -n "$WEB_PID" ]]; then
+    kill "$WEB_PID" 2>/dev/null || true
+    wait "$WEB_PID" 2>/dev/null || true
+  fi
   if [[ -n "$APP_PID" ]]; then
     kill "$APP_PID" 2>/dev/null || true
     wait "$APP_PID" 2>/dev/null || true
@@ -166,13 +193,12 @@ pf_open AC "$TELOS_CTX_MGMT" telos-argocd svc/argocd-server 80
 pf_open HB "$TELOS_CTX_MGMT" telos-harbor svc/harbor-core 80
 
 (umask 077; : > "$APP_LOG")
-log "portal-app 시작 (http://127.0.0.1:$DEV_PORT, 프로필 $profiles, 로그 $APP_LOG)"
-log "로그인: http://127.0.0.1:$DEV_PORT/oauth2/authorization/keycloak (끝내려면 Ctrl-C)"
-TELOS_PORTAL_PORT="$DEV_PORT" TELOS_PORTAL_DB_PORT="${PG##*:}" TELOS_PORTAL_SECRETS_DIR="$SECRETS_DIR" TELOS_PORTAL_POLICY_DIR="$POLICY_DIR" \
+log "portal-app 시작 (http://127.0.0.1:$API_PORT, 프로필 $profiles, 로그 $APP_LOG)"
+TELOS_PORTAL_PORT="$API_PORT" TELOS_PORTAL_DB_PORT="${PG##*:}" TELOS_PORTAL_SECRETS_DIR="$SECRETS_DIR" TELOS_PORTAL_POLICY_DIR="$POLICY_DIR" \
   TELOS_JENKINS_URL="$JK" TELOS_ARGOCD_URL="$AC" TELOS_HARBOR_URL="$HB" \
   TELOS_PORTAL_RUNTIME_KUBECONFIG="${runtime_clusters:+$RUNTIME_KUBECONFIG}" \
   TELOS_OPENBAO_URL="$OB" TELOS_KEYCLOAK_URL="${KC:-}" TELOS_PROVISIONER_DIR="$PROVISIONER_DIR" TELOS_STATE_DIR="$TELOS_STATE_DIR" \
-  SPRING_PROFILES_ACTIVE="$profiles" \
+  TELOS_PORTAL_POST_LOGIN_PATH="$POST_LOGIN_PATH" SPRING_PROFILES_ACTIVE="$profiles" \
   "$JAVA_BIN" -Djavax.net.ssl.trustStore="$WORK/truststore.p12" -Djavax.net.ssl.trustStoreType=PKCS12 \
   -Djavax.net.ssl.trustStorePassword=changeit -jar "$WORK/app.jar" >> "$APP_LOG" 2>&1 &
 APP_PID=$!
@@ -180,7 +206,7 @@ APP_PID=$!
 ready=""
 for _ in $(seq 1 60); do
   if ! kill -0 "$APP_PID" 2>/dev/null; then break; fi
-  if [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DEV_PORT/api/me" || true)" == "401" ]]; then ready=1; break; fi
+  if [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$API_PORT/api/me" || true)" == "401" ]]; then ready=1; break; fi
   sleep 2
 done
 if [[ -z "$ready" ]]; then
@@ -189,5 +215,30 @@ if [[ -z "$ready" ]]; then
 fi
 # 비밀값 파일은 기동 때 읽었으므로 지운다 (configtree 는 기동 때만 읽는다)
 rm -rf "$SECRETS_DIR"
-log "준비됨: 미인증 /api/me → 401. 로그인 후 /api/me 로 돌아온다"
+
+if [[ "$WITH_WEB" == "true" ]]; then
+  readonly WEB_LOG="$OUT_DIR/portal-web.log"
+  (umask 077; : > "$WEB_LOG")
+  if [[ ! -d "$WEB_DIR/node_modules" ]]; then
+    log "FE 의존성 설치 (npm ci, package-lock.json 그대로)"
+    (cd "$WEB_DIR" && mise x "node@$WEB_NODE" -- npm ci >> "$WEB_LOG" 2>&1) || die "npm ci 실패 (로그 $WEB_LOG)"
+  fi
+  log "FE 개발 서버 시작 (http://127.0.0.1:$DEV_PORT → API 127.0.0.1:$API_PORT, 로그 $WEB_LOG)"
+  (cd "$WEB_DIR" && TELOS_PORTAL_API="http://127.0.0.1:$API_PORT" TELOS_PORTAL_WEB_PORT="$DEV_PORT" \
+    exec mise x "node@$WEB_NODE" -- npx vite >> "$WEB_LOG" 2>&1) &
+  WEB_PID=$!
+  web_ready=""
+  for _ in $(seq 1 30); do
+    if ! kill -0 "$WEB_PID" 2>/dev/null; then break; fi
+    if [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$DEV_PORT/api/me" || true)" == "401" ]]; then web_ready=1; break; fi
+    sleep 1
+  done
+  if [[ -z "$web_ready" ]]; then
+    tail -n 40 "$WEB_LOG" >&2 || true
+    die "FE 개발 서버가 뜨지 않았습니다 (로그 $WEB_LOG)"
+  fi
+  log "준비됨: http://127.0.0.1:$DEV_PORT 를 열면 로그인 화면이다 (끝내려면 Ctrl-C)"
+else
+  log "준비됨: 미인증 /api/me → 401. 로그인: http://127.0.0.1:$DEV_PORT/oauth2/authorization/keycloak (끝내려면 Ctrl-C)"
+fi
 wait "$APP_PID"

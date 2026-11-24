@@ -28,7 +28,7 @@ help:
 	@echo "make provisioner-login  프로비저너 머신 신원 준비 (AppRole secret_id, SA 토큰 kubeconfig, ADR 0022)"
 	@echo "make provision          프로비저너 대조 (TARGET=all|tenants/<t>|tenants/<t>/apps/<a>, DRY_RUN=true 기본, false 면 적용)"
 	@echo "make verify-provisioner-identity  프로비저너 도구 권한 대조군 (provisioner-login 뒤)"
-	@echo "make portal-dev            포털 BFF 로컬 개발 실행 (5-5, 127.0.0.1:18080, Ctrl-C 로 끝낸다. PROVISIONER=true 면 대조 실행도 켠다)"
+	@echo "make portal-dev            포털 BFF 로컬 개발 실행 (5-5, 127.0.0.1:18080, Ctrl-C 로 끝낸다. PROVISIONER=true 면 대조 실행, WEB=true 면 FE 도 띄운다)"
 	@echo "make verify-portal-identity  포털 머신 신원·도구 계정 권한 대조군 (5-5, configure 뒤)"
 	@echo "make verify-provisioner 프로비저너 완료 기준 (새 테넌트 team-prove 등록·빌드·배포·테넌트 간 거부, 약 15분)"
 	@echo "make down CONFIRM=yes   로컬 프로필 리소스 삭제"
@@ -95,7 +95,7 @@ verify-provisioner-identity:
 	@scripts/verify-provisioner-identity.sh
 
 portal-dev:
-	@scripts/portal-dev.sh "$(or $(PROVISIONER),false)"
+	@scripts/portal-dev.sh "$(or $(PROVISIONER),false)" "$(or $(WEB),false)"
 
 verify-portal-identity:
 	@scripts/verify-portal-identity.sh
