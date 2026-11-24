@@ -38,9 +38,10 @@
   loop_control: { label: "{{ item.name }}" }
   when: not (bootstrap_phase_resume | bool)
 
+# wait: none 은 적용만 하고 여기서 기다리지 않는다 (뒤 단계 앱이 만드는 리소스에 묶인 앱, 준비 조건이나 뒤 단계에서 본다)
 - name: "Application 대기: {{ bootstrap_phase_def.name }}"
   ansible.builtin.include_tasks: wait.yml
-  loop: "{{ bootstrap_phase_apps }}"
+  loop: "{{ bootstrap_phase_apps | rejectattr('wait', 'equalto', 'none') | list }}"
   loop_control:
     loop_var: bootstrap_phase_app
     label: "{{ bootstrap_phase_app.name }} ({{ bootstrap_phase_app.wait }})"

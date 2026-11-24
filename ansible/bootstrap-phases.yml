@@ -4,7 +4,7 @@
 # 단계 필드
 #   name   : "P<n> <제목>". make bootstrap PHASE_FROM=P<n> 은 앞 단계의 적용·긴 대기를 건너뛰고 확인만 한다
 #   apps   : telos-gitops clusters/<Management CLUSTER_ID>/<디렉토리>/application.yaml 의 디렉토리 이름.
-#            문자열이면 Synced + Healthy 를 기다린다. {name, wait: synced} 는 Synced 만 기다린다
+#            문자열이면 Synced + Healthy 를 기다린다. {name, wait: synced} 는 Synced 만, {name, wait: none} 은 적용만 한다
 #            (health 가 뒤 단계 작업에 달린 앱. 어느 단계에서 Healthy 를 확인하는지 주석에 적는다).
 #            프로필에 없는 디렉토리는 로그만 남기고 건너뛴다 (로컬과 nhncloud 가 이 목록 하나를 같이 쓴다)
 #   before : Application 적용 전 단계 작업. after : Application 대기 뒤 단계 작업. 항목은 아래 둘 중 하나다
@@ -36,7 +36,10 @@ phases:
       # DNS-01 솔버 (nhncloud 만, ADR 0025). 로컬은 발급자가 gateway 차트 안의 프로필 CA 라 디렉토리가 없다
       - cert-manager-webhook-dnsplus
       # ops SSO ExternalSecret(P3 이관 뒤 Ready)과 도구 라우트(백엔드는 P3~P6)가 health 에 들어간다. P6 에서 Healthy 를 본다
-      - { name: gateway, wait: synced }
+      # 적용만 한다. ops SSO SecurityPolicy 가 P3·P6 앱이 만드는 HTTPRoute 를 가리켜, 그 라우트가 생기기 전에는
+      # Degraded 이고 Argo CD 동기화가 다음 wave 로 넘어가지 못해 Synced 도 될 수 없다 (2026-11-25 실측).
+      # 이 단계는 준비 조건(인증서 Ready, LB 주소)으로 판정하고, Synced/Healthy 는 P6 준비 조건에서 본다
+      - { name: gateway, wait: none }
     ready:
       - certificates-ready: { namespace: telos-gateway }
       - gateway-lb-address: {}

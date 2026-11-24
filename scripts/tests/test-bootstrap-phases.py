@@ -47,8 +47,8 @@ check(all(re.fullmatch(r"P[1-9] \S.*", n) for n in names) and len(set(ids)) == l
 listed = [a if isinstance(a, str) else a["name"] for p in phases for a in p.get("apps", [])]
 dups = sorted({a for a in listed if listed.count(a) > 1})
 check(not dups, f"단계 목록에 두 번 나온 앱 없음 {dups or ''}")
-bad_wait = [a["name"] for p in phases for a in p.get("apps", []) if isinstance(a, dict) and a.get("wait", "healthy") not in ("healthy", "synced")]
-check(not bad_wait, f"앱 wait 값은 healthy|synced {bad_wait or ''}")
+bad_wait = [a["name"] for p in phases for a in p.get("apps", []) if isinstance(a, dict) and a.get("wait", "healthy") not in ("healthy", "synced", "none")]
+check(not bad_wait, f"앱 wait 값은 healthy|synced|none {bad_wait or ''}")
 
 
 def ready_ok(entry):

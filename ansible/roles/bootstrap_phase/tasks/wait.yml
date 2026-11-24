@@ -1,4 +1,4 @@
-# Application(또는 ApplicationSet) 하나가 기대 상태가 될 때까지 기다린다. 입력: bootstrap_phase_app {name, wait: healthy|synced}
+# Application(또는 ApplicationSet) 하나가 기대 상태가 될 때까지 기다린다. 입력: bootstrap_phase_app {name, wait: healthy|synced} (none 은 main.yml 에서 거른다)
 # 처음 대기가 끝나면 Argo CD 에 refresh 를 요청하고 한 번 더 기다린다. 그래도 안 되면 단계·앱·상태·메시지를 남기고 멈춘다
 - name: "정의 읽기: {{ bootstrap_phase_def.name ~ ' ' ~ bootstrap_phase_app.name }}"
   ansible.builtin.set_fact:

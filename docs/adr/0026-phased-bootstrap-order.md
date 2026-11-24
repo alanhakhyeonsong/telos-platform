@@ -28,7 +28,7 @@
 |---|---|---|---|---|
 | P0 바탕 | 가드, CLUSTER_ID, 노드 역할·StorageClass, 초기 비밀값, Argo CD 설치, AppProject | (argocd 는 helm 으로 설치) | | Argo CD Ready |
 | P1 CRD·연산자 | | gateway-crds, cert-manager, external-secrets(Synced 만), cloudnative-pg, kyverno, envoy-gateway | | 모두 Healthy |
-| P2 인증서·진입점 | | 인증서 발급자(프로필별), gateway(Synced 만) | | Gateway 인증서 Ready, LB 주소가 프로필 값과 같음 |
+| P2 인증서·진입점 | | 인증서 발급자(프로필별), gateway(적용만) | | Gateway 인증서 Ready, LB 주소가 프로필 값과 같음 |
 | P3 비밀값 저장소 | | openbao(Synced 만) | OpenBao 초기화·unseal·KV·ESO 인증, ClusterSecretStore Valid 대기, 비밀값 이관 | ClusterSecretStore Valid, openbao·external-secrets Healthy |
 | P4 데이터 | | postgresql | | CNPG Cluster healthy |
 | P5 신원 | | keycloak | Keycloak realm·client·운영자, OpenBao OIDC, 비밀값 이관 | |
@@ -37,6 +37,7 @@
 
 - 준비 조건은 배포 후 작업 뒤에 확인한다 (OpenBao Ready 처럼 Ansible 작업이 끝나야 성립하는 조건이 있다).
 - "Synced 만" 은 health 가 뒤 단계 작업에 묶인 앱이다. 그 단계에서는 동기화만 기다리고 Healthy 는 뒤 단계 준비 조건에서 본다.
+- "적용만" 은 동기화도 뒤 단계에 묶인 앱이다. gateway 의 ops SSO 정책은 P3·P6 앱이 만드는 라우트를 가리켜, 그 전에는 Argo CD 동기화가 다음 wave 로 넘어가지 못한다 (2026-11-25 실측). 이 단계는 준비 조건으로 판정한다.
 
 세부 목록은 `bootstrap-phases.yml` 이 원본이고, 이 표는 그 요약이다.
 
