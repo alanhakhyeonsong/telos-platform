@@ -12,6 +12,7 @@ telosPipeline(type: 'gradle', app: 'sample-app')
 - `dir` (선택, 기본 `.`): 툴체인 명령(시험·패키지)을 돌릴 저장소 안 하위 경로
 - `context` (선택, 기본 `dir`): 이미지 빌드 컨텍스트이자 `Dockerfile` 위치
 - `services` (선택): 시험 사이드카. `postgres` 는 빌드 Pod 에 PostgreSQL 18 을 붙이고(127.0.0.1, 비밀번호 없음) 시험에 `TELOS_TEST_POSTGRES_URL`·`TELOS_TEST_POSTGRES_USER` 를 넘긴다. 빌드 Pod 에는 Docker 가 없어 Testcontainers 를 못 쓰기 때문이다. 메모리 limit 512Mi 가 더해지므로 빌드 네임스페이스 쿼터에 여유가 있는 테넌트만 쓴다
+- `buildMemory` (선택): build 컨테이너 메모리 limit (`1Gi`~`16Gi`, 기본은 툴체인 값 gradle 2560Mi). 여러 모듈 Gradle 저장소처럼 큰 빌드만 올리고, 빌드 네임스페이스 쿼터(limits.memory) 안이어야 한다. portal-api 는 2560Mi 에서 build-logic 컴파일 중 OOMKilled 였다(2026-11-24)
 - 한 저장소에 앱이 여럿이면 앱마다 Jenkinsfile 을 두고 app.yaml `source.jenkinsfile` 로 경로를 준다 (5-5 D3). 예: `telos-portal` 의 `portal-app/Jenkinsfile`(`type: 'gradle', app: 'portal-api', context: 'portal-app', services: ['postgres']`), `frontend/Jenkinsfile`(`type: 'npm', app: 'portal-web', dir: 'frontend'`). 경로 인자 셋은 (라이브 미검증)
 - Job 은 테넌트 폴더 아래 있어야 한다. 테넌트 = `JOB_NAME` 첫 경로 (`team-sample/sample-app` → `team-sample`), Agent cloud = `build-<tenant>`.
 

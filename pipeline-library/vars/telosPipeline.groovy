@@ -6,6 +6,7 @@
 //   telosPipeline(type: 'gradle', app: 'portal-api', context: 'portal-app', services: ['postgres'])
 //   dir: 툴체인 명령(시험·패키지)을 돌릴 하위 경로 (기본 저장소 루트). context: 이미지 빌드 컨텍스트이자 Dockerfile 위치 (기본 dir).
 //   services: 시험 사이드카. postgres 는 TELOS_TEST_POSTGRES_URL 로 시험에 알린다
+//   buildMemory: build 컨테이너 메모리 limit (예: '6Gi'). 큰 빌드만, 빌드 네임스페이스 쿼터 안에서
 // 단계: Checkout -> Test -> Package -> Image -> Record -> Publish(app.yaml autoDeploy: true 일 때 커밋)
 // 레지스트리 push, 서명·SBOM attestation(OpenBao Transit, cosign 형식), Publish 는 보호 브랜치 빌드만 한다. 판정은 io.telos.Gate (SCM head 기준, ADR 0016). 다른 빌드는 이미지를 만들기만 한다.
 // Agent 는 테넌트 빌드 cloud build-<tenant> 에서 뜬다. tenant 는 Job 경로 첫 폴더다.
@@ -85,7 +86,7 @@ def call(Map cfg = [:]) {
   String workDir = cfg.dir ?: '.'
   String context = cfg.context ?: workDir
   List<String> services = (cfg.services ?: []) as List<String>
-  String invalid = invalidLayout(workDir, context, services)
+  String invalid = invalidLayout(workDir, context, services) ?: invalidMemory(cfg.buildMemory as String)
   if (invalid) {
     error "telosPipeline: ${invalid}"
   }
@@ -109,8 +110,17 @@ def call(Map cfg = [:]) {
   }
   String tenant = jobPath[0]
 
+  // buildMemory: build 컨테이너 메모리 limit (기본은 툴체인 조각 값). 여러 모듈 Gradle 저장소처럼 큰 빌드만 올린다. 빌드 네임스페이스 쿼터 안이어야 한다
+  String buildContainer = libraryResource("io/telos/pod/${tc.pod}.yaml")
+  if (cfg.buildMemory) {
+    String replaced = buildContainer.replaceFirst(/limits: \{ memory: [0-9]+(Mi|Gi) \}/, "limits: { memory: ${cfg.buildMemory} }")
+    if (replaced == buildContainer) {
+      error 'telosPipeline: build 컨테이너 메모리 limit 을 찾지 못했다 (툴체인 조각 확인)'
+    }
+    buildContainer = replaced
+  }
   String podYaml = libraryResource('io/telos/pod/base.yaml')
-    .replace('    # @@BUILD_CONTAINER@@\n', libraryResource("io/telos/pod/${tc.pod}.yaml"))
+    .replace('    # @@BUILD_CONTAINER@@\n', buildContainer)
   podYaml = podYaml.replace('    # @@SERVICE_CONTAINERS@@\n', serviceContainers)
   if (podYaml.contains('@@BUILD_CONTAINER@@') || podYaml.contains('@@SERVICE_CONTAINERS@@') || !podYaml.contains('- name: build')) {
     error 'telosPipeline: Pod 템플릿 조립 실패 (base.yaml 자리표시 확인)'
@@ -313,4 +323,18 @@ String invalidLayout(String workDir, String context, List<String> services) {
   }
   List<String> unknown = services.findAll { !SERVICES.containsKey(it) }
   return unknown ? "services 는 ${SERVICES.keySet()} 중에서 고른다 (받음: ${unknown})" : null
+}
+
+/** buildMemory 는 비어 있거나 1Gi~16Gi 범위의 Mi·Gi 값 (YAML 에 들어가므로 형식만 받는다) */
+@NonCPS
+String invalidMemory(String value) {
+  if (value == null) {
+    return null
+  }
+  def m = value =~ /^([1-9][0-9]{0,5})(Mi|Gi)$/
+  if (!m.matches()) {
+    return "buildMemory 는 1536Mi, 6Gi 같은 값이다 (받음: ${value})"
+  }
+  long mi = (m.group(1) as long) * (m.group(2) == 'Gi' ? 1024 : 1)
+  return (mi < 1024 || mi > 16384) ? "buildMemory 는 1Gi~16Gi 다 (받음: ${value})" : null
 }
