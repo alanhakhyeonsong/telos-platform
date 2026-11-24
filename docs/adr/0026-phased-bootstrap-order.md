@@ -32,8 +32,8 @@
 | P3 비밀값 저장소 | | openbao(Synced 만) | OpenBao 초기화·unseal·KV·ESO 인증, ClusterSecretStore Valid 대기, 비밀값 이관 | ClusterSecretStore Valid, openbao·external-secrets Healthy |
 | P4 데이터 | | postgresql | | CNPG Cluster healthy |
 | P5 신원 | | keycloak | Keycloak realm·client·운영자, OpenBao OIDC, 비밀값 이관 | |
-| P6 도구 | CI 공유 라이브러리 저장소 키와 그 이관, Harbor CA 번들(프로필 CA 일 때) | argocd(자기 관리), harbor, jenkins | Harbor 기반 설정, 차트 저장소, 비밀값 이관 | gateway Healthy |
-| P7 테넌시·포털 | | projects, build-namespaces, tenant-gitops(Synced 만), portal(Synced 만) | 대상 클러스터 애드온(values 있는 대상만)·등록, 프로비저너 신원, 비밀값 이관 | 루트 Application Synced |
+| P6 도구 | CI 공유 라이브러리 저장소 키와 그 이관, Harbor CA 번들(프로필 CA 일 때) | argocd(자기 관리), harbor, build-namespaces, jenkins | Harbor 기반 설정, 차트 저장소, 비밀값 이관 | gateway Healthy |
+| P7 테넌시·포털 | | projects, tenant-gitops(Synced 만), portal(Synced 만) | 대상 클러스터 애드온(values 있는 대상만)·등록, 프로비저너 신원, 비밀값 이관 | 루트 Application Synced |
 
 - 준비 조건은 배포 후 작업 뒤에 확인한다 (OpenBao Ready 처럼 Ansible 작업이 끝나야 성립하는 조건이 있다).
 - "Synced 만" 은 health 가 뒤 단계 작업에 묶인 앱이다. 그 단계에서는 동기화만 기다리고 Healthy 는 뒤 단계 준비 조건에서 본다.

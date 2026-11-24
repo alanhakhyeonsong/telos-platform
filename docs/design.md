@@ -610,8 +610,8 @@ flowchart LR
 | P3 비밀값 저장소 | OpenBao + 초기화·unseal·KV·ESO 인증, 비밀값 이관 | ClusterSecretStore Valid |
 | P4 데이터 | 플랫폼 PostgreSQL | CNPG Cluster healthy |
 | P5 신원 | Keycloak + realm·client·운영자, OpenBao OIDC | Keycloak Ready |
-| P6 도구 | Argo CD 자기 관리, Harbor, Jenkins + 기반 설정 | 모두 Healthy |
-| P7 테넌시·포털 | 프로젝트, 빌드 네임스페이스, 테넌트 GitOps, 포털, 대상 클러스터 등록, 프로비저너 신원 | 루트 Application Synced |
+| P6 도구 | Argo CD 자기 관리, Harbor, 빌드 네임스페이스, Jenkins + 기반 설정 | 모두 Healthy |
+| P7 테넌시·포털 | 프로젝트, 테넌트 GitOps, 포털, 대상 클러스터 등록, 프로비저너 신원 | 루트 Application Synced |
 
 ```mermaid
 flowchart LR

@@ -88,6 +88,9 @@ phases:
       # Argo CD 가 P0 helm 릴리스를 자기 Application 으로 넘겨받는다
       - argocd
       - harbor
+      # ApplicationSet. 빌드 네임스페이스(telos-build-<tenant>)를 만든다. Jenkins 차트가 이 네임스페이스에 에이전트 실행
+      # Role·RoleBinding 을 두므로 Jenkins 보다 먼저다 (2026-11-25 실측: P7 에 두면 Jenkins 동기화가 네임스페이스 없음으로 실패)
+      - build-namespaces
       - jenkins
     after:
       - { role: container_registry_harbor_baseline, requires: [container-registry=harbor] }
@@ -101,8 +104,6 @@ phases:
     apps:
       # AppProject platform-mgmt 는 P0 이 먼저 적용했다. 이 Application 이 이후 관리를 넘겨받는다
       - projects
-      # ApplicationSet. 생성된 build-<tenant> Application 까지 Healthy 를 본다
-      - build-namespaces
       # ApplicationSet. 생성된 tenant-<tenant> 안 ApplicationSet 은 테넌트 GitOps 저장소 자격 증명(프로비저너)이 있어야 오류가 풀린다
       - { name: tenant-gitops, wait: synced }
       # 포털 ExternalSecret 은 플랫폼 테넌트 pull robot(kv/tenants/platform/..., 프로비저너)이 있어야 Ready 다 (make provision 뒤)
