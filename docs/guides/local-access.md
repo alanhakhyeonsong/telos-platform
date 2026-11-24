@@ -108,11 +108,23 @@ read -rs pw && (umask 077; printf '%s' "$pw" > ~/.telos/local/secrets/keycloak-u
 | Harbor | `https://harbor.telos.internal` | 테넌트 프로젝트 저장소 조회(멤버 역할 `guest`). 프로젝트 생성·시스템 설정은 거부 |
 | OpenBao UI | `https://openbao.ops.telos.internal/ui/` | 로그인 방식 OIDC, role `operator`. AppRole secret_id 발급만. 비밀값·정책 읽기는 거부 |
 | Keycloak 계정 화면 | `https://sso.telos.internal/realms/telos/account/` | 자기 비밀번호 변경 |
+| Telos 포털 | `https://portal.telos.internal` | 사용자 단일 화면. 로그인 계정에 따라 메뉴·버튼이 바뀐다(아래 표) |
 | 샘플 앱 (alpha) | `https://sample-app.team-sample.apps.telos.internal/version` | 로그인 없음 |
 | 시험 테넌트 앱 (alpha, 5-4) | `https://prove-app.team-prove.apps.telos.internal/version` | 로그인 없음 |
 
 - `telos-viewers` 그룹은 같은 도구에서 조회만 된다. 어느 그룹에도 없는 사용자는 Keycloak 로그인은 되지만 `ops` 도구는 403 이다.
 - 사용자(개발자) 화면은 Telos 포털 하나다(design.md §3.11). 여기 도구 UI 는 운영자가 구축·검증할 때 쓴다.
+- 포털 시험 계정 (로컬 프로필, `profiles/local/test-users.yaml`, 비밀번호는 `~/.telos/local/secrets/keycloak-user-<계정>`):
+
+  | 계정 | 팀·역할 | 포털에서 보이는 것 |
+  |---|---|---|
+  | `sample-dev` | team-sample 개발자 | 샘플 앱 배포·빌드·이미지·런타임, 롤백·빌드 실행 |
+  | `prove-viewer` | team-prove 조회자 | 조회만, 버튼은 꺼지고 사유 툴팁 |
+  | `prove-dev`, `prove-release` | team-prove 개발자, 릴리스 관리자 | 역할별 버튼 차이 |
+  | `prove-admin` | team-prove 팀 관리자 | 저장소 연결, 구성원 메뉴 |
+  | `operator` | 운영자 | 테넌트·대조 메뉴만. Management 포털에는 프로비저너가 없어 대조 실행은 "꺼져 있음"(로컬 `make portal-dev PROVISIONER=true` 에서 실행) |
+
+- ops 도구(Argo CD, Jenkins) 로그인 콜백이 `ERR_HTTP2_PROTOCOL_ERROR` 면 브라우저에 로그인 쿠키가 쌓인 것이다. 그 호스트의 사이트 데이터를 지우고 다시 로그인한다(2026-11-24 이후에는 백그라운드 요청이 쿠키를 만들지 않아 다시 쌓이지 않는다, lessons-log).
 - Jenkins 의 테넌트 폴더·cloud 와 앱 Job 은 화면이나 Jenkins values 에서 만들지 않는다. 빌드 네임스페이스 차트와 프로비저너(`make provision`)가 JCasC 조각 ConfigMap 으로 만들고, 손으로 고친 내용은 다음 설정 다시 읽기에서 덮어써진다.
 
 ### 4.3 break-glass 계정 (긴급 시에만)

@@ -68,6 +68,10 @@ make down CONFIRM=yes
 - 팀·앱 단위 오브젝트는 프로비저너가 만든다(5-4, `make provision`, 기본 드라이런. 적용은 `DRY_RUN=false`). `make configure` 는 테넌트 저장소 작업 사본을 읽지 않는다. 새 환경은 `make configure` 뒤 `make provision DRY_RUN=false` 다. 대상 클러스터 테넌트 오브젝트(스토어, 검증 정책, Gateway 리스너)도 프로비저너가 만든다.
 - 프로비저너 실행에는 `telos-portal` 작업 사본(작업 공간)과 JDK 25 가 필요하다 (`TELOS_JAVA_HOME` 또는 macOS `java_home -v 25`).
 - 공유 라이브러리는 이 저장소의 `pipeline-library/` 다. Jenkins 는 원격 main 을 읽으므로, 고친 뒤 push 해야 빌드에 반영된다.
+  - push 하는 순간 모든 팀 빌드에 닿는다. 바꾸면 샘플 앱 빌드 회귀를 함께 본다.
+  - 인자 `dir`·`context`·`services`·`buildMemory` 는 `pipeline-library/README.md` 에 있다(한 저장소 여러 앱, 시험 PostgreSQL 사이드카, 큰 빌드 메모리).
+  - Gradle 은 컨테이너 안에서 일꾼 2개, Kotlin 컴파일은 Gradle 프로세스 안이다(노드 CPU 수만큼 띄우면 메모리 limit 을 넘는다).
+- Telos 포털은 Management 에 플랫폼 테넌트 앱(`portal-api`·`portal-web`)으로 배포된다(5-5 P7). 배포 값은 `telos-gitops-platform`, 실행 바탕은 `telos-gitops/clusters/mgmt/portal`, 포털 비밀값 스토어 `openbao-portal`·역할 `eso-portal` 과 alpha 런타임 조회 kubeconfig(KV `platform/portal/runtime/<id>`)는 `make configure` 가 만든다.
 
 ## 6. 코드 규칙
 

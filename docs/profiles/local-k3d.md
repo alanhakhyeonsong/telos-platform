@@ -142,12 +142,12 @@ GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원�
 | Jenkins Controller (힙 1 GB 제한) | 1.5 GB | 0.94 GiB (2단계), 1.10 GiB (3단계, 플러그인 22개, 빌드 직후) |
 | Argo CD (non-HA, Dex 끔) | 0.7~1 GB | 약 0.48 GiB (2단계), 0.76 GiB (3단계, 앱 11개) |
 | Envoy Gateway + cert-manager | 0.3 GB | 0.27 GiB (컨트롤러, 프록시 2개, cert-manager, 2026-11-16) |
-| 빌드 Agent Pod (Gradle + BuildKit, 빌드 중) | 4~6 GB | 미측정 |
+| 빌드 Agent Pod (Gradle + BuildKit, 빌드 중) | 4~6 GB | portal-api(여러 모듈 Gradle + 시험 PostgreSQL) build 컨테이너 6Gi limit, 일꾼 2개로 통과. 2560Mi 에서 OOMKilled (2026-11-24) |
 | Harbor (Trivy 제외, Valkey 포함) | 1~1.5 GB | 0.27 GiB (Pod 합계, 빌드·pull 직후, 2026-11-16) |
 | Alpha 앱 | 0.3 GB 이하 | 0.20 GiB (sample-app 1개, 2026-11-17) |
 | Alpha 애드온 (cert-manager, Envoy Gateway, 프록시) | 0.3 GB | 0.28 GiB (2026-11-17) |
 | **1~4단계 합계** | **약 10.5~13.5 GB** | 미측정 |
-| 5단계 추가: 포털, Keycloak, PostgreSQL, OpenBao | +2~3 GB | 미측정 |
+| 5단계 추가: 포털, Keycloak, PostgreSQL, OpenBao | +2~3 GB | 포털 Pod 약 0.54 GiB (portal-api 534 MiB, portal-web 9 MiB). k3d 합계 약 10.3 GiB (2026-11-24, 아래 실측 기록) |
 
 1~4단계도 할당 메모리(약 13.7 GiB)에 거의 꽉 찬다. 그래서 다음을 지킨다.
 
@@ -243,3 +243,5 @@ GitHub 소스 저장소 연동(§7.1 2단계 범위)은 `telos-sample-app` 원�
 | 2026-11-20 | 재기동 뒤 `make configure` (AppRole 경로) | 운영자 OIDC 로그인(임시 비밀번호 변경 포함) 뒤 1회차 `changed=0` (ok 330), 2회차 78초 `changed=0`, 운영자 세션 재사용으로 로그인 없음, 래핑 secret_id 파일 사용 후 삭제 |
 | 2026-11-20 | 재기동 뒤 k3d 컨테이너 메모리 (빌드 없음) | 합계 약 8.8 GiB: mgmt-agent-0 4.15 GiB, alpha-server-0 2.45 GiB, mgmt-server-0 2.00 GiB, mgmt-agent-1 0.17 GiB, 엣지 2.5 MiB |
 | 2026-11-23 | 5-4 프로비저너 완료 회귀 (시험 테넌트 team-prove) | `make verify-provisioner` PASS 29, `verify-provisioner-identity` PASS 63, `verify-tenancy` PASS 28, `verify-stage3` PASS 27, `verify-stage4` PASS 27, `make configure` 변경 0, `make provision` 두 번째 실행 변경 0 |
+| 2026-11-24 | 5-5 포털 Management 배포 | portal-web 빌드 616초(Gradle 없음), portal-api 빌드 1332초(Gradle 배포판 내려받기 약 3분, 시험 단계 16분 34초, PostgreSQL 사이드카), 게시 커밋 → Argo CD 배포 1분 안, portal-api 기동 4.6초 |
+| 2026-11-24 | 5-5 k3d 컨테이너 메모리 (포털 배포, 빌드 없음) | 합계 약 10.3 GiB: mgmt-agent-0 4.49 GiB, alpha-server-0 2.67 GiB, mgmt-server-0 2.33 GiB, mgmt-agent-1 0.76 GiB. 포털 Pod: portal-api 534 MiB, portal-web 9 MiB |
