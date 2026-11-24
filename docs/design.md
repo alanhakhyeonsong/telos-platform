@@ -914,6 +914,7 @@ policies: ["team-developer"]
 
 - 평가 순서: 일치하는 Deny가 있으면 거부, 없고 Allow가 있으면 허용, 둘 다 없으면 거부. [제안]
 - 정책과 바인딩은 Git에 두고 PR로만 바꾼다. 포털의 "구성원 관리" 화면도 결과물은 PR이다. 감사 이력이 Git에 남는다. [제안]
+- 구성원 조회 [확정] (5-5 P6, 2026-11-24): `GET /api/teams/{team}/members` 는 포털이 메모리에 올린 정책에서 그 팀 바인딩만 읽어 대상(사용자·그룹)별 역할과 제한 정책을 역할 계층 순으로 준다. 원본이 바인딩이라 "누가 어떤 역할인가" 를 보이고, Keycloak 팀 그룹의 실제 소속자 목록은 아니다(포털에 Keycloak 조회 계정이 없고 프로비저너 계정도 구성원을 읽지 못한다, §3.14). 바인딩 대상은 팀 그룹 `tenant-<팀>` 에도 속해야 적용된다는 안내를 화면에 함께 둔다. 소속자 목록이 필요해지면 포털 전용 Keycloak 조회 계정(그룹 `view-members` 만)을 먼저 정한다
 - 평가기 [제안]: 별도 정책 엔진을 두지 않고 **포털 API 안의 평가기**가 `iam/` 정책을 판정한다. 액션·리소스는 와일드카드 일치로 비교하고, 조건식(`condition`)은 **CEL**로 쓴다. CEL은 Kyverno ValidatingPolicy와 Kubernetes ValidatingAdmissionPolicy가 쓰는 언어라, 클러스터 정책과 포털 정책의 문법이 하나가 된다.
 - 평가기는 정책 파일을 메모리에 올려 판정하므로 요청마다 외부 호출이 없다. 정책 파일을 읽지 못하면 이전에 읽은 정책을 유지하고, 한 번도 읽지 못했으면 모두 거부한다(fail closed).
 - 평가기 회귀 시험: 정책 예시마다 허용·거부 기대값 표를 두고 PR마다 실행한다. 정책 변경이 권한을 넓히는지 판단하는 데도 이 표를 쓴다.
@@ -940,7 +941,7 @@ policies: ["team-developer"]
 | 앱 상세 > 런타임 | `runtime:Read` | `trn:telos:<env>:<team>:app/<app>` | 로그 탭 (`runtime:ReadLogs`). Pod 재시작·exec 같은 쓰기 버튼은 두지 않는다 (§3.11.1) |
 | 앱 상세 > 도구 진단 링크 | `console:Read` | `trn:telos:*:<team>:console/<tool>` | 팀이 `developer-viewer` 를 연 도구만 (§3.13.8). 주 경로가 아니므로 탭이 아니라 링크로 둔다 |
 | 저장소 연결 (팀 메뉴) | `repo:Connect` | `trn:telos:mgmt:<team>:app/*` | 연결 요청 (`repo:Connect`). 결과는 GitOps PR 과 프로비저너 대조다 |
-| 구성원 (팀 메뉴) | `iam:Read` | `trn:telos:*:<team>:iam/*` (타입 이름 `iam`, 2026-11-23 결정) | 구성원 변경 PR (`iam:ManageBinding`) |
+| 구성원 (팀 메뉴) | `iam:Read` | `trn:telos:*:<team>:iam/*` (타입 이름 `iam`, 2026-11-23 결정). 조회 API 는 `trn:telos:mgmt:<team>:iam/members` 로 판정한다 | 구성원 변경 PR (`iam:ManageBinding`, 아직 없음) |
 | 산출물·품질 (앱 상세 탭) | 테넌트에 선택 역할(`package-repository`, `code-quality`)이 켜져 있고 `artifact:Read`·`quality:Read` 허용 (§3.16) | `trn:telos:mgmt:<team>:app/<app>` | 게시 계정 발급 (`artifact:Publish`) |
 | 관측 (앱 상세 탭) | `observe:*` 중 하나 | `trn:telos:<env>:<team>:app/<app>` | 6단계. MVP 에서는 메뉴를 만들지 않는다 |
 | 운영 (최상위, 별도 영역) | `platform:*` | `trn:telos:*:*:platform/*` (타입 이름 `platform`, 2026-11-23 결정) | 테넌트 목록과 대조 실행(프로비저너), 클러스터 등록. 사용자 앱 버튼과 섞지 않는다 |
