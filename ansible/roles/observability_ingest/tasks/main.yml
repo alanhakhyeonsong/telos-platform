@@ -74,7 +74,7 @@
     observability_ingest_nl: "\n"
   no_log: true
 
-# KV 만 쓴다. Management Gateway 의 ExternalSecret ingest-htpasswd(telos-gitops clusters/mgmt-kr1/prometheus/manifests)가 읽는다
+# KV 만 쓴다. Management Gateway 의 ExternalSecret ingest-htpasswd(telos-gitops clusters/mgmt-kr1/gateway/manifests, P6)가 읽는다
 - name: 수집 htpasswd 이관 등록
   ansible.builtin.include_role:
     name: secrets_handoff
