@@ -90,3 +90,9 @@ case "$code" in
   422) die "결과: 실패한 대상이 있습니다 (HTTP 422). 위 실패 줄과 $APP_LOG 를 확인하세요" ;;
   *) die "결과: HTTP ${code:-없음}. $APP_LOG 를 확인하세요" ;;
 esac
+
+# 적용(전체 대상)이 성공했으면 이미지가 레지스트리에 없는 앱의 첫 빌드를 건다 (재검증 작업 2). TELOS_FIRST_BUILD=false 면 건너뛴다
+if [[ "$DRY_RUN" == "false" && "$TARGET" == "all" && "${TELOS_FIRST_BUILD:-true}" == "true" ]]; then
+  pf_close_all
+  "$ROOT_DIR/scripts/ci-first-build.sh" false
+fi

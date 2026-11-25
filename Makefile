@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 # mise 로 설치한 shellcheck 는 전역 버전이 없을 수 있어 버전을 명시해 실행한다
 SHELLCHECK ?= mise x shellcheck@0.10.0 -- shellcheck
-SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/cluster-hosts.sh scripts/stop.sh scripts/start.sh scripts/openbao-ansible-login.sh scripts/provisioner-login.sh scripts/provision.sh scripts/portal-dev.sh scripts/verify-provisioner-identity.sh scripts/verify-provisioner.sh scripts/verify-portal-identity.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/verify-stage3.sh scripts/verify-stage4.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh scripts/chart-publish.sh scripts/tf.sh scripts/plan-guard.sh scripts/tests/test-plan-guard.sh pipeline-library/resources/io/telos/publish.sh pipeline-library/resources/io/telos/oci-tag.sh
+SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/cluster-hosts.sh scripts/stop.sh scripts/start.sh scripts/openbao-ansible-login.sh scripts/provisioner-login.sh scripts/provision.sh scripts/portal-dev.sh scripts/verify-provisioner-identity.sh scripts/verify-provisioner.sh scripts/verify-portal-identity.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/verify-stage3.sh scripts/verify-stage4.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh scripts/chart-publish.sh scripts/ci-first-build.sh scripts/tf.sh scripts/plan-guard.sh scripts/tests/test-plan-guard.sh pipeline-library/resources/io/telos/publish.sh pipeline-library/resources/io/telos/oci-tag.sh
 VENV := .venv
 PROFILE ?= local
 ANSIBLE_PLAYBOOK := cd ansible && ../$(VENV)/bin/ansible-playbook -i localhost,
@@ -23,8 +23,8 @@ help:
 	@echo "make bootstrap          단계별 부트스트랩 (Ansible, ADR 0026): P0 바탕·Argo CD, P1~P7 도구 배포·기반 설정, 루트 Application"
 	@echo "make bootstrap PHASE_FROM=P4  앞 단계는 확인만 하고 P4 부터 다시 실행 (단계 이름은 ansible/bootstrap-phases.yml)"
 	@echo "make configure          도구 기반 설정만 다시 맞춤 (Ansible, ADR 0007. 새 환경은 bootstrap 이 이미 실행한다)"
-	@echo "make chart-publish      표준 앱 차트를 OCI 로 게시 (telos-gitops 커밋 기준, ADR 0014)"
-	@echo "make up                 cluster + bootstrap(도구 기반 설정 포함) + chart-publish"
+	@echo "make chart-publish      표준 앱 차트를 OCI 로 게시 (telos-gitops 커밋 기준, ADR 0014. ALL=true 면 이력의 모든 버전, bootstrap 이 끝에 실행)"
+	@echo "make up                 cluster + bootstrap(도구 기반 설정, 차트 전체 버전 게시 포함)"
 	@echo "make status             노드 역할·테인트, 자원 사용량"
 	@echo "make verify-stage1      1단계 완료 기준 검증 (design.md §7.1)"
 	@echo "make verify-stage2      2단계 완료 기준 검증 (design.md §7.1)"
@@ -71,13 +71,14 @@ start:
 
 bootstrap:
 	@test -x $(VENV)/bin/ansible-playbook || { echo "make tools 를 먼저 실행하세요"; exit 1; }
-	@source profiles/$(PROFILE)/env.sh && $(OPENBAO_LOGIN) && $(ANSIBLE_PLAYBOOK) playbooks/bootstrap.yml $(if $(PHASE_FROM),-e telos_phase_from=$(PHASE_FROM))
+	@source profiles/$(PROFILE)/env.sh && $(OPENBAO_LOGIN) && $(ANSIBLE_PLAYBOOK) playbooks/bootstrap.yml $(if $(PHASE_FROM),-e telos_phase_from=$(PHASE_FROM)) \
+	  && scripts/chart-publish.sh telos-app --all
 
 configure:
 	@test -x $(VENV)/bin/ansible-playbook || { echo "make tools 를 먼저 실행하세요"; exit 1; }
 	@source profiles/$(PROFILE)/env.sh && $(OPENBAO_LOGIN) && $(ANSIBLE_PLAYBOOK) playbooks/configure.yml
 
-up: cluster bootstrap chart-publish
+up: cluster bootstrap
 
 status:
 	@scripts/status.sh
@@ -127,7 +128,7 @@ lint:
 	@echo "lint OK"
 
 chart-publish:
-	@source profiles/$(PROFILE)/env.sh && scripts/chart-publish.sh $(CHART)
+	@source profiles/$(PROFILE)/env.sh && scripts/chart-publish.sh "$(or $(CHART),telos-app)" $(if $(ALL),--all)
 
 # DNS Plus 레코드 동기화 (nhncloud 프로필). 자격 증명은 TELOS_DNSPLUS_APPKEY 또는 ~/.telos/nhncloud/dnsplus.env
 dns-plan:
