@@ -8,6 +8,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 require_cmd jq "brew install jq"
 require_cmd openssl "brew install openssl"
+require_cmd yq "brew install yq"
 guard_kubeconfig
 
 readonly OPERATOR_TOKEN="$TELOS_STATE_DIR/openbao/operator-token"
@@ -17,7 +18,7 @@ readonly KC_TOKEN_URL="https://sso.$TELOS_DOMAIN/realms/telos/protocol/openid-co
 readonly KC_AUTH_URL="https://sso.$TELOS_DOMAIN/realms/telos/protocol/openid-connect/auth"
 readonly TENANT="team-sample"
 readonly APP_NS="app-$TENANT-sample-app"
-CTX_TARGET="$(ctx_of alpha)"
+CTX_TARGET="$(ctx_of "$TELOS_TARGET_ID")"
 readonly CTX_TARGET
 readonly PORTAL_YAML="$ROOT_DIR/profiles/$TELOS_PROFILE/portal.yaml"
 readonly PSQL="${TELOS_PSQL:-/opt/homebrew/opt/libpq/bin/psql}"
@@ -169,7 +170,7 @@ expect "실행 계정 Job 설정 변경 거부" "403" "$(code -X POST -H @"$WORK
 
 # ---------------------------------------------------------------- Argo CD
 log "== Argo CD: 조회만"
-app="$TENANT-sample-app-alpha"
+app="$TENANT-sample-app-$TELOS_TARGET_ID"
 expect "조회 계정 Application 목록" "200" "$(code -H @"$WORK/cd-read.hdr" "$AC/api/v1/applications")"
 expect "조회 계정 리소스 트리" "200" "$(code -H @"$WORK/cd-read.hdr" "$AC/api/v1/applications/$app/resource-tree")"
 expect "조회 계정 sync 거부" "403" \
@@ -195,7 +196,7 @@ pull="$(curl -s -K "$WORK/hb.cfg" "$HB/service/token?service=harbor-registry&sco
 expect "레지스트리 pull 권한 없음" "[]" "$pull"
 
 # ---------------------------------------------------------------- GitHub App (테넌트 GitOps 저장소 쓰기)
-log "== GitHub App telos-portal-local"
+log "== GitHub App telos-portal-$TELOS_PROFILE"
 kv platform/portal/source-control privateKey > "$WORK/app.pem"
 app_id="$(kv platform/portal/source-control appId)"
 b64() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
@@ -211,7 +212,11 @@ curl -s -X POST -H @"$WORK/gh.hdr" "https://api.github.com/app/installations/$in
 printf 'Authorization: token %s\nAccept: application/vnd.github+json\n' "$(jq -r '.token // empty' "$WORK/gh.json")" > "$WORK/ghi.hdr"
 rm -f "$WORK/gh.json"
 repos="$(curl -s -H @"$WORK/ghi.hdr" https://api.github.com/installation/repositories | jq -c '[.repositories[].name] | sort' || true)"
-expect "설치 저장소는 테넌트 GitOps 저장소만" '["telos-gitops-team-prove","telos-gitops-team-sample"]' "$repos"
+# 기대 목록은 테넌트 원본(telos-gitops/tenants/*.yaml 의 gitopsRepo)에서 만든다. 테넌트가 늘면 따라 늘어난다
+GITOPS_DIR="${TELOS_GITOPS_DIR:-$ROOT_DIR/../telos-gitops}"
+want_repos="$(for f in "$GITOPS_DIR"/tenants/*.yaml; do yq -r '.gitopsRepo // ""' "$f"; done \
+  | sed -nE 's#.*/([^/]+)\.git$#\1#p' | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+expect "설치 저장소는 테넌트 GitOps 저장소만" "$want_repos" "$repos"
 expect "범위 밖 저장소(telos-gitops) 접근 거부" "404" "$(code -H @"$WORK/ghi.hdr" https://api.github.com/repos/alanhakhyeonsong/telos-gitops/contents/README.md)"
 expect "deploy key 관리 거부" "403" "$(code -H @"$WORK/ghi.hdr" "https://api.github.com/repos/alanhakhyeonsong/telos-gitops-$TENANT/keys")"
 curl -s -o /dev/null -X DELETE -H @"$WORK/ghi.hdr" https://api.github.com/installation/token || true

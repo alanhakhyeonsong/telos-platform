@@ -22,6 +22,11 @@ TELOS_CLUSTERS=()
 while IFS= read -r _id; do [[ -n "$_id" ]] && TELOS_CLUSTERS+=("$_id"); done < <(yq -r '.clusters[].id' "$TELOS_INVENTORY")
 unset _id
 readonly TELOS_CLUSTERS
+# Management 와 첫 대상 클러스터의 CLUSTER_ID (local: mgmt·alpha, nhncloud: mgmt-kr1·alpha-kr1). 검증 스크립트는 id 를 적지 않고 이 값을 쓴다
+TELOS_MGMT_ID="$(yq -r '[.clusters[] | select(.role == "management")][0].id // ""' "$TELOS_INVENTORY")"
+TELOS_TARGET_ID="$(yq -r '[.clusters[] | select(.role == "target")][0].id // ""' "$TELOS_INVENTORY")"
+# shellcheck disable=SC2034
+readonly TELOS_MGMT_ID TELOS_TARGET_ID
 # shellcheck disable=SC2034
 readonly MIN_DOCKER_MEM_GIB=12
 # shellcheck disable=SC2034
@@ -52,7 +57,14 @@ kctl() {
   kubectl --kubeconfig "$KUBECONFIG" --context "$ctx" "$@"
 }
 
-cluster_exists() { k3d cluster get "$1" >/dev/null 2>&1; }
+# 클러스터가 있고 API 가 응답하는지. local 은 k3d 정의, 그 밖의 프로필은 Terraform 이 만든 클러스터의 API 로 본다
+cluster_exists() {
+  if [[ "$TELOS_PROFILE" == "local" ]]; then
+    k3d cluster get "$1" >/dev/null 2>&1
+  else
+    kctl "$(ctx_of "$1")" get --raw /version >/dev/null 2>&1
+  fi
+}
 network_exists() { docker network inspect "$TELOS_NETWORK" >/dev/null 2>&1; }
 
 # shellcheck disable=SC2034
@@ -92,6 +104,31 @@ build_ca_file() {
   local f
   f="$(trust_ca_file)"
   if [[ "$f" == */pki/ca.crt ]]; then echo "$f"; else echo "$TELOS_STATE_DIR/pki/build-ca-bundle.pem"; fi
+}
+
+# 공개 이름(harbor, *.ops, *.apps)으로 가는 curl 의 주소 고정.
+# local 은 공개 DNS 가 없어 엣지 프록시(127.0.0.1:443)로 고정하고, 그 밖의 프로필은 공개 DNS 를 그대로 쓴다
+#   edge_curl <호스트> <curl 인자...>  → 그 호스트만 고정해 curl 실행
+#   edge_resolve_conf <호스트...>     → curl -K 설정 파일 줄 (resolve = "h:443:127.0.0.1")
+edge_curl() {
+  local host="$1"; shift
+  if [[ "$TELOS_PROFILE" == "local" ]]; then
+    curl --resolve "$host:443:127.0.0.1" "$@"
+  else
+    curl "$@"
+  fi
+}
+# 주어진 CA 파일만으로 서버 인증서를 검증한다 (0 이면 통과). macOS 기본 curl(SecureTransport)은 --cacert 를 줘도
+# 키체인 시스템 루트를 함께 믿어 CA 를 가려내지 못한다 (2026-11-26 실측). 그래서 openssl 로 기본 경로를 끄고 본다
+tls_verify() { # 호스트 CA파일
+  local addr="$1"
+  [[ "$TELOS_PROFILE" == "local" ]] && addr="127.0.0.1"
+  openssl s_client -connect "$addr:443" -servername "$1" -CAfile "$2" -no-CApath -no-CAstore -verify_return_error \
+    </dev/null 2>/dev/null | grep -q '^ *Verify return code: 0 (ok)'
+}
+edge_resolve_conf() {
+  [[ "$TELOS_PROFILE" == "local" ]] || return 0
+  local h; for h in "$@"; do printf 'resolve = "%s:443:127.0.0.1"\n' "$h"; done
 }
 
 # CLUSTER_ID → 컨텍스트 이름 telos-<프로필>-<CLUSTER_ID> (로컬은 k3d 이름과 CLUSTER_ID 가 같다)

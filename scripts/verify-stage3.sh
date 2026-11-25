@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 3단계 완료 기준 검증 (design.md §7.1, §4.4, ADR 0010·0011).
-#   1. 엣지 프록시와 Gateway 로 운영 도구가 로컬 CA 인증서로 노출된다
+#   1. Gateway 로 운영 도구가 프로필 신뢰 CA 인증서로 노출된다 (local: 엣지 프록시와 프로필 CA, nhncloud: NHN LB 와 Let's Encrypt)
 #   2. 정상 빌드: 성공한 소스 SHA 에 대응하는 index digest 가 Harbor 에 기록된다 (빌드 태그 규칙, 두 플랫폼, revision 라벨)
 #   3. 실패 빌드: 테스트가 실패하면 이미지 게시가 없다 (Harbor 산출물 변화 없음, 기록 파일 없음)
 #   4. 테넌트 robot 권한과 태그 불변: pull robot 은 push 불가, 다른 테넌트 접근 불가, 빌드 태그는 삭제 불가 (대조군 포함)
@@ -13,6 +13,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 require_cmd curl ""
 require_cmd yq "brew install yq"
+require_cmd jq "brew install jq"
+require_cmd openssl "brew install openssl"
 guard_kubeconfig
 
 readonly TENANT="team-sample"
@@ -43,19 +45,40 @@ cleanup() {
 trap cleanup EXIT
 
 [[ -f "$CA_FILE" ]] || die "신뢰 CA 가 없습니다: $CA_FILE (local 은 make cluster, nhncloud 는 make bootstrap)"
-for f in "harbor-admin" "jenkins-admin" "harbor-robot-${TENANT}-pull.json" "harbor-robot-${TENANT}-ci-push.json"; do
+for f in "harbor-admin" "jenkins-admin"; do
   [[ -f "$TELOS_STATE_DIR/secrets/$f" ]] || die "비밀값 파일이 없습니다: secrets/$f (make configure)"
 done
+readonly OB_TOKEN_FILE="$TELOS_STATE_DIR/openbao/bootstrap-token"
+[[ -s "$OB_TOKEN_FILE" ]] || die "OpenBao 기반 설정 토큰이 없습니다: $OB_TOKEN_FILE (make configure)"
 
-# 비밀번호는 0600 curl 설정 파일로 넘겨 프로세스 목록·로그에 남지 않게 한다. 주소는 /etc/hosts 없이 엣지로 보낸다
+# 비밀번호는 0600 curl 설정 파일로 넘겨 프로세스 목록·로그에 남지 않게 한다. local 은 주소를 /etc/hosts 없이 엣지로 보낸다
 curl_conf() { # 파일 사용자 비밀번호
   (umask 077; {
     printf 'user = "%s:%s"\n' "$2" "$3"
     printf 'cacert = "%s"\n' "$CA_FILE"
-    printf 'resolve = "%s:443:127.0.0.1"\n' "$REGISTRY" "$JENKINS_HOST" "$ARGOCD_HOST"
+    edge_resolve_conf "$REGISTRY" "$JENKINS_HOST" "$ARGOCD_HOST"
   } > "$1")
 }
-robot_field() { yq -p json -r ".$2" < "$TELOS_STATE_DIR/secrets/harbor-robot-${TENANT}-$1.json"; }
+# 테넌트 robot 은 프로비저너가 만들고 자격 증명은 OpenBao KV tenants/<t>/container-registry/<robot> 에만 있다 (5-4, design.md §3.14.1).
+# 기반 설정 토큰(kv 읽기)으로 읽어 작업 디렉토리(0700)의 {username, secret} 파일로 둔다. 값은 출력하지 않는다
+pf_open OB_URL "$TELOS_CTX_MGMT" telos-openbao svc/openbao 8200
+(umask 077; printf 'X-Vault-Token: %s\n' "$(tr -d '\n' < "$OB_TOKEN_FILE")" > "$workdir/ob.hdr")
+[[ "$(curl -s -o /dev/null -w '%{http_code}' -H @"$workdir/ob.hdr" "$OB_URL/v1/auth/token/lookup-self" || true)" == "200" ]] \
+  || die "OpenBao 기반 설정 토큰이 만료됐습니다 (make configure 가 다시 발급한다)"
+kv_data() { curl -s -H @"$workdir/ob.hdr" "$OB_URL/v1/kv/data/$1" | jq -c '.data.data // empty' 2>/dev/null || true; }
+load_robots() {
+  local kv
+  kv="$(kv_data "tenants/$TENANT/container-registry/ci-push")"
+  [[ -n "$kv" ]] || die "KV tenants/$TENANT/container-registry/ci-push 가 없습니다 (make provision DRY_RUN=false)"
+  (umask 077; jq '{username: .username, secret: .password}' <<<"$kv" > "$workdir/robot-ci-push.json")
+  kv="$(kv_data "tenants/$TENANT/container-registry/pull")"
+  [[ -n "$kv" ]] || die "KV tenants/$TENANT/container-registry/pull 가 없습니다 (make provision DRY_RUN=false)"
+  # pull 은 .dockerconfigjson 모양이다. auth(base64 "user:password") 에서 꺼낸다
+  (umask 077; jq '.[".dockerconfigjson"] | fromjson | .auths | to_entries[0].value.auth | @base64d
+    | {username: (split(":")[0]), secret: (split(":")[1:] | join(":"))}' <<<"$kv" > "$workdir/robot-pull.json")
+}
+load_robots
+robot_field() { jq -r ".$2" < "$workdir/robot-$1.json"; }
 
 curl_conf "$workdir/harbor.conf" admin "$(tr -d '\n' < "$TELOS_STATE_DIR/secrets/harbor-admin")"
 curl_conf "$workdir/jenkins.conf" admin "$(tr -d '\n' < "$TELOS_STATE_DIR/secrets/jenkins-admin")"
@@ -71,30 +94,36 @@ HARBOR_API="$HARBOR_URL/api/v2.0"
 
 # ---------------------------------------------------------------- 1. 노출
 verify_exposure() {
-  log "== 1. 엣지 프록시와 Gateway 로 운영 도구 노출 (ops 앞단 SSO, 5-3c)"
+  log "== 1. Gateway 로 운영 도구 노출 (ops 앞단 SSO, 5-3c)"
   local host out
   # 미인증 브라우저 요청은 Keycloak 로그인으로 보낸다
   for host in "$ARGOCD_HOST" "$JENKINS_HOST" "$REGISTRY"; do
-    out="$(curl -s -o /dev/null -w '%{http_code} %{ssl_verify_result} %{redirect_url}' --max-time 15 \
-      --cacert "$CA_FILE" --resolve "$host:443:127.0.0.1" "https://$host/" || true)"
+    out="$(edge_curl "$host" -s -o /dev/null -w '%{http_code} %{ssl_verify_result} %{redirect_url}' --max-time 15 \
+      --cacert "$CA_FILE" "https://$host/" || true)"
     if [[ "$out" == "302 0 https://sso.${TELOS_DOMAIN}/realms/telos/protocol/openid-connect/auth?"* ]]; then
-      pass "https://$host 미인증 요청은 Keycloak 로그인으로 리다이렉트, 로컬 CA 로 TLS 검증"
+      pass "https://$host 미인증 요청은 Keycloak 로그인으로 리다이렉트"
     else
       fail "https://$host 응답 '${out:0:120}' (기대: 302 → sso 로그인)"
     fi
   done
   # 대조군: 기계 호출 경로(레지스트리 API)는 앞단 SSO 를 거치지 않고 Harbor 자체 인증으로 답한다
-  out="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 --cacert "$CA_FILE" --resolve "$REGISTRY:443:127.0.0.1" "https://$REGISTRY/v2/" || true)"
+  out="$(edge_curl "$REGISTRY" -s -o /dev/null -w '%{http_code}' --max-time 15 --cacert "$CA_FILE" "https://$REGISTRY/v2/" || true)"
   if [[ "$out" == "401" ]]; then
     pass "https://$REGISTRY/v2/ 는 앞단 SSO 예외 (Harbor 자체 인증 401)"
   else
     fail "https://$REGISTRY/v2/ 응답 '$out' (기대 401)"
   fi
-  # 대조군: 로컬 CA 없이는 인증서 검증에 실패해야 한다 (Gateway 가 로컬 CA 발급 인증서를 쓴다는 뜻)
-  if curl -s -o /dev/null --max-time 15 --resolve "$REGISTRY:443:127.0.0.1" "https://$REGISTRY/"; then
-    fail "로컬 CA 없이도 TLS 검증이 통과함"
+  # TLS 는 openssl 로 그 CA 파일만 믿고 검증한다 (macOS curl 은 --cacert 를 줘도 키체인 루트를 믿는다, lib.sh tls_verify)
+  for host in "$ARGOCD_HOST" "$JENKINS_HOST" "$REGISTRY"; do
+    if tls_verify "$host" "$CA_FILE"; then pass "$host 인증서가 프로필 신뢰 CA 만으로 검증됨"; else fail "$host 인증서가 프로필 신뢰 CA 로 검증되지 않음"; fi
+  done
+  # 대조군: 관계없는 CA 로는 검증에 실패해야 한다 (위 통과가 검증을 건너뛴 결과가 아니라는 뜻)
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=telos-verify-unrelated-ca" \
+    -keyout "$workdir/unrelated.key" -out "$workdir/unrelated.crt" >/dev/null 2>&1
+  if tls_verify "$REGISTRY" "$workdir/unrelated.crt"; then
+    fail "관계없는 CA 로도 TLS 검증이 통과함"
   else
-    pass "로컬 CA 없이는 TLS 검증 실패 (대조군)"
+    pass "관계없는 CA 로는 TLS 검증 실패 (대조군)"
   fi
 }
 
@@ -350,8 +379,15 @@ verify_alpha_pull() {
 # ---------------------------------------------------------------- 6. 메모리
 report_memory() {
   log "== 6. 노드별 메모리 사용량 (기록용, 판정 없음)"
-  docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' 2>/dev/null \
-    | grep -E '^(k3d-|telos-local-edge)' | sort | while read -r line; do log "     $line"; done
+  local line cluster
+  if [[ "$TELOS_PROFILE" == "local" ]]; then
+    docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' 2>/dev/null \
+      | grep -E '^(k3d-|telos-local-edge)' | sort | while read -r line; do log "     $line"; done
+    return 0
+  fi
+  for cluster in "${TELOS_CLUSTERS[@]}"; do
+    kctl "$(ctx_of "$cluster")" top nodes --no-headers 2>/dev/null | while read -r line; do log "     $line"; done || true
+  done
 }
 
 verify_exposure

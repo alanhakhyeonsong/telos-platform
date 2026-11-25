@@ -16,7 +16,7 @@ guard_kubeconfig
 
 readonly TENANT="team-sample"
 readonly APP="sample-app"
-readonly TARGET="alpha"
+readonly TARGET="$TELOS_TARGET_ID"
 readonly APP_NS="app-${TENANT}-${APP}"
 readonly ARGO_APP="${TENANT}-${APP}-${TARGET}"
 readonly PROJECT="tenant-${TENANT}"
@@ -55,7 +55,7 @@ trap cleanup EXIT
 curl_conf() { # 파일 사용자 비밀번호
   (umask 077; {
     printf 'user = "%s:%s"\ncacert = "%s"\n' "$2" "$3" "$CA_FILE"
-    printf 'resolve = "%s:443:127.0.0.1"\n' "$REGISTRY" "$JENKINS_HOST" "$APP_HOST"
+    edge_resolve_conf "$REGISTRY" "$JENKINS_HOST" "$APP_HOST"
   } > "$1")
 }
 curl_conf "$workdir/jenkins.conf" admin "$(tr -d '\n' < "$TELOS_STATE_DIR/secrets/jenkins-admin")"
@@ -66,8 +66,8 @@ hcurl() { curl -s -K "$workdir/harbor.conf" "$@"; }
 pf_open JENKINS_URL "$TELOS_CTX_MGMT" telos-jenkins svc/jenkins 8080
 pf_open HARBOR_URL "$TELOS_CTX_MGMT" telos-harbor svc/harbor-core 80
 HARBOR_API="$HARBOR_URL/api/v2.0"
-app_version() { # 앱 /version 의 sourceSha (엣지 -> alpha Gateway -> 테넌트 리스너)
-  curl -s --max-time 10 --cacert "$CA_FILE" --resolve "$APP_HOST:443:127.0.0.1" "https://$APP_HOST/version" \
+app_version() { # 앱 /version 의 sourceSha (공개 이름 -> 대상 Gateway -> 테넌트 리스너. local 은 엣지 경유)
+  edge_curl "$APP_HOST" -s --max-time 10 --cacert "$CA_FILE" "https://$APP_HOST/version" \
     | yq -p json -r '.sourceSha' 2>/dev/null || true
 }
 argo() { kctl "$TELOS_CTX_MGMT" -n telos-argocd get application "$1" -o jsonpath="$2" 2>/dev/null || true; }

@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 # mise 로 설치한 shellcheck 는 전역 버전이 없을 수 있어 버전을 명시해 실행한다
 SHELLCHECK ?= mise x shellcheck@0.10.0 -- shellcheck
-SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/cluster-hosts.sh scripts/stop.sh scripts/start.sh scripts/openbao-ansible-login.sh scripts/provisioner-login.sh scripts/provision.sh scripts/portal-dev.sh scripts/verify-provisioner-identity.sh scripts/verify-provisioner.sh scripts/verify-portal-identity.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/verify-stage3.sh scripts/verify-stage4.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh scripts/chart-publish.sh scripts/ci-first-build.sh scripts/tf.sh scripts/plan-guard.sh scripts/tests/test-plan-guard.sh pipeline-library/resources/io/telos/publish.sh pipeline-library/resources/io/telos/oci-tag.sh
+SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/cluster-hosts.sh scripts/stop.sh scripts/start.sh scripts/openbao-ansible-login.sh scripts/provisioner-login.sh scripts/provision.sh scripts/portal-dev.sh scripts/verify-provisioner-identity.sh scripts/verify-provisioner.sh scripts/verify-portal-identity.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/verify-stage3.sh scripts/verify-stage4.sh scripts/verify-all.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh scripts/chart-publish.sh scripts/ci-first-build.sh scripts/tf.sh scripts/plan-guard.sh scripts/tests/test-plan-guard.sh pipeline-library/resources/io/telos/publish.sh pipeline-library/resources/io/telos/oci-tag.sh
 VENV := .venv
 PROFILE ?= local
 ANSIBLE_PLAYBOOK := cd ansible && ../$(VENV)/bin/ansible-playbook -i localhost,
@@ -11,7 +11,7 @@ PHASE_FROM ?=
 # 다른 프로필은 건너뛰고 telos-bootstrap 토큰(Runbook R5)으로 돈다. 첫 부트스트랩은 OpenBao 초기화 전이라 스크립트가 바로 끝난다
 OPENBAO_LOGIN = if [ "$(PROFILE)" = local ]; then scripts/openbao-ansible-login.sh; else echo "[telos] $(PROFILE): OpenBao AppRole 로그인 스크립트는 local 전용이라 건너뜁니다 (telos-bootstrap 토큰 사용)"; fi
 
-.PHONY: dns-plan dns-apply tf-init tf-plan tf-apply tf-test help tools gitops-deploy-key provisioner-login provision portal-dev verify-provisioner-identity verify-provisioner verify-portal-identity preflight cluster stop start bootstrap configure chart-publish up status verify-stage1 verify-stage2 verify-tenancy verify-stage3 verify-stage4 down lint
+.PHONY: dns-plan dns-apply tf-init tf-plan tf-apply tf-test help tools gitops-deploy-key provisioner-login provision portal-dev verify-provisioner-identity verify-provisioner verify-portal-identity preflight cluster stop start bootstrap configure chart-publish up status verify-stage1 verify-stage2 verify-tenancy verify-stage3 verify-stage4 verify-all down lint
 
 help:
 	@echo "make tools              Ansible 실행 환경 (.venv, 컬렉션) 설치"
@@ -36,6 +36,7 @@ help:
 	@echo "make verify-provisioner-identity  프로비저너 도구 권한 대조군 (provisioner-login 뒤)"
 	@echo "make portal-dev            포털 BFF 로컬 개발 실행 (5-5, 127.0.0.1:18080, Ctrl-C 로 끝낸다. PROVISIONER=true 면 대조 실행, WEB=true 면 FE 도 띄운다)"
 	@echo "make verify-portal-identity  포털 머신 신원·도구 계정 권한 대조군 (5-5, configure 뒤)"
+	@echo "make verify-all         검증 스크립트 전체 실행과 PASS/FAIL 요약 (약 1시간, VERIFY_ONLY=\"stage1 tenancy\" 로 일부만)"
 	@echo "make verify-provisioner 프로비저너 완료 기준 (새 테넌트 team-prove 등록·빌드·배포·테넌트 간 거부, 약 15분)"
 	@echo "make dns-plan            DNS Plus 레코드 비교 (PROFILE=nhncloud, 읽기 전용, 변경 있으면 종료 코드 2)"
 	@echo "make dns-apply           DNS Plus 레코드 생성·수정 (PROFILE=nhncloud, 확인 질문, 삭제 없음)"
@@ -115,6 +116,9 @@ verify-portal-identity:
 
 verify-provisioner:
 	@source profiles/$(PROFILE)/env.sh && scripts/verify-provisioner.sh
+
+verify-all:
+	@source profiles/$(PROFILE)/env.sh && VERIFY_ONLY="$(VERIFY_ONLY)" scripts/verify-all.sh
 
 down:
 	@if [ "$(CONFIRM)" != "yes" ]; then echo "make down CONFIRM=yes 로 실행하세요."; exit 1; fi

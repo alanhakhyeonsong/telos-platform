@@ -15,7 +15,7 @@ require_cmd yq "brew install yq"
 guard_kubeconfig
 
 readonly CTX="$TELOS_CTX_MGMT"
-readonly APPS=(root-mgmt projects argocd build-platform jenkins)
+readonly APPS=("root-$TELOS_MGMT_ID" projects argocd build-platform jenkins)
 readonly NS_ARGOCD="telos-argocd"
 readonly NS_JENKINS="telos-jenkins"
 readonly NS_BUILD="telos-build-platform"   # 테넌트 platform 빌드 네임스페이스 (ADR 0008)
@@ -215,8 +215,17 @@ verify_concurrency() {
 verify_reachability() {
   log "== 5. Agent 에서 대상 클러스터·플랫폼 경로 차단"
   local alpha_ip alpha_api n result console
-  alpha_ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$TELOS_NETWORK\").IPAddress}}" k3d-alpha-server-0)"
-  alpha_api="${alpha_ip}:6443"
+  # 대상 API 주소: local 은 k3d 네트워크 안 주소, 그 밖의 프로필은 Argo CD 클러스터 Secret 이 쓰는 주소(사설 경로)
+  if [[ "$TELOS_PROFILE" == "local" ]]; then
+    alpha_ip="$(docker inspect -f "{{(index .NetworkSettings.Networks \"$TELOS_NETWORK\").IPAddress}}" k3d-alpha-server-0)"
+    alpha_api="${alpha_ip}:6443"
+  else
+    alpha_api="$(kctl "$CTX" -n "$NS_ARGOCD" get secret "cluster-$TELOS_TARGET_ID" -o jsonpath='{.data.server}' 2>/dev/null | base64 -d 2>/dev/null || true)"
+    alpha_api="${alpha_api#https://}"; alpha_api="${alpha_api%%/*}"
+    [[ "$alpha_api" == *:* ]] || alpha_api="${alpha_api}:443"
+    alpha_ip="${alpha_api%:*}"
+  fi
+  [[ -n "$alpha_ip" ]] || { fail "대상 클러스터 API 주소를 찾지 못함"; return; }
 
   # 대조군: 빌드 네임스페이스 밖(telos-verify)의 Pod 는 Alpha API 에 닿는다 (4단계 Argo CD 전제)
   # 앞선 검증이 --wait=false 로 지운 네임스페이스가 Terminating 이면 Pod 생성이 거부된다 (lessons-log 2026-11-20). 삭제 완료를 기다린 뒤 만든다
@@ -224,7 +233,7 @@ verify_reachability() {
   kctl "$CTX" create namespace "$NS_VERIFY" >/dev/null 2>&1 || true
   kctl "$CTX" -n "$NS_VERIFY" run alpha-reach --image="$PROBE_IMAGE" --restart=Never \
     --overrides='{"spec":{"automountServiceAccountToken":false}}' \
-    -- nc -z -w 5 "$alpha_ip" 6443 >/dev/null
+    -- nc -z -w 5 "$alpha_ip" "${alpha_api##*:}" >/dev/null
   if kctl "$CTX" -n "$NS_VERIFY" wait pod/alpha-reach --timeout=120s \
        --for=jsonpath='{.status.phase}'=Succeeded >/dev/null 2>&1; then
     pass "대조군: 빌드 네임스페이스 밖 Pod 에서 Alpha API($alpha_api) 연결됨"
@@ -243,7 +252,7 @@ verify_reachability() {
     return
   fi
   local line
-  for line in "BLOCKED ${alpha_ip}:6443" "BLOCKED kubernetes.default.svc:443" "BLOCKED argocd-server.${NS_ARGOCD}.svc:80" \
+  for line in "BLOCKED ${alpha_api}" "BLOCKED kubernetes.default.svc:443" "BLOCKED argocd-server.${NS_ARGOCD}.svc:80" \
               "OPEN jenkins.${NS_JENKINS}.svc:8080" "OPEN github.com:443" "SA_TOKEN absent"; do
     # 줄 전체가 정확히 같아야 한다 (셸 명령 echo 와 구분)
     if grep -qxF "$line" <<<"$console"; then pass "Agent: $line"; else fail "Agent: '$line' 이 아님"; fi

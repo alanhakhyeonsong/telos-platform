@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# 1단계 완료 기준 검증 (design.md §7.1, docs/profiles/local-k3d.md "1단계 검증").
+# 1단계 완료 기준 검증 (design.md §7.1, docs/profiles/local-k3d.md "1단계 검증", docs/profiles/nhncloud.md).
 #   - 두 클러스터의 API·자격 증명 분리
 #   - CLUSTER_ID 가 인벤토리와 같다
-#   - 실행 중인 클러스터가 정의 파일과 같다 (k3s 고정 버전, 두 클러스터 주소 대역 분리)
+#   - 실행 중인 클러스터가 정의와 같다 (local: k3s 고정 버전, 그 밖: 노드 버전 하나. 두 클러스터 주소 대역 분리)
 #   - 시험 Pod 가 의도한 노드에만 배치된다 (mgmt)
 #   - NetworkPolicy 가 실제로 집행된다 (두 클러스터)
 #   - 기본 StorageClass 로 PVC 를 쓰고 읽는다 (두 클러스터)
@@ -11,7 +11,7 @@
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-require_cmd k3d "brew install k3d"
+[[ "$TELOS_PROFILE" != "local" ]] || require_cmd k3d "brew install k3d"
 require_cmd yq  "brew install yq"
 require_cmd curl ""
 guard_kubeconfig
@@ -28,7 +28,7 @@ pass() { log "PASS $*"; passed=$((passed + 1)); }
 fail() { log "FAIL $*"; failed=$((failed + 1)); }
 
 for cluster in "${TELOS_CLUSTERS[@]}"; do
-  cluster_exists "$cluster" || die "클러스터 $cluster 가 없습니다. make up 을 먼저 실행하세요."
+  cluster_exists "$cluster" || die "클러스터 $cluster 가 없거나 API 가 응답하지 않습니다. local 은 make up, 그 밖의 프로필은 make tf-apply 를 먼저 실행하세요."
 done
 
 workdir="$(mktemp -d "$TELOS_STATE_DIR/verify.XXXXXX")"   # 클라이언트 키를 잠시 둔다 (0700)
@@ -117,11 +117,11 @@ verify_credentials() {
   local cluster other code
   for cluster in "${TELOS_CLUSTERS[@]}"; do export_credentials "$cluster"; done
 
-  if [[ "$(cat "$workdir/mgmt/server")" != "$(cat "$workdir/alpha/server")" ]] \
-     && ! cmp -s "$workdir/mgmt/ca.crt" "$workdir/alpha/ca.crt"; then
+  local m="$workdir/$TELOS_MGMT_ID" a="$workdir/$TELOS_TARGET_ID"
+  if [[ "$(cat "$m/server")" != "$(cat "$a/server")" ]] && ! cmp -s "$m/ca.crt" "$a/ca.crt"; then
     pass "API 주소와 CA 가 서로 다르다"
   else
-    fail "mgmt / alpha 의 API 주소 또는 CA 가 같다"
+    fail "$TELOS_MGMT_ID / $TELOS_TARGET_ID 의 API 주소 또는 CA 가 같다"
   fi
 
   for cluster in "${TELOS_CLUSTERS[@]}"; do
@@ -163,17 +163,32 @@ verify_cluster_id() {
 
 # ---------------------------------------------------------------- 2-1. 정의 파일과 실행 중 클러스터 일치
 
-# 클러스터의 Pod 대역(노드 podCIDR 의 앞 두 옥텟)과 Service 대역(kube-dns 앞 두 옥텟)
-pod_prefix() { kctl "$1" get nodes -o jsonpath='{.items[*].spec.podCIDR}' | tr ' ' '\n' | cut -d. -f1-2 | sort -u; }
-svc_prefix() { kctl "$1" -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}' | cut -d. -f1-2; }
+# 클러스터의 Pod 대역과 Service 대역(kube-dns) 앞 두 옥텟.
+# Pod 대역은 노드 podCIDR(k3s flannel)이고, 비어 있으면 Calico IPPool(NKS) 을 본다
+pod_prefix() {
+  local cidrs
+  cidrs="$(kctl "$1" get nodes -o jsonpath='{.items[*].spec.podCIDR}' 2>/dev/null || true)"
+  [[ -n "${cidrs// /}" ]] || cidrs="$(kctl "$1" get ippools.crd.projectcalico.org -o jsonpath='{.items[*].spec.cidr}' 2>/dev/null || true)"
+  echo "$cidrs" | tr ' ' '\n' | grep -v '^$' | cut -d. -f1-2 | sort -u || true
+}
+svc_prefix() { kctl "$1" -n kube-system get svc kube-dns -o jsonpath='{.spec.clusterIP}' 2>/dev/null | cut -d. -f1-2 || true; }
 
 verify_definition_applied() {
   log "== 2-1. 정의 파일과 실행 중 클러스터 일치"
   local cluster ctx pinned versions
   for cluster in "${TELOS_CLUSTERS[@]}"; do
     ctx="$(ctx_of "$cluster")"
-    pinned="$(pinned_k3s_version "$cluster" || true)"
     versions="$(kctl "$ctx" get nodes -o jsonpath='{.items[*].status.nodeInfo.kubeletVersion}' | tr ' ' '\n' | sort -u | tr '\n' ' ')"
+    if [[ "$TELOS_PROFILE" != "local" ]]; then
+      # 관리형 클러스터는 버전을 Terraform(kube_tag)이 정하고 업그레이드는 콘솔·API 가 한다. 노드가 한 버전인지 본다
+      if [[ -n "$versions" && "$versions" != *" "*" "* ]]; then
+        pass "$ctx 모든 노드 ${versions% } (한 버전)"
+      else
+        fail "$ctx 노드 버전이 섞임 또는 조회 실패: '${versions}'"
+      fi
+      continue
+    fi
+    pinned="$(pinned_k3s_version "$cluster" || true)"
     if [[ -n "$pinned" && "$versions" == "$pinned " ]]; then
       pass "$ctx 모든 노드 $pinned (정의 파일 고정값)"
     else
@@ -186,13 +201,20 @@ verify_definition_applied() {
   ms="$(svc_prefix "$TELOS_CTX_MGMT")"; as="$(svc_prefix "$TELOS_CTX_ALPHA")"
   if [[ -n "$mp" && -n "$ap" && -n "$ms" && -n "$as" ]] \
      && [[ -z "$(printf '%s\n' "$mp" "$ms" | sort -u | comm -12 - <(printf '%s\n' "$ap" "$as" | sort -u))" ]]; then
-    pass "주소 대역 분리: mgmt Pod ${mp}.x Service ${ms}.x / alpha Pod ${ap}.x Service ${as}.x"
+    pass "주소 대역 분리: $TELOS_MGMT_ID Pod ${mp}.x Service ${ms}.x / $TELOS_TARGET_ID Pod ${ap}.x Service ${as}.x"
+  elif [[ -n "$mp" && -n "$ap" && -n "$ms" && -n "$as" \
+          && "$(yq -r '.addressOverlap // ""' "$TELOS_INVENTORY")" == "cluster-internal-only" ]]; then
+    # 프로필이 선언한 예외: 클러스터 안 대역만 겹치고 클러스터 사이 경로는 노드·API 주소다 (design.md §6.1). 판정에서 빼고 남긴다
+    warn "주소 대역 겹침 (프로필 예외 addressOverlap=cluster-internal-only): $TELOS_MGMT_ID Pod ${mp}.x Service ${ms}.x / $TELOS_TARGET_ID Pod ${ap}.x Service ${as}.x"
   else
-    fail "주소 대역 겹침 또는 조회 실패: mgmt Pod '${mp}' Service '${ms}' / alpha Pod '${ap}' Service '${as}'"
+    fail "주소 대역 겹침 또는 조회 실패: $TELOS_MGMT_ID Pod '${mp}' Service '${ms}' / $TELOS_TARGET_ID Pod '${ap}' Service '${as}'"
   fi
 }
 
-# ---------------------------------------------------------------- 3. 노드 배치 (mgmt)
+# ---------------------------------------------------------------- 3. 노드 배치 (Management)
+
+# 노드의 workload 라벨. 노드 이름은 프로필마다 다르다 (k3d-mgmt-agent-0, telos-mgmt-kr1-ci-build-node-0)
+node_workload() { kctl "$1" get node "$2" -o jsonpath='{.metadata.labels.workload}' 2>/dev/null || true; }
 
 verify_placement() {
   log "== 3. 노드 역할과 배치 ($TELOS_CTX_MGMT)"
@@ -213,25 +235,25 @@ ${toleration}" "true"
 
   phase="$(pod_final_phase "$ctx" place-platform)"
   node="$(pod_field "$ctx" place-platform '{.spec.nodeName}')"
-  if [[ "$phase" == "Succeeded" && "$node" == "k3d-mgmt-agent-0" ]]; then
+  if [[ "$phase" == "Succeeded" && -n "$node" && "$(node_workload "$ctx" "$node")" == "platform" ]]; then
     pass "workload=platform Pod → $node"
   else
-    fail "workload=platform Pod: phase=$phase node=${node:-없음} (기대 k3d-mgmt-agent-0)"
+    fail "workload=platform Pod: phase=$phase node=${node:-없음} (기대 workload=platform 노드)"
   fi
 
   phase="$(pod_final_phase "$ctx" place-ci)"
   node="$(pod_field "$ctx" place-ci '{.spec.nodeName}')"
-  if [[ "$phase" == "Succeeded" && "$node" == "k3d-mgmt-agent-1" ]]; then
+  if [[ "$phase" == "Succeeded" && -n "$node" && "$(node_workload "$ctx" "$node")" == "ci-build" ]]; then
     pass "workload=ci-build + 톨러레이션 Pod → $node"
   else
-    fail "workload=ci-build Pod: phase=$phase node=${node:-없음} (기대 k3d-mgmt-agent-1)"
+    fail "workload=ci-build Pod: phase=$phase node=${node:-없음} (기대 workload=ci-build 노드)"
   fi
 
   local message
   kctl "$ctx" -n "$NS" wait pod/place-ci-no-toleration --timeout="${UNSCHEDULABLE_WAIT_SEC}s" \
     --for=jsonpath='{.status.conditions[?(@.type=="PodScheduled")].reason}'=Unschedulable >/dev/null 2>&1 || true
   message="$(pod_field "$ctx" place-ci-no-toleration '{.status.conditions[?(@.type=="PodScheduled")].message}')"
-  # 메시지에 테인트 키는 나오지 않는다. workload=ci-build 노드는 agent-1 하나이므로 이 사유면 테인트 때문이다
+  # 메시지에 테인트 키는 나오지 않는다. workload=ci-build 노드에는 모두 dedicated 테인트가 있으므로 이 사유면 테인트 때문이다
   if [[ "$message" == *"untolerated taint"* ]]; then
     pass "톨러레이션 없는 ci-build Pod 는 스케줄 불가 (untolerated taint 사유)"
   else
@@ -287,7 +309,7 @@ spec:
 EOF
 
   # 정책 반영에 몇 초 걸릴 수 있어 재시도한다. 일시적 실패 한 번으로 PASS 되지 않게 "연속 3회 실패"를 차단으로 본다.
-  # k3s 정책 컨트롤러는 REJECT 라 차단도 Connection refused 로 보인다. 그래서 오류 문구로는 서버 다운과
+  # k3s 정책 컨트롤러는 REJECT 라 차단도 Connection refused 로 보인다 (Calico 는 DROP 이라 시간 초과). 그래서 오류 문구로는 서버 다운과
   # 구분할 수 없고, 아래 np-allowed 를 차단 판정 뒤에 순서대로 실행해 서버가 살아 있었음을 증명한다.
   apply_pod "$ctx" np-denied np-denied "" \
     "n=0; for i in \$(seq 1 20); do if wget -q -T 2 -O - ${url} >/dev/null 2>&1; then n=0; else n=\$((n+1)); [ \$n -ge 3 ] && exit 0; fi; sleep 1; done; exit 1"

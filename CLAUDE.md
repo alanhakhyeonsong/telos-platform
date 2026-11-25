@@ -20,7 +20,7 @@ Telos 플랫폼 운영자 저장소다. 설계 문서, ADR, 환경 프로필, �
 - 프로필 kubeconfig 의 current-context 는 비워 둔다. `kubectl config use-context` 로 채우지 않는다.
 - 프로필 인벤토리(`profiles/<프로필>/inventory.yaml`)에 없는 컨텍스트에는 어떤 명령도 보내지 않는다. 이름 접두사로 판단하지 않는다.
 - 스크립트에서 클러스터 호출은 `scripts/lib.sh` 의 `kctl` 만 쓴다. Ansible 은 `guard` 역할을 먼저 실행한다.
-- `scripts/lib.sh` 를 쓰는 스크립트(up, down, start, stop, status, verify-*, provision 등)는 아직 local 프로필 전용이다. 셸에 다른 프로필을 source 했으면 멈춘다. 프로필을 바꿀 때는 새 셸을 연다.
+- `scripts/lib.sh` 는 셸에 source 한 프로필(`TELOS_PROFILE`)을 따른다. 클러스터를 만들고 지우는 스크립트(up, down, start, stop)는 `require_profile local` 로 local 전용이다. verify-*·provision 은 nhncloud 에서도 돈다(2026-11-26). 프로필을 바꿀 때는 새 셸을 연다.
 - nhncloud(NHN Cloud NKS, ADR 0024)의 클러스터·FIP 생성과 삭제는 Terraform(`make tf-*`)만 쓴다. 콘솔에서 고치지 않는다. 같은 프로젝트의 팀 클러스터·자원에는 접근하지 않는다 (`telos-` 접두사 자원과 zone `telos-srep.cloud.` 만).
 - 클러스터·네트워크를 지우는 명령은 `make down CONFIRM=yes` 만 쓴다. `docker system prune --volumes` 같은 일괄 정리는 쓰지 않는다.
 
@@ -64,6 +64,7 @@ make chart-publish      # 표준 앱 차트 OCI 게시 (telos-gitops 커밋 기�
 make verify-stage4      # 4단계 완료 기준 (약 15분, 샘플 앱 빈 커밋·배포·revert 를 남긴다)
 make provision          # 프로비저너 대조 (TARGET=all 기본, DRY_RUN=true 기본)
 make verify-provisioner # 프로비저너 완료 기준 (새 테넌트 team-prove 등록·빌드·배포·테넌트 간 거부, 약 15분)
+make verify-all PROFILE=nhncloud # 검증 스크립트 전체와 PASS/FAIL 요약 (약 1시간, VERIFY_ONLY="stage1 tenancy" 로 일부만)
 make portal-dev         # 포털 BFF 로컬 개발 실행 (5-5, 127.0.0.1:18080, Ctrl-C 로 끝낸다. PROVISIONER=true 면 대조 실행, WEB=true 면 FE 도 띄운다)
 make verify-portal-identity # 포털 머신 신원·도구 계정 권한 대조군 (5-5, configure 뒤, Jenkins 시험 빌드 1회)
 make lint               # 커밋 전 필수: bash -n, shellcheck, ansible-lint, 부트스트랩 단계 목록 대조

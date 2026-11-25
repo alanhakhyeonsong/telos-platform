@@ -18,6 +18,10 @@ provider:
   region: KR1
   project: nks   # NKS 프로젝트 (ADR 0024). 실제 프로젝트 이름은 저장소에 적지 않는다. 인증은 instance.env 의 appkey 가 정한다
   terraform_dir: terraform/envs/nhncloud
+# Pod·Service 대역 겹침 예외 (design.md §6.1, 2026-11-26 결정). NKS 는 클러스터마다 Pod 10.100/16, Service 10.254/16 을 쓰고
+# 생성 labels 라 바꾸면 클러스터를 다시 만든다. 두 클러스터 사이 경로는 API 주소·공개 LB·노드(VPC) 주소뿐이라 클러스터 안 대역은 서로 닿지 않는다.
+# 대역을 라우팅으로 잇는 구성(VPN, 피어링, 멀티 클러스터 서비스)을 들이면 이 예외를 거두고 대역을 다시 정한다
+addressOverlap: cluster-internal-only
 clusters:
   - id: mgmt-kr1
     nks: telos-mgmt-kr1

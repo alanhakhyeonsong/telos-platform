@@ -1697,7 +1697,7 @@ trace:
 | Agent → 대상 클러스터 | **차단.** Agent에서 Alpha API, Argo CD API, 플랫폼 관리 서비스에 닿지 않는지 시험한다 |
 | Management → Alpha | Argo CD → Alpha API (사설 경로, CA 검증). OpenBao 는 JWT auth 를 쓰므로 OpenBao → Alpha API 경로는 열지 않는다 |
 | Alpha → Management | Alpha ESO → OpenBao, Alpha 노드 → 레지스트리 |
-| 주소 대역 | VM·Pod·Service·VPN 대역이 두 클러스터 사이에서 겹치지 않게 정한다 |
+| 주소 대역 | VM·Pod·Service·VPN 대역이 두 클러스터 사이에서 겹치지 않게 정한다. 예외: `nhncloud` 는 NKS 가 클러스터마다 Pod `10.100/16`·Service `10.254/16` 을 쓰고(생성 labels, 바꾸면 재생성) 두 클러스터 사이 경로가 API 주소·공개 LB·노드(VPC) 주소뿐이라 Pod·Service 대역 겹침을 허용한다. 인벤토리 `addressOverlap: cluster-internal-only` 로 선언하고, 대역을 라우팅으로 잇는 구성(VPN, 피어링, 멀티 클러스터 서비스)을 들이면 거둔다 [확정] (2026-11-26) |
 
 #### 6.1.1 외부 노출: Gateway API [확정]
 

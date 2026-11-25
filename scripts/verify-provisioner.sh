@@ -19,7 +19,7 @@ guard_kubeconfig
 readonly TENANT="team-prove"
 readonly APP="prove-app"
 readonly OTHER="team-sample"
-readonly TARGET="alpha"
+readonly TARGET="$TELOS_TARGET_ID"
 readonly APP_NS="app-${TENANT}-${APP}"
 readonly BUILD_NS="telos-build-${TENANT}"
 readonly ARGO_APP="${TENANT}-${APP}-${TARGET}"
@@ -30,7 +30,7 @@ CA_FILE="$(trust_ca_file)"; readonly CA_FILE
 readonly JOB="job/${TENANT}/job/${APP}"
 readonly BUILD_WAIT_SEC=1500
 readonly SYNC_WAIT_SEC=420
-CTX_TARGET="$(ctx_of alpha)"
+CTX_TARGET="$(ctx_of "$TARGET")"
 readonly CTX_TARGET
 
 passed=0
@@ -84,7 +84,12 @@ verify_registration() {
     "$(T get imagevalidatingpolicy "telos-verify-$TENANT" -o jsonpath='{.metadata.labels.telos\.io/managed-by}')"
   expect "대상: SBOM 정책 telos-sbom-$TENANT 관리 표식" telos-provisioner \
     "$(T get clusterpolicy "telos-sbom-$TENANT" -o jsonpath='{.metadata.labels.telos\.io/managed-by}')"
-  expect "대상: 인증서 public-$TENANT-tls" True "$(ready T certificate "public-$TENANT-tls" telos-gateway)"
+  # 테넌트 리스너 인증서: profile-ca 는 대상 cert-manager Certificate, 공개 CA(acme) 는 OpenBao 에서 받는 ExternalSecret (N6 계약 D2)
+  if [[ "$CA_FILE" == */pki/ca.crt ]]; then
+    expect "대상: 인증서 public-$TENANT-tls (Certificate)" True "$(ready T certificate "public-$TENANT-tls" telos-gateway)"
+  else
+    expect "대상: 인증서 public-$TENANT-tls (ExternalSecret)" True "$(ready T externalsecret "public-$TENANT-tls" telos-gateway)"
+  fi
   expect "대상: Gateway 리스너 tenant-$TENANT Programmed" True \
     "$(T -n telos-gateway get gateway public -o jsonpath="{.status.listeners[?(@.name==\"tenant-$TENANT\")].conditions[?(@.type==\"Programmed\")].status}")"
   if T -n telos-gateway get gateway public -o jsonpath='{.spec.listeners[*].name}' | grep -qw "tenant-$OTHER"; then
@@ -164,7 +169,7 @@ verify_build_deploy() {
 
   deadline=$((SECONDS + 180)); v=""
   while (( SECONDS < deadline )); do
-    v="$(curl -s --max-time 10 --cacert "$CA_FILE" --resolve "$APP_HOST:443:127.0.0.1" "https://$APP_HOST/version" | jq -r '.sourceSha' 2>/dev/null || true)"
+    v="$(edge_curl "$APP_HOST" -s --max-time 10 --cacert "$CA_FILE" "https://$APP_HOST/version" | jq -r '.sourceSha' 2>/dev/null || true)"
     [[ "$v" == "$head" ]] && break
     sleep 5
   done

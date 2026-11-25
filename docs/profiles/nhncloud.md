@@ -30,6 +30,8 @@ flowchart LR
 
 Kubernetes v1.34.3, amd64, 기본 StorageClass `cinder-csi`(블록, `WaitForFirstConsumer`).
 
+주소 대역: 두 클러스터 모두 NKS 기본값 Pod `10.100.0.0/16`(Calico IPPool), Service `10.254.0.0/16` 이다. 겹치지만 클러스터 안에서만 쓰여 예외로 둔다 (design.md §6.1, 인벤토리 `addressOverlap: cluster-internal-only`, `make verify-stage1` 은 WARN 으로 남긴다).
+
 ## 메모리 예산 (2026-11-25 실측, 관측 1차 포함)
 
 | 대상 | 사용 | requests | 메모 |
