@@ -223,6 +223,82 @@
       when: item.item.username in (identity_keycloak_baseline_operator_pw | default({}))
       no_log: true
 
+    # 운영자 팀 그룹 소속 (operators.yaml 의 teams, 2026-11-25). 포털은 팀을 tenant-<id> 그룹 소속으로만 정하고
+    # 팀 바인딩도 그 팀 소속일 때만 적용한다(telos-portal ResolvePrincipalUseCase, PolicyEvaluator).
+    # 그룹은 프로비저너가 만든다. 없으면 건너뛰고 provision 뒤 configure 가 채운다. 있는 소속만 더하고 빼지 않는다
+    - name: 운영자 팀 그룹 소속
+      when: telos_operators | default([]) | selectattr('teams', 'defined') | list | length > 0
+      vars:
+        identity_keycloak_baseline_admin_api: "{{ port_forward_url }}/admin/realms/{{ identity_keycloak_baseline_realm }}"
+        identity_keycloak_baseline_admin_headers: { Authorization: "Bearer {{ identity_keycloak_baseline_admin_token.json.access_token }}" }
+        identity_keycloak_baseline_operator_teams: "{{ telos_operators | selectattr('teams', 'defined') | list }}"
+      block:
+        - name: 운영자 ID (팀 소속 대상)
+          ansible.builtin.uri:
+            url: "{{ identity_keycloak_baseline_admin_api }}/users?username={{ item.username }}&exact=true"
+            headers: "{{ identity_keycloak_baseline_admin_headers }}"
+            return_content: true
+          loop: "{{ identity_keycloak_baseline_operator_teams }}"
+          loop_control: { label: "{{ item.username }}" }
+          register: identity_keycloak_baseline_operator_ids
+          no_log: true
+
+        - name: 운영자 현재 그룹
+          ansible.builtin.uri:
+            url: "{{ identity_keycloak_baseline_admin_api }}/users/{{ item.json[0].id }}/groups?briefRepresentation=true"
+            headers: "{{ identity_keycloak_baseline_admin_headers }}"
+            return_content: true
+          loop: "{{ identity_keycloak_baseline_operator_ids.results }}"
+          loop_control: { label: "{{ item.item.username }}" }
+          register: identity_keycloak_baseline_operator_groups
+          no_log: true
+
+        - name: 운영자 팀 그룹 ID (있는 것만)
+          ansible.builtin.uri:
+            url: "{{ identity_keycloak_baseline_admin_api }}/groups?search=tenant-{{ item }}&exact=true&briefRepresentation=true"
+            headers: "{{ identity_keycloak_baseline_admin_headers }}"
+            return_content: true
+          loop: "{{ identity_keycloak_baseline_operator_teams | map(attribute='teams') | flatten | unique }}"
+          register: identity_keycloak_baseline_operator_team_ids
+          no_log: true
+
+        - name: 운영자 팀 그룹 이름 → ID, 사용자 → ID·현재 그룹
+          ansible.builtin.set_fact:
+            identity_keycloak_baseline_operator_team_map: >-
+              {%- set m = {} -%}
+              {%- for r in identity_keycloak_baseline_operator_team_ids.results if r.json | length > 0 -%}
+              {%- set _ = m.update({r.item: r.json[0].id}) -%}
+              {%- endfor -%}{{ m }}
+            identity_keycloak_baseline_operator_user_map: >-
+              {%- set m = {} -%}
+              {%- for r in identity_keycloak_baseline_operator_groups.results -%}
+              {%- set _ = m.update({r.item.item.username: {'id': r.item.json[0].id, 'groups': r.json | map(attribute='name') | list}}) -%}
+              {%- endfor -%}{{ m }}
+          no_log: true
+
+        - name: 아직 없는 팀 그룹 (make provision 뒤 make configure 로 채운다)
+          ansible.builtin.debug:
+            msg: "팀 그룹 tenant-{{ item }} 이 아직 없어 운영자 소속을 건너뛴다"
+          loop: >-
+            {{ identity_keycloak_baseline_operator_teams | map(attribute='teams') | flatten | unique
+               | reject('in', identity_keycloak_baseline_operator_team_map.keys() | list) | list }}
+
+        - name: 운영자 팀 그룹 소속 (없을 때만)
+          ansible.builtin.uri:
+            url: >-
+              {{ identity_keycloak_baseline_admin_api }}/users/{{ identity_keycloak_baseline_operator_user_map[item.0.username].id
+              }}/groups/{{ identity_keycloak_baseline_operator_team_map[item.1] }}
+            method: PUT
+            headers: "{{ identity_keycloak_baseline_admin_headers }}"
+            status_code: [204]
+          loop: "{{ identity_keycloak_baseline_operator_teams | subelements('teams') }}"
+          loop_control: { label: "{{ item.0.username }} -> tenant-{{ item.1 }}" }
+          when:
+            - item.1 in identity_keycloak_baseline_operator_team_map
+            - ('tenant-' ~ item.1) not in identity_keycloak_baseline_operator_user_map[item.0.username].groups
+          changed_when: true
+          no_log: true
+
     - name: "MFA: OTP 등록 요구 (require_otp={{ identity_keycloak_baseline_require_otp }})"
       community.general.keycloak_authentication_required_actions:
         realm: "{{ identity_keycloak_baseline_realm }}"
