@@ -33,12 +33,37 @@
     path: "{{ telos_state_dir }}/secrets/argocd-cluster-{{ target.id }}.token"
   register: target_cluster_registration_token_file
 
+# 같은 이름 SA 를 지웠다 다시 만들면(클러스터 정리 뒤 재구축) 기한이 남은 토큰도 무효다. 토큰의 SA UID 가 지금 SA 와 다르면 새로 발급한다
+- name: "SA UID: {{ target.id }}"
+  ansible.builtin.command:
+    argv: [kubectl, --kubeconfig, "{{ telos_kubeconfig }}", --context, "{{ target.context }}", -n, telos-argocd,
+           get, serviceaccount, argocd-deployer, -o, "jsonpath={.metadata.uid}"]
+  register: target_cluster_registration_sa_uid
+  changed_when: false
+
+- name: "토큰 파일 읽기: {{ target.id }}"
+  ansible.builtin.slurp:
+    path: "{{ telos_state_dir }}/secrets/argocd-cluster-{{ target.id }}.token"
+  register: target_cluster_registration_token_raw
+  when: target_cluster_registration_token_file.stat.exists
+  no_log: true
+
+- name: "토큰의 SA UID: {{ target.id }}"
+  ansible.builtin.set_fact:
+    target_cluster_registration_token_sa_uid: >-
+      {%- if target_cluster_registration_token_file.stat.exists -%}
+      {%- set p = (target_cluster_registration_token_raw.content | b64decode).split('.')[1] | replace('-', '+') | replace('_', '/') -%}
+      {{ ((p ~ ('=' * ((4 - p | length % 4) % 4))) | b64decode | from_json)['kubernetes.io']['serviceaccount']['uid'] | default('') }}
+      {%- endif -%}
+  no_log: true
+
 - name: "토큰 갱신 필요 여부: {{ target.id }}"
   ansible.builtin.set_fact:
     target_cluster_registration_renew: >-
       {{ not target_cluster_registration_token_file.stat.exists or
          (now(utc=true).timestamp() - target_cluster_registration_token_file.stat.mtime)
-           > target_cluster_registration_renew_after_days * 86400 }}
+           > target_cluster_registration_renew_after_days * 86400
+         or target_cluster_registration_token_sa_uid != target_cluster_registration_sa_uid.stdout }}
 
 - name: "토큰 발급 (없거나 갱신 시점): {{ target.id }}"
   ansible.builtin.command:
