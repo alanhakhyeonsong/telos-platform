@@ -1,0 +1,85 @@
+# 수집 자격 증명 (ADR 0029). 판정은 "도구에 있음" 기준이다: KV 에 값이 있으면 그대로 쓰고, 없을 때만 만든다.
+# 상태 디렉토리 파일을 원본으로 두지 않는다 (재구축 1회차에서 이전 파일 값이 새 환경과 섞였다, lessons-log N6 재검증).
+# 사용자는 대상 클러스터 id 하나, 비밀번호는 클러스터마다 다르다. Gateway basicAuth 는 htpasswd({SHA}) 만 받는다
+- name: OpenBao API 연결
+  ansible.builtin.include_role:
+    name: port_forward
+  vars:
+    port_forward_name: openbao-ingest
+    port_forward_namespace: telos-openbao
+    port_forward_target: svc/openbao
+    port_forward_remote_port: 8200
+
+- name: 현재 수집 자격 증명
+  ansible.builtin.uri:
+    url: "{{ port_forward_url }}/v1/kv/data/{{ observability_ingest_kv_prefix }}/{{ item.id }}/{{ observability_ingest_kv_suffix }}"
+    headers: { X-Vault-Token: "{{ secrets_openbao_baseline_token }}" }
+    status_code: [200, 404]
+    return_content: true
+  loop: "{{ telos_target_clusters }}"
+  loop_control: { label: "{{ item.id }}" }
+  register: observability_ingest_current
+  no_log: true
+
+- name: 없는 클러스터만 새로 만든다
+  ansible.builtin.uri:
+    url: "{{ port_forward_url }}/v1/kv/data/{{ observability_ingest_kv_prefix }}/{{ item.item.id }}/{{ observability_ingest_kv_suffix }}"
+    method: POST
+    headers: { X-Vault-Token: "{{ secrets_openbao_baseline_token }}" }
+    body_format: json
+    body:
+      data:
+        username: "{{ item.item.id }}"
+        password: "{{ lookup('ansible.builtin.password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}"
+    status_code: [200, 204]
+  loop: "{{ observability_ingest_current.results }}"
+  loop_control: { label: "{{ item.item.id }}" }
+  when: item.status == 404
+  changed_when: true
+  no_log: true
+
+- name: 수집 자격 증명 (쓴 뒤 다시 읽기)
+  ansible.builtin.uri:
+    url: "{{ port_forward_url }}/v1/kv/data/{{ observability_ingest_kv_prefix }}/{{ item.id }}/{{ observability_ingest_kv_suffix }}"
+    headers: { X-Vault-Token: "{{ secrets_openbao_baseline_token }}" }
+    return_content: true
+  loop: "{{ telos_target_clusters }}"
+  loop_control: { label: "{{ item.id }}" }
+  register: observability_ingest_creds
+  no_log: true
+
+# {SHA} 는 SHA-1 원시 바이트의 base64 다. Jinja 에는 16진 → 원시 변환이 없어 openssl 에 표준 입력으로 넘긴다 (명령행 인자에 남기지 않는다)
+- name: 수집 basicAuth 해시 (htpasswd {SHA})
+  ansible.builtin.shell:
+    cmd: set -o pipefail && openssl dgst -sha1 -binary | openssl base64 -A
+    executable: /bin/bash
+    stdin: "{{ item.json.data.data.password }}"
+    stdin_add_newline: false
+  loop: "{{ observability_ingest_creds.results }}"
+  loop_control: { label: "{{ item.item.id }}" }
+  register: observability_ingest_sha
+  changed_when: false
+  no_log: true
+
+- name: 수집 htpasswd 내용
+  ansible.builtin.set_fact:
+    observability_ingest_htpasswd: >-
+      {%- set lines = [] -%}
+      {%- for r in observability_ingest_sha.results -%}
+      {%- set _ = lines.append(r.item.item.id ~ ':{SHA}' ~ (r.stdout | trim)) -%}
+      {%- endfor -%}
+      {{ lines | join('\n') ~ '\n' }}
+  no_log: true
+
+# KV 만 쓴다. Management Gateway 의 ExternalSecret ingest-htpasswd(telos-gitops clusters/mgmt-kr1/prometheus/manifests)가 읽는다
+- name: 수집 htpasswd 이관 등록
+  ansible.builtin.include_role:
+    name: secrets_handoff
+    tasks_from: register.yml
+  vars:
+    secrets_handoff_secret:
+      name: ingest-htpasswd
+      namespace: telos-observability
+      kvOnly: true
+      kvPath: "{{ observability_ingest_htpasswd_kv_path }}"
+      data: { htpasswd: "{{ observability_ingest_htpasswd }}" }

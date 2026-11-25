@@ -84,6 +84,11 @@
       {%- set _ = r.append({'name': 'eso-gateway', 'subject': eso,
                             'policy': 'eso-telos-' ~ secrets_openbao_baseline_cluster.id ~ '-gateway'}) -%}
       {%- endif -%}
+      {#- 수집기(Alloy) 자격 증명을 telos-observability 로 받는 스토어 openbao-observability (ADR 0029) -#}
+      {%- if 'observability' in telos_enabled_capabilities -%}
+      {%- set _ = r.append({'name': 'eso-observability', 'subject': eso,
+                            'policy': 'eso-telos-' ~ secrets_openbao_baseline_cluster.id ~ '-observability'}) -%}
+      {%- endif -%}
       {#- 테넌트 역할 eso-<tenant> 는 프로비저너가 쓴다 (D3) -#}
       {%- endif -%}
       {{ r }}

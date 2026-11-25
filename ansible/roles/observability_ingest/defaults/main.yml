@@ -1,0 +1,5 @@
+# 대상 클러스터 수집기(Alloy) 가 Management ops Gateway 수집 호스트로 보낼 때 쓰는 basicAuth 자격 증명 (ADR 0029)
+# 원본은 OpenBao KV. 대상 클러스터는 kv/clusters/<id>/observability/ingest, Management Gateway 는 htpasswd 를 받는다
+observability_ingest_kv_prefix: clusters
+observability_ingest_kv_suffix: observability/ingest
+observability_ingest_htpasswd_kv_path: platform/observability/ingest-htpasswd

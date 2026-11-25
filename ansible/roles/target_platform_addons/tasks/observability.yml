@@ -1,0 +1,135 @@
+# ---------------------------------------------------------------- 관측 수집기 (ADR 0029, nhncloud 만)
+# Alloy 가 mgmt-kr1 ops Gateway 수집 호스트(ingest.ops.<도메인>)로 메트릭(remote write)과 로그(Loki push)를 보낸다.
+# 자격 증명은 OpenBao kv/clusters/<id>/observability/ingest (observability_ingest 역할이 만든다) → 스토어 openbao-observability → Secret alloy-ingest
+- name: "관측 네임스페이스: {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: telos-observability
+        labels:
+          telos.io/tenant: platform
+          telos.io/purpose: platform-tool
+          telos.io/capability: observability
+
+# 수집 호스트 TLS 검증 (ESO 와 같은 신뢰 CA 번들. acme-dnsplus 는 Let's Encrypt 루트)
+- name: "관측 CA 번들: {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: telos-ca-bundle
+        namespace: telos-observability
+      data:
+        ca.crt: "{{ lookup('ansible.builtin.file', telos_trust_ca_file) }}"
+
+# 역할 eso-observability 는 자기 클러스터 kv/clusters/<id>/observability/* 읽기만 한다 (secrets_openbao_baseline)
+- name: "관측 자격 증명 스토어: {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: external-secrets.io/v1
+      kind: ClusterSecretStore
+      metadata:
+        name: openbao-observability
+      spec:
+        conditions:
+          - namespaces: [telos-observability]
+        provider:
+          vault:
+            server: "https://openbao.ops.{{ telos_domain }}"
+            path: kv
+            version: v2
+            caProvider: { type: ConfigMap, name: telos-ca-bundle, namespace: telos-external-secrets, key: ca.crt }
+            auth:
+              jwt:
+                path: "jwt-telos-{{ target.id }}"
+                role: eso-observability
+                kubernetesServiceAccountToken:
+                  serviceAccountRef: { name: external-secrets, namespace: telos-external-secrets }
+                  audiences: [openbao]
+                  expirationSeconds: 600
+
+- name: "수집 자격 증명 ExternalSecret: {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: external-secrets.io/v1
+      kind: ExternalSecret
+      metadata:
+        name: alloy-ingest
+        namespace: telos-observability
+      spec:
+        refreshInterval: 1h
+        secretStoreRef: { kind: ClusterSecretStore, name: openbao-observability }
+        target: { name: alloy-ingest, creationPolicy: Owner, deletionPolicy: Retain }
+        data:
+          - secretKey: INGEST_USERNAME
+            remoteRef: { key: "clusters/{{ target.id }}/observability/ingest", property: username }
+          - secretKey: INGEST_PASSWORD
+            remoteRef: { key: "clusters/{{ target.id }}/observability/ingest", property: password }
+
+# Alloy Pod 가 envFrom 으로 읽으므로 Secret 이 먼저 있어야 한다 (없으면 CreateContainerConfigError)
+- name: "수집 자격 증명 Secret 대기: {{ target.id }}"
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    api_version: v1
+    kind: Secret
+    namespace: telos-observability
+    name: alloy-ingest
+  register: target_platform_addons_ingest_secret
+  until: target_platform_addons_ingest_secret.resources | length > 0
+  retries: 30
+  delay: 10
+
+- name: "Kubernetes 상태 지표(kube-state-metrics): {{ target.id }}"
+  kubernetes.core.helm:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    name: kube-state-metrics
+    chart_ref: kube-state-metrics
+    chart_repo_url: https://prometheus-community.github.io/helm-charts
+    chart_version: "{{ target_platform_addons_kube_state_metrics_chart_version }}"
+    release_namespace: telos-observability
+    values_files: ["{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/kube-state-metrics/values.yaml"]
+    wait: true
+    timeout: 5m
+
+- name: "노드 지표(node-exporter): {{ target.id }}"
+  kubernetes.core.helm:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    name: node-exporter
+    chart_ref: prometheus-node-exporter
+    chart_repo_url: https://prometheus-community.github.io/helm-charts
+    chart_version: "{{ target_platform_addons_node_exporter_chart_version }}"
+    release_namespace: telos-observability
+    values_files: ["{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/node-exporter/values.yaml"]
+    wait: true
+    timeout: 5m
+
+- name: "Alloy: {{ target.id }}"
+  kubernetes.core.helm:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    name: alloy
+    chart_ref: alloy
+    chart_repo_url: https://grafana.github.io/helm-charts
+    chart_version: "{{ target_platform_addons_alloy_chart_version }}"
+    release_namespace: telos-observability
+    values_files: ["{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/alloy/values.yaml"]
+    wait: true
+    timeout: 5m

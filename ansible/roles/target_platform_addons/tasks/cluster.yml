@@ -295,3 +295,10 @@
 # 테넌트 오브젝트(ClusterSecretStore openbao-<t>, telos-kyverno/registry-pull-<t>, 서명 검증 telos-verify-<t>,
 # SBOM 검증 telos-sbom-<t>, Gateway 리스너·인증서)는 프로비저너가 만든다 (5-4 P7 A안, design.md §3.14.1).
 # 검증 동작(Deny·Audit)은 프로비저너 설정 imageVerifyAction·sbomVerifyAction 이다 (defaults 주석)
+
+- name: "관측 수집기: {{ target.id }}"
+  ansible.builtin.include_tasks: observability.yml
+  when:
+    - "'observability' in telos_enabled_capabilities"
+    - telos_capabilities['secrets'].enabled | default(false)
+    - (telos_gitops_dir ~ '/clusters/' ~ target.id ~ '/platform/alloy') is directory

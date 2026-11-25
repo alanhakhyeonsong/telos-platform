@@ -136,6 +136,11 @@
       {%- set _ = p.update({'eso-telos-' ~ c.id ~ '-gateway':
             'path "kv/data/clusters/' ~ c.id ~ '/tls/*" { capabilities = ["read"] }\n'}) -%}
       {%- endif -%}
+      {#- 자기 클러스터 수집 자격 증명 읽기 (스토어 openbao-observability, ADR 0029) -#}
+      {%- if 'observability' in telos_enabled_capabilities -%}
+      {%- set _ = p.update({'eso-telos-' ~ c.id ~ '-observability':
+            'path "kv/data/clusters/' ~ c.id ~ '/observability/*" { capabilities = ["read"] }\n'}) -%}
+      {%- endif -%}
       {#- 테넌트 정책 eso-telos-<cluster>-<tenant> 는 프로비저너가 쓴다 (D3) -#}
       {%- endif -%}
       {%- endfor -%}

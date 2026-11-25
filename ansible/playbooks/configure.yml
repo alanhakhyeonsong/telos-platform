@@ -20,6 +20,9 @@
     - role: chart_repository_harbor
       when: telos_capabilities['container-registry'].enabled and telos_capabilities['container-registry'].provider == 'harbor'
     - role: ci_library_github
+    # 대상 클러스터 수집 자격 증명 (ADR 0029). 대상 Alloy(target_platform_addons)보다 먼저
+    - role: observability_ingest
+      when: "'observability' in telos_enabled_capabilities and (telos_capabilities['secrets'].enabled | default(false))"
     - role: target_platform_addons
     - role: target_cluster_registration
     # 프로비저너 Kubernetes 신원 (5-4, ADR 0022). 앱 배포 ClusterRole(target_cluster_registration)을 bind 대상으로 쓴다

@@ -114,6 +114,8 @@ phases:
       # 포털 ExternalSecret 은 플랫폼 테넌트 pull robot(kv/tenants/platform/..., 프로비저너)이 있어야 Ready 다 (make provision 뒤)
       - { name: portal, wait: synced }
     after:
+      # 대상 클러스터 수집 자격 증명(KV)과 Management Gateway htpasswd 이관 등록 (ADR 0029). 대상 Alloy(target_platform_addons)가 읽는다
+      - { role: observability_ingest, requires: [observability, secrets=openbao] }
       - { role: target_platform_addons }
       - { role: target_cluster_registration }
       # 앱 배포 ClusterRole(target_cluster_registration)을 bind 대상으로 쓴다
@@ -127,3 +129,4 @@ phases:
       - prometheus
       - loki
       - grafana
+      - alloy

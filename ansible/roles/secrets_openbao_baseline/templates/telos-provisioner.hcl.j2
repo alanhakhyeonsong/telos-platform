@@ -30,8 +30,10 @@ path "auth/jwt-telos-{{ c.id }}/role/eso-cert-push" { capabilities = ["deny"] }
 {% else %}
 path "sys/policies/acl/eso-telos-{{ c.id }}-kyverno" { capabilities = ["deny"] }
 path "sys/policies/acl/eso-telos-{{ c.id }}-gateway" { capabilities = ["deny"] }
+path "sys/policies/acl/eso-telos-{{ c.id }}-observability" { capabilities = ["deny"] }
 path "auth/jwt-telos-{{ c.id }}/role/eso-*" { capabilities = ["create", "read", "update"] }
 path "auth/jwt-telos-{{ c.id }}/role/eso-kyverno" { capabilities = ["deny"] }
 path "auth/jwt-telos-{{ c.id }}/role/eso-gateway" { capabilities = ["deny"] }
+path "auth/jwt-telos-{{ c.id }}/role/eso-observability" { capabilities = ["deny"] }
 {% endif %}
 {% endfor %}
