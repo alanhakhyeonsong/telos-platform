@@ -1,0 +1,55 @@
+# nhncloud 프로필 실측 (NHN Cloud NKS)
+
+## 목적
+
+nhncloud 프로필(ADR 0024·0025, 대상 환경)의 노드 구성, 메모리 예산, 실측값을 남긴다. 2026-11-25 부터 시험·검증은 이 프로필에서만 한다(로컬 프로필은 더 진행하지 않는다). 클러스터·FIP 는 Terraform(`make tf-*`)이 만든다.
+
+## 토폴로지
+
+```mermaid
+flowchart LR
+    subgraph mgmt ["mgmt-kr1 (Management)"]
+        P["플랫폼 워커 3대 (workload=platform)"]
+        B["빌드 노드 1대 (workload=ci-build, taint dedicated)"]
+        OPS["ops Gateway (NHN LB)"]
+        OBS["Prometheus·Loki·Grafana"]
+    end
+    subgraph alpha ["alpha-kr1 (대상)"]
+        A["워커 1대"]
+        AL["Alloy·kube-state-metrics·node-exporter"]
+    end
+    AL -->|"ingest.ops (basicAuth) remote write·Loki push"| OPS
+    OPS --> OBS
+```
+
+| 클러스터 | 노드 | vCPU | 메모리 | 라벨 |
+|---|---|---|---|---|
+| mgmt-kr1 | default-worker ×3 | 4 | 8 GiB | `workload=platform` |
+| mgmt-kr1 | ci-build ×1 | 8 | 16 GiB | `workload=ci-build`, taint `dedicated=ci-build:NoSchedule` |
+| alpha-kr1 | default-worker ×1 | 2 | 4 GiB | 없음 |
+
+Kubernetes v1.34.3, amd64, 기본 StorageClass `cinder-csi`(블록, `WaitForFirstConsumer`).
+
+## 메모리 예산 (2026-11-25 실측, 관측 1차 포함)
+
+| 대상 | 사용 | requests | 메모 |
+|---|---|---|---|
+| mgmt-kr1 플랫폼 워커 3대 합계 | 14.6 GiB / 24 GiB (51%, 68%, 63%) | 8.0 GiB | 관측 전 12.1 GiB |
+| mgmt-kr1 관측(`telos-observability`) | 2.2 GiB | 2.3 GiB | Prometheus 약 0.45 GiB 에서 시작해 대상이 늘며 증가. Alloy DaemonSet 4개 포함 |
+| mgmt-kr1 Harbor Trivy·exporter | 76 MiB (대기 시) | 256 MiB + | 스캔 중에는 더 쓴다 (limit 1 GiB) |
+| alpha-kr1 노드 | 2.8 GiB / 3.8 GiB (71%) | 1.8 GiB | 관측 전 2.4 GiB (62%) |
+| alpha-kr1 수집기 3종 | 256 MiB | 234 MiB | Alloy 221 MiB (limit 320 MiB), kube-state-metrics 22 MiB, node-exporter 16 MiB |
+
+- alpha 노드 판단(2026-11-25): 증설하지 않는다. 빌드는 Management 에서만 돌고 alpha 는 테넌트 앱 2개와 애드온뿐이다. 노드 사용률이 80% 를 넘거나 앱이 늘면 Terraform 노드 증설을 plan 으로 보여 결정받는다.
+- Alloy 가 limit 에 가까워지면(로그 양 증가) 먼저 수집 범위(네임스페이스)를 좁히고, 그다음 limit 을 올린다.
+
+## 실측 기록
+
+| 날짜 | 항목 | 값 |
+|---|---|---|
+| 2026-11-25 | 관측 차트 | prometheus-operator-crds 33.0.1, kube-prometheus-stack 93.1.1 (Prometheus v3.16.0), grafana/loki 7.6.0 (이미지 3.6.11), grafana-community/grafana 14.4.1 (13.3.1), grafana/alloy 1.15.0 (v1.21.3), kube-state-metrics 9.0.0, prometheus-node-exporter 5.0.0 |
+| 2026-11-25 | Prometheus 수집 대상 | mgmt 31개 전부 up (도구 메트릭 포함: Argo CD 4, Harbor 4, Jenkins 1, Keycloak 1), alpha 는 remote write (kubelet·cAdvisor·node-exporter·kube-state-metrics) |
+| 2026-11-25 | 수집 호스트 | 인증 없음·잘못된 비밀번호 401, `/api/v1/write`·`/loki/api/v1/push` 외 경로 404 |
+| 2026-11-25 | Loki 첫 수집 | 노드의 과거 로그 일부가 `reject_old_samples_max_age`(168h) 밖이거나 스트림 순서보다 오래돼 400 으로 한 번 버려진다. 이후 없음 |
+| 2026-11-25 | Harbor Trivy 스캔 | 샘플 앱 이미지(index) 약 70초, 취약점 79개 (Low 5, Medium 74). DB 는 `mirror.gcr.io/aquasec/trivy-db:2` 에서 받는다. cosign attestation(`.att`) 은 스캔 실패(`invalid tar header`)로 표시된다 |
+| 2026-11-25 | Harbor 프로젝트 메타데이터 API (v2.16.0) | 없는 키 PUT 은 200 이지만 바뀌지 않는다, 있는 키 POST 는 409 |
