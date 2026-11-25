@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # 프로비저너 로컬 실행(5-4) 직전에 머신 신원을 준비한다 (ADR 0022, design.md §3.14.1).
-#   1. 운영자 OpenBao 세션(OIDC, operate)을 확인한다. 없거나 만료됐으면 브라우저 로그인을 띄운다 (openbao-ansible-login.sh 와 같은 세션 파일)
-#   2. 그 세션으로 AppRole telos-provisioner 의 secret_id 를 응답 래핑(15분, 1회용)으로 발급한다
+#   1. 발급 신원을 고른다 (ADR 0028): 운영자 OpenBao 세션(OIDC, operate)이 유효하면 그것, 없으면 기반 설정 토큰(telos-bootstrap,
+#      make bootstrap 이 쓰는 같은 토큰, 운영자 Mac 0600)이 유효하면 그것, 둘 다 없을 때만 운영자 OIDC 브라우저 로그인을 띄운다.
+#      새 환경의 make bootstrap → make provision 이 사람 입력 없이 끝나게 하려는 것이다 (2026-11-25 재검증)
+#   2. 그 신원으로 AppRole telos-provisioner 의 secret_id 를 응답 래핑(15분, 1회용)으로 발급한다
 #   3. 클러스터마다 ServiceAccount telos-portal/telos-provisioner 의 짧은 토큰(TokenRequest)을 받아 프로비저너 전용 kubeconfig 를 만든다
 # 결과는 $TELOS_STATE_DIR/provisioner/ (0700) 아래 0600 파일이다. 값은 화면·로그·프로세스 인자에 남기지 않는다.
 #   openbao-secret-id.wrap   래핑 토큰. 프로비저너가 풀어 로그인하고 지운다
@@ -16,6 +18,7 @@ guard_kubeconfig
 
 readonly OB_DIR="$TELOS_STATE_DIR/openbao"
 readonly OPERATOR_TOKEN="$OB_DIR/operator-token"
+readonly BOOTSTRAP_TOKEN="$OB_DIR/bootstrap-token"
 readonly OUT_DIR="$TELOS_STATE_DIR/provisioner"
 readonly WRAP_FILE="$OUT_DIR/openbao-secret-id.wrap"
 readonly KUBECONFIG_OUT="$OUT_DIR/kubeconfig"
@@ -43,8 +46,12 @@ token_valid() { # 토큰 파일
   [[ "$(curl -s -o /dev/null -w '%{http_code}' -H @"$hdr" "$OB/v1/auth/token/lookup-self")" == "200" ]]
 }
 
+ISSUER_TOKEN="$OPERATOR_TOKEN"
 if token_valid "$OPERATOR_TOKEN"; then
   log "OpenBao: 운영자 세션 재사용"
+elif token_valid "$BOOTSTRAP_TOKEN"; then
+  ISSUER_TOKEN="$BOOTSTRAP_TOKEN"
+  log "OpenBao: 운영자 세션이 없어 기반 설정 토큰(telos-bootstrap)으로 발급한다 (ADR 0028)"
 else
   log "OpenBao: 운영자 OIDC 로그인 (브라우저가 열린다. Keycloak 운영자 계정, 그룹 telos-operators)"
   tmp="$(mktemp "$OB_DIR/op.XXXXXX")"
@@ -55,9 +62,10 @@ else
   token_valid "$OPERATOR_TOKEN" || die "OIDC 로그인으로 받은 토큰이 유효하지 않습니다"
 fi
 
-(umask 077; { printf 'X-Vault-Token: %s\n' "$(tr -d '\n' < "$OPERATOR_TOKEN")"; printf 'X-Vault-Wrap-TTL: %s\n' "$WRAP_TTL"; } > "$hdr")
+readonly ISSUER_TOKEN
+(umask 077; { printf 'X-Vault-Token: %s\n' "$(tr -d '\n' < "$ISSUER_TOKEN")"; printf 'X-Vault-Wrap-TTL: %s\n' "$WRAP_TTL"; } > "$hdr")
 wrap="$(curl -s -X POST -H @"$hdr" "$OB/v1/auth/approle/role/$APPROLE_ROLE/secret-id" | jq -r '.wrap_info.token // empty' || true)"
-[[ -n "$wrap" ]] || die "AppRole $APPROLE_ROLE secret_id 발급 실패 (운영자 그룹 telos-operators 인지, make configure 로 AppRole 이 만들어졌는지 확인)"
+[[ -n "$wrap" ]] || die "AppRole $APPROLE_ROLE secret_id 발급 실패 (운영자 그룹 telos-operators 인지, 기반 설정 토큰 정책 telos-bootstrap 인지, make configure 로 AppRole 이 만들어졌는지 확인)"
 (umask 077; printf '%s' "$wrap" > "$WRAP_FILE")
 unset wrap
 log "OpenBao: AppRole $APPROLE_ROLE secret_id 발급 (래핑 $WRAP_TTL, 1회용) → $WRAP_FILE"

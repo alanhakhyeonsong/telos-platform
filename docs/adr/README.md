@@ -31,6 +31,7 @@
 | [0025](0025-dns01-solver-for-dnsplus.md) | 대상 프로필의 와일드카드 인증서는 직접 작성한 DNS Plus DNS-01 솔버로 발급하고, 솔버를 격리한다 | 채택 |
 | [0026](0026-phased-bootstrap-order.md) | 부트스트랩은 Ansible 이 단계 목록 순서대로 도구를 배포하고, 단계마다 준비를 확인한다 | 채택 |
 | [0027](0027-portal-verify-policy-key-by-provisioner.md) | Management 포털 서명 검증 정책의 공개키는 프로비저너가 맞추고, 정책 본문은 GitOps 가 갖는다 | 채택 |
+| [0028](0028-provisioner-secret-id-without-operator-session.md) | 운영자 세션이 없으면 프로비저너 secret_id 를 기반 설정 토큰으로 발급한다 | 채택 |
 
 ## 형식
 
