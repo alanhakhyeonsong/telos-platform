@@ -1459,7 +1459,7 @@ SonarQube, Nexus 같은 도구는 계속 추가되거나 바뀔 수 있다. 플�
 | `identity` | Keycloak | 5단계 | 전체 |
 | `secrets` | OpenBao + ESO | 5단계 | 전체 |
 | `policy` | Kyverno (클러스터), 포털 평가기 (사용자 인가) | 5단계 | 대상 클러스터, 포털 |
-| `observability` | Prometheus, Loki, Grafana, Alloy | 6단계 | 운영자, 포털 |
+| `observability` | Prometheus, Loki, Grafana, Alloy (provider `lgtm`, ADR 0029) | 6단계 (1차는 nhncloud 에 구현) | 운영자, 포털 |
 | `ingress-gateway` | Envoy Gateway (Gateway API) | 3단계 | 포털·사용자 앱·운영 도구 노출 (§6.1.1) |
 | `dns` | 로컬: host-alias·엣지, `nhncloud`: NHN Cloud DNS Plus (`dnsplus-sync.py`) | 대상 프로필 [제안] | 외부 이름 해석. 레코드 원본은 프로필 선언 파일 |
 | `certificate-issuer` | cert-manager. 로컬: 프로필 CA, `nhncloud`: ACME + DNS Plus DNS-01 솔버 (ADR 0025) | 대상 프로필 [제안] | Gateway 리스너 인증서 (§6.1.1) |
@@ -1778,11 +1778,11 @@ selfHeal은 클러스터에 직접 적용한 변경을 몇 분 안에 조용히 
 | Tracing | 플랫폼 API 도입 시 OpenTelemetry로 요청 → 빌드 → 배포를 traceId로 연결 |
 | 확장 판단 | 대기열이 지속되면 빌드 워커 증설. 플랫폼 API 복제 수는 HPA 적용 여부를 따로 판단 |
 
-관측 스택은 LGTM 중 필요한 것만 쓴다. [제안]
+관측 스택은 LGTM 중 필요한 것만 쓴다. 1차(메트릭·로그·대시보드·수집기)는 nhncloud 프로필에 [확정] (2026-11-25, ADR 0029, 라이브 미검증). Tempo 는 [제안] 그대로다
 
 | 축 | 구성 | 배치 | 비고 |
 |---|---|---|---|
-| Metrics | Prometheus (kube-prometheus-stack) | Management 에 저장. 대상 클러스터는 Alloy가 수집해 remote_write | 클러스터 두세 개 규모에서는 Mimir가 필요 없다. 장기 보관·멀티 테넌트가 필요해지면 다시 본다 |
+| Metrics | Prometheus (kube-prometheus-stack) | Management 에 저장. 대상 클러스터는 Alloy가 수집해 remote_write. 경로는 Management ops Gateway 의 수집 호스트 `ingest.ops.<도메인>`(`/api/v1/write`, `/loki/api/v1/push` 만, 앞단 SSO 예외, 클러스터별 basicAuth, 자격 증명 원본 OpenBao, ADR 0029) | 클러스터 두세 개 규모에서는 Mimir가 필요 없다. 장기 보관·멀티 테넌트가 필요해지면 다시 본다 |
 | Logs | Loki 단일 바이너리, 파일시스템 저장 | Management | 빌드 ID·SHA·digest 처럼 값이 많은 키는 라벨이 아니라 structured metadata로 둔다 (카디널리티) |
 | 수집기 | Grafana Alloy (OTel Collector 계열) | 각 클러스터 DaemonSet | 대상 클러스터의 유일한 수집기. 메트릭 scrape, 로그, OTLP(메트릭·로그·트레이스)를 받아 Management로 보낸다. Promtail은 지원 종료 |
 | Traces | Tempo 단일 바이너리 | Management | 5단계 포털 API 도입 때 추가 |
@@ -1812,6 +1812,18 @@ Prometheus 3.x, Loki 3.x, Tempo 모두 OTLP를 직접 받으므로 위 스택은
 | 라벨 승격 | Prometheus는 필요한 리소스 속성만 `promote_resource_attributes` 로 올린다. Loki는 `otlp_config` 로 색인 라벨을 좁히고 `k8s.pod.name` 같은 변동 값은 structured metadata로 둔다 |
 | 마스킹 | 수집기에서 토큰·키·개인정보 속성을 지운다 (§6.8) |
 | 자동 계측 | OTel Operator는 Java agent 자동 주입이 필요할 때만 설치한다 |
+
+#### 1차 구현 (nhncloud, ADR 0029)
+
+| 항목 | 값 |
+|---|---|
+| 역할·네임스페이스 | capability `observability`(provider `lgtm`), 두 클러스터 `telos-observability`. local 프로필은 끈다 |
+| 단계 | Prometheus Operator CRD 는 P1(뒤 단계 도구의 ServiceMonitor), 저장·대시보드·수집기는 P8 |
+| Management 신호 | 메트릭은 Prometheus 직접 scrape, Alloy 는 로그만 클러스터 Service 로 Loki 에 |
+| Grafana | `grafana.ops.<도메인>`, ops 앞단 SSO + Keycloak OIDC 역할 매핑(`telos-operators` Admin, `telos-viewers` Viewer). `developer-viewer` 폴더는 후속 |
+| 도구 메트릭 | Argo CD, Jenkins(prometheus 플러그인), Harbor(`metrics`), Keycloak ServiceMonitor |
+| 취약점 | Harbor Trivy. 테넌트 프로젝트는 push 시 자동 스캔(프로비저너), Alpha 는 차단 없음(§3.12.2) |
+| NKS 관리형 제어면 | etcd·scheduler·controller-manager 는 scrape 하지 않는다(관리형) |
 
 요청 → 빌드 → 배포 추적의 출처: 포털 API(OTel SDK, 5단계), Jenkins(OpenTelemetry 플러그인), Argo CD(OTLP 트레이스 내보내기). (라이브 미검증)
 
