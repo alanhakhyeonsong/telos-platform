@@ -5,11 +5,11 @@
 #   3. KV kv/platform/portal/* 에서 DB 비밀번호, OIDC client secret, 배포 기록 조회 계정(Jenkins·Argo CD 조회, GitHub App)을 읽어
 #      configtree 디렉토리(0700, 파일 0600)에 둔다.
 #      값은 화면·로그·프로세스 인자·환경 변수에 남기지 않는다. 포털 토큰은 읽은 뒤 바로 폐기한다
-#   4. 대상 클러스터 런타임 조회용 kubeconfig(포털 런타임 조회 SA 의 8시간 토큰)를 만들고, PostgreSQL·Jenkins·Argo CD·Harbor 에 port-forward 를 열고 portal-app 을 프로필 portal-local 로 127.0.0.1:<localDevPort> 에 띄운다 (Ctrl-C 로 끝낸다)
+#   4. 대상 클러스터 런타임 조회용 kubeconfig(포털 런타임 조회 SA 의 8시간 토큰)를 만들고, PostgreSQL·Jenkins·Argo CD·Harbor 에 port-forward 를 열고 portal-app 을 프로필 portal-dev-<프로필>(local, nhncloud) 로 127.0.0.1:<localDevPort> 에 띄운다 (Ctrl-C 로 끝낸다)
 #   5. JVM 은 신뢰 CA 번들(profile-ca 는 프로필 CA, acme-dnsplus 는 Let's Encrypt 루트)을 더한 신뢰 저장소를 쓴다
 #   6. 인가 정책은 telos-gitops 작업 사본의 iam/ 을 읽는다 (바꾸면 30초 안에 다시 읽는다)
 #   7. 인자 true(make portal-dev PROVISIONER=true)면 프로비저너도 켠다 (5-5 P5g, D2): provisioner-login.sh 로 머신 신원(래핑 secret_id,
-#      프로비저너 SA kubeconfig)을 준비하고 프로필 portal-local,provisioner,provisioner-<프로필> 로 띄운다. 운영 > 대조 실행(/api/platform)과
+#      프로비저너 SA kubeconfig)을 준비하고 프로필 portal-dev-<프로필>,provisioner 로 띄운다(portal-dev-<프로필> 이 provisioner-<프로필> 을 묶는다). 운영 > 대조 실행(/api/platform)과
 #      팀 관리자 앱 대조(/api/teams/.../reconcile)가 이때만 동작한다(꺼져 있으면 503 PROVISIONER_DISABLED).
 #      인증 없는 관리 API(/internal/provisioner)는 이 실행에서 열리지 않는다(make provision 전용)
 #   8. 둘째 인자 true(make portal-dev WEB=true)면 FE 개발 서버(Vite)를 127.0.0.1:<localDevPort> 에 띄우고 portal-app 은 <localDevPort+1> 로 옮긴다.
@@ -191,12 +191,12 @@ done
 [[ -n "$runtime_clusters" ]] || log "런타임 조회: 포털 런타임 조회 SA 가 있는 대상 클러스터가 없어 끈다"
 
 # 프로비저너 (선택). 머신 신원은 make provision 과 같다: 래핑 secret_id(15분, 1회용, 기동 때 풀고 지운다)와 프로비저너 SA 토큰 kubeconfig
-profiles="portal-local"
+profiles="portal-dev-$TELOS_PROFILE"
 if [[ "$WITH_PROVISIONER" == "true" ]]; then
   log "프로비저너 머신 신원 준비 (대조 실행을 켠다)"
   "$ROOT_DIR/scripts/provisioner-login.sh"
   pf_open KC "$TELOS_CTX_MGMT" telos-keycloak svc/keycloak-keycloakx-http 80
-  profiles="portal-local,provisioner,provisioner-$TELOS_PROFILE"
+  profiles="portal-dev-$TELOS_PROFILE,provisioner"
 fi
 
 pf_open PG "$TELOS_CTX_MGMT" telos-postgresql svc/telos-postgresql-rw 5432
@@ -210,7 +210,7 @@ TELOS_PORTAL_PORT="$API_PORT" TELOS_PORTAL_DB_PORT="${PG##*:}" TELOS_PORTAL_SECR
   TELOS_JENKINS_URL="$JK" TELOS_ARGOCD_URL="$AC" TELOS_HARBOR_URL="$HB" \
   TELOS_PORTAL_RUNTIME_KUBECONFIG="${runtime_clusters:+$RUNTIME_KUBECONFIG}" \
   TELOS_OPENBAO_URL="$OB" TELOS_KEYCLOAK_URL="${KC:-}" TELOS_PROVISIONER_DIR="$PROVISIONER_DIR" TELOS_STATE_DIR="$TELOS_STATE_DIR" \
-  TELOS_PORTAL_POST_LOGIN_PATH="$POST_LOGIN_PATH" SPRING_PROFILES_ACTIVE="$profiles" \
+  TELOS_PORTAL_POST_LOGIN_PATH="$POST_LOGIN_PATH" TELOS_DOMAIN="$TELOS_DOMAIN" SPRING_PROFILES_ACTIVE="$profiles" \
   "$JAVA_BIN" -Djavax.net.ssl.trustStore="$WORK/truststore.p12" -Djavax.net.ssl.trustStoreType=PKCS12 \
   -Djavax.net.ssl.trustStorePassword=changeit -jar "$WORK/app.jar" >> "$APP_LOG" 2>&1 &
 APP_PID=$!
