@@ -53,14 +53,14 @@ Telos 플랫폼 운영자 저장소다. 설계 문서, ADR, 환경 프로필, �
 source profiles/local/env.sh
 make tools              # 처음 한 번: .venv (ansible-core, kubernetes, ansible-lint), 컬렉션
 make gitops-deploy-key  # 처음 한 번: Argo CD 용 읽기 전용 deploy key
-make up                 # cluster + bootstrap(도구 기반 설정 포함) + chart-publish
+make up                 # cluster + bootstrap(도구 기반 설정, 차트 전체 버전 게시 포함)
 make bootstrap PHASE_FROM=P4 # 멈춘 단계부터 다시 (앞 단계는 확인만, 단계 이름은 ansible/bootstrap-phases.yml)
 make configure          # 도구 기반 설정만 다시 맞춤 (새 환경은 bootstrap 이 이미 실행한다)
 make verify-stage1      # 1단계 완료 기준
 make verify-stage2      # 2단계 완료 기준 (약 10분)
 make verify-tenancy     # 멀티테넌시 실증 (약 2분)
 make verify-stage3      # 3단계 완료 기준 (약 13분, 샘플 앱 빌드 2회)
-make chart-publish      # 표준 앱 차트 OCI 게시 (telos-gitops 커밋 기준, 같은 버전 재게시는 내용이 같을 때만)
+make chart-publish      # 표준 앱 차트 OCI 게시 (telos-gitops 커밋 기준, 같은 버전 재게시는 내용이 같을 때만. ALL=true 면 이력의 모든 버전, bootstrap 끝에 자동)
 make verify-stage4      # 4단계 완료 기준 (약 15분, 샘플 앱 빈 커밋·배포·revert 를 남긴다)
 make provision          # 프로비저너 대조 (TARGET=all 기본, DRY_RUN=true 기본)
 make verify-provisioner # 프로비저너 완료 기준 (새 테넌트 team-prove 등록·빌드·배포·테넌트 간 거부, 약 15분)
@@ -90,7 +90,7 @@ make bootstrap PROFILE=nhncloud                         # 단계별 (ADR 0026). 
 - helm 은 Argo CD 내부 Helm 과 같은 v3 를 쓴다. helm 설정·캐시는 `env.sh` 가 프로필 상태 디렉토리로 격리한다.
 - `make bootstrap` 은 `telos-gitops` 작업 사본이 깨끗하고 원격 main 과 같을 때만 돈다. Argo CD 는 원격을 읽는다.
 - 부트스트랩 순서의 원본은 `ansible/bootstrap-phases.yml` 이다 (ADR 0026). P0(가드·초기 비밀값·Argo CD) 뒤 P1~P7 단계마다 Application 적용, Synced/Healthy·준비 조건 확인, 도구 기반 설정을 하고 끝에 루트 Application 을 적용한다. `telos-gitops` 에 Application 디렉토리를 추가하면 단계 목록에도 넣는다 (`make lint` 와 부트스트랩 시작 검사가 누락을 막는다). 공통 변수는 `ansible/vars/common.yml`, 공통 사실값은 `ansible/tasks/common-facts.yml` 이다.
-- 팀·앱 단위 오브젝트는 프로비저너가 만든다(5-4, `make provision`, 기본 드라이런. 적용은 `DRY_RUN=false`). `make bootstrap`·`make configure` 는 테넌트 저장소 작업 사본을 읽지 않는다. 새 환경은 `make bootstrap` 뒤 `make provision DRY_RUN=false` 다 (포털 ExternalSecret 은 그 뒤 Ready). 대상 클러스터 테넌트 오브젝트(스토어, 검증 정책, Gateway 리스너)도 프로비저너가 만든다.
+- 팀·앱 단위 오브젝트는 프로비저너가 만든다(5-4, `make provision`, 기본 드라이런. 적용은 `DRY_RUN=false`). `make bootstrap`·`make configure` 는 테넌트 저장소 작업 사본을 읽지 않는다. 새 환경은 `make bootstrap` 뒤 `make provision DRY_RUN=false` 다 (포털 ExternalSecret 은 그 뒤 Ready). 적용이 성공하면 `scripts/ci-first-build.sh` 가 이미지가 레지스트리에 없는 앱의 첫 main 빌드를 건다(`TELOS_FIRST_BUILD=false` 로 끈다, 판정만 보려면 `scripts/ci-first-build.sh true`). Management 포털 검증 정책 `telos-verify-portal` 의 공개키도 provision 이 맞춘다(ADR 0027). 대상 클러스터 테넌트 오브젝트(스토어, 검증 정책, Gateway 리스너)도 프로비저너가 만든다.
 - 프로비저너 실행에는 `telos-portal` 작업 사본(작업 공간)과 JDK 25 가 필요하다 (`TELOS_JAVA_HOME` 또는 macOS `java_home -v 25`).
 - 공유 라이브러리는 이 저장소의 `pipeline-library/` 다. Jenkins 는 원격 main 을 읽으므로, 고친 뒤 push 해야 빌드에 반영된다.
   - push 하는 순간 모든 팀 빌드에 닿는다. 바꾸면 샘플 앱 빌드 회귀를 함께 본다.
