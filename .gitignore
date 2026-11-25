@@ -28,3 +28,7 @@ override.tf.json
 *_override.tf
 *.auto.tfvars
 secrets.tfvars
+
+# Python 바이트코드
+__pycache__/
+*.pyc
