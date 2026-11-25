@@ -110,8 +110,15 @@ check_order() {
     return 0
   fi
   if [ "$current" = "$SOURCE_SHA" ]; then
-    log "이미 $SOURCE_SHA 가 배포 기록에 있다, 할 일 없음"
-    exit 0
+    # 같은 소스를 다시 빌드해 digest 가 바뀌었으면(레지스트리를 새로 만든 재구축 등) 새 digest 로 게시한다 (2026-11-25)
+    local current_digest
+    current_digest="$(sed -n 's/^[[:space:]][[:space:]]*digest:[[:space:]]*"\{0,1\}\(sha256:[0-9a-f]\{64\}\)"\{0,1\}[[:space:]]*$/\1/p' "$REPO_DIR/$IMAGE_FILE" | head -n 1 || true)"
+    if [ "$current_digest" = "$DIGEST" ]; then
+      log "이미 $SOURCE_SHA ($DIGEST) 가 배포 기록에 있다, 할 일 없음"
+      exit 0
+    fi
+    log "같은 소스 $SOURCE_SHA 의 새 digest, 다시 게시한다"
+    return 0
   fi
   if ! git -C "$SOURCE_DIR" cat-file -e "${current}^{commit}" 2>/dev/null; then
     die "현재 배포 SHA $current 가 소스 이력에 없다 (얕은 체크아웃이거나 이력이 다시 쓰였다). 운영자 확인 필요"
