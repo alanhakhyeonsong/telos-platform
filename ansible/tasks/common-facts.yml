@@ -107,9 +107,12 @@
     - name: 빌드 CA 번들 쓰기 (공개 루트 + Let's Encrypt 루트, 0644)
       ansible.builtin.copy:
         dest: "{{ telos_state_dir }}/pki/build-ca-bundle.pem"
-        content: >-
+        # 두 줄로 쓴다. 접힌 블록(>-) 안의 Jinja '\n' 은 줄바꿈이 아니라 글자 \n 으로 남아 인증서 두 개가 한 줄에 붙고,
+        # OpenSSL(curl --cacert)이 파일 전체를 거부한다 (2026-11-25 실측, curl (77))
+        content: |
           {{ lookup('ansible.builtin.file', lookup('ansible.builtin.pipe',
-               ansible_playbook_python ~ ' -c "import certifi; print(certifi.where())"')) ~ '\n' ~ telos_letsencrypt_roots }}
+               ansible_playbook_python ~ ' -c "import certifi; print(certifi.where())"')) | trim }}
+          {{ telos_letsencrypt_roots | trim }}
         mode: "0644"
 
 - name: 플랫폼 네임스페이스 (Application 정의의 destination 에서 읽는다)
