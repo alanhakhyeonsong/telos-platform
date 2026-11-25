@@ -72,7 +72,7 @@ start:
 bootstrap:
 	@test -x $(VENV)/bin/ansible-playbook || { echo "make tools 를 먼저 실행하세요"; exit 1; }
 	@source profiles/$(PROFILE)/env.sh && $(OPENBAO_LOGIN) && $(ANSIBLE_PLAYBOOK) playbooks/bootstrap.yml $(if $(PHASE_FROM),-e telos_phase_from=$(PHASE_FROM)) \
-	  && scripts/chart-publish.sh telos-app --all
+	  && "$(CURDIR)/scripts/chart-publish.sh" telos-app --all
 
 configure:
 	@test -x $(VENV)/bin/ansible-playbook || { echo "make tools 를 먼저 실행하세요"; exit 1; }
