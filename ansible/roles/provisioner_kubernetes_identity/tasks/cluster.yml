@@ -1,6 +1,7 @@
 # 클러스터 하나의 프로비저너 신원. Management 와 대상 클러스터는 하는 일이 달라 규칙이 다르다 (design.md §3.14.1 소유 이동 표)
 # - Management: 빌드 네임스페이스 ConfigMap telos-build-sources, telos-argocd 의 테넌트 ExternalSecret,
-#   telos-jenkins 의 앱 JCasC 조각 ConfigMap jenkins-casc-<t>-app-<a> (5-4 P7)
+#   telos-jenkins 의 앱 JCasC 조각 ConfigMap jenkins-casc-<t>-app-<a> (5-4 P7),
+#   포털 서명 검증 정책 telos-verify-portal 의 spec.attestors (정책은 GitOps 가 만들고 프로비저너는 공개키만 바꾼다, ADR 0027)
 # - 대상: 앱 네임스페이스와 그 안의 RoleBinding·ResourceQuota·LimitRange·NetworkPolicy·ExternalSecret,
 #   테넌트 오브젝트(ClusterSecretStore openbao-<t>, telos-kyverno/registry-pull-<t>, 검증 정책 telos-verify-<t>·telos-sbom-<t>,
 #   telos-gateway 의 인증서 public-<t>-tls 와 public Gateway 의 리스너 tenant-<t>) (5-4 P7 결정 A안).
@@ -56,6 +57,11 @@
       - { apiGroups: [""], resources: [namespaces], verbs: [get, list, watch] }
       - { apiGroups: [""], resources: [configmaps], verbs: "{{ provisioner_kubernetes_identity_write }}" }
       - { apiGroups: [external-secrets.io], resources: [externalsecrets], verbs: "{{ provisioner_kubernetes_identity_write }}" }
+      # 만들기는 주지 않는다 (resourceNames 는 create 를 막지 못하지만 create 동사 자체가 없다). 공개키 갱신(server-side apply = patch)만
+      - apiGroups: [policies.kyverno.io]
+        resources: [imagevalidatingpolicies]
+        verbs: [get, patch]
+        resourceNames: [telos-verify-portal]
     provisioner_kubernetes_identity_target_rules:
       - { apiGroups: [""], resources: [namespaces, resourcequotas, limitranges], verbs: "{{ provisioner_kubernetes_identity_write }}" }
       - { apiGroups: [networking.k8s.io], resources: [networkpolicies], verbs: "{{ provisioner_kubernetes_identity_write }}" }
@@ -109,6 +115,7 @@
     provisioner_kubernetes_identity_mgmt_match:
       - { apiGroups: [""], apiVersions: [v1], operations: "{{ provisioner_kubernetes_identity_ops }}", resources: [configmaps] }
       - { apiGroups: [external-secrets.io], apiVersions: ["*"], operations: "{{ provisioner_kubernetes_identity_ops }}", resources: [externalsecrets] }
+      - { apiGroups: [policies.kyverno.io], apiVersions: ["*"], operations: "{{ provisioner_kubernetes_identity_ops }}", resources: [imagevalidatingpolicies] }
     provisioner_kubernetes_identity_target_match:
       - { apiGroups: [""], apiVersions: [v1], operations: "{{ provisioner_kubernetes_identity_ops }}", resources: [namespaces, resourcequotas, limitranges] }
       - { apiGroups: [networking.k8s.io], apiVersions: [v1], operations: "{{ provisioner_kubernetes_identity_ops }}", resources: [networkpolicies] }
@@ -170,6 +177,23 @@
             (namespaceObject.metadata.name == 'telos-argocd' && object.metadata.name.startsWith('repo-gitops-')
              && variables.esKeys.all(k, k == 'tenants/' + object.metadata.name.substring(12) + '/gitops-repository/argocd-read')))
         message: "프로비저너 ExternalSecret 은 telos-argocd/repo-gitops-<tenant>(그 테넌트 argocd-read 키)만 (Jenkins 앱 키는 JCasC 조각이 OpenBao 에서 읽는다)"
+      # 포털 검증 정책 (ADR 0027): 있는 telos-verify-portal 의 attestors 만 바꾼다. 나머지 spec·라벨은 그대로여야 한다.
+      # attestors 는 cosign 인라인 공개키 하나 (kms·expression·keyless·인증서로 바꿔 검증을 우회하지 못하게)
+      - expression: >-
+          variables.del || object.kind != 'ImageValidatingPolicy' || (
+            request.operation == 'UPDATE'
+            && object.metadata.name == 'telos-verify-portal'
+            && object.metadata.?labels == oldObject.metadata.?labels
+            {%- for f in ['attestations', 'auditAnnotations', 'autogen', 'credentials', 'evaluation', 'failurePolicy', 'images',
+                          'matchConditions', 'matchConstraints', 'matchImageReferences', 'validationActions',
+                          'validationConfigurations', 'validations', 'variables', 'webhookConfiguration'] %}
+            && object.spec.?{{ f }} == oldObject.spec.?{{ f }}
+            {%- endfor %}
+            && object.spec.attestors.size() == 1
+            && object.spec.attestors.all(a, a.name == 'cosign' && has(a.cosign) && has(a.cosign.key) && has(a.cosign.key.data)
+              && !has(a.cosign.key.kms) && !has(a.cosign.key.expression) && !has(a.cosign.keyless)
+              && !has(a.cosign.certificate) && !has(a.cosign.source) && !has(a.cosign.trustedRoot) && !has(a.cosign.tuf)))
+        message: "프로비저너는 telos-verify-portal 의 공개키(attestors 의 cosign key.data 하나)만 바꾼다. 다른 필드·만들기는 허용하지 않는다"
     provisioner_kubernetes_identity_target_validations:
       - expression: >-
           variables.del || object.kind != 'Namespace' || (

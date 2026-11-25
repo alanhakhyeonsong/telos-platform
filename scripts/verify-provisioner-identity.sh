@@ -166,6 +166,29 @@ dry "mgmt 거부: telos-jenkins ExternalSecret (scm-*, 키는 JCasC 조각이 Op
   "$(es telos-jenkins "scm-$TENANT-verify" openbao-platform "tenants/$TENANT/source-control/verify")"
 dry "mgmt 거부: telos-openbao 네임스페이스 ES" deny "$MG" \
   "$(es telos-openbao "scm-$TENANT-verify" openbao-platform "tenants/$TENANT/source-control/verify")"
+# 포털 검증 정책 공개키 (ADR 0027): 있는 telos-verify-portal 의 attestors(cosign key.data 하나)만 바꾼다
+ivp() { # 이름 [spec 추가 줄(2칸 들여쓰기)] [cosign 본문(8칸 들여쓰기)]
+  local key="${3:-}"
+  if [[ -z "$key" ]]; then
+    key="        key:
+          data: |
+            ${PORTAL_KEY//$'\n'/$'\n'            }
+        ctlog: {insecureIgnoreTlog: true}"
+  fi
+  printf 'apiVersion: policies.kyverno.io/v1\nkind: ImageValidatingPolicy\nmetadata: {name: %s}\nspec:\n%s  attestors:\n    - name: cosign\n      cosign:\n%s\n' \
+    "$1" "${2:+$2$'\n'}" "$key"
+}
+PORTAL_KEY="$(pk "$MG" get imagevalidatingpolicy telos-verify-portal -o jsonpath='{.spec.attestors[0].cosign.key.data}' 2>/dev/null || true)"
+if [[ -n "$PORTAL_KEY" ]]; then
+  can "mgmt RBAC 거부: 검증 정책 만들기" no "$MG" create imagevalidatingpolicies
+  can "mgmt RBAC 거부: 다른 검증 정책 수정" no "$MG" patch imagevalidatingpolicies/telos-verify-other
+  dry "mgmt 허용: telos-verify-portal 공개키(attestors)" allow "$MG" "$(ivp telos-verify-portal)"
+  dry "mgmt 거부: telos-verify-portal failurePolicy 를 Ignore 로" deny "$MG" "$(ivp telos-verify-portal "  failurePolicy: Ignore")"
+  dry "mgmt 거부: telos-verify-portal 공개키를 keyless 로" deny "$MG" \
+    "$(ivp telos-verify-portal "" "        keyless: {identities: [{issuer: x, subject: x}]}")"
+else
+  log "건너뜀: mgmt 에 telos-verify-portal 이 없다 (포털을 켜지 않은 프로필)"
+fi
 can "대상 RBAC 거부: Secret 조회" no "$TG" get secrets -n "$APP_NS"
 can "대상 RBAC 거부: Namespace 삭제" no "$TG" delete namespaces
 dry "대상 허용: app-$TENANT-verify Namespace" allow "$TG" "apiVersion: v1
