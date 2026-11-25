@@ -33,6 +33,7 @@ telos_implemented_providers:
   identity: [keycloak]
   certificate-issuer: [profile-ca, acme-dnsplus]   # §3.16.1, ADR 0025
   dns: [nhncloud-dnsplus]                          # 레코드는 scripts/dnsplus-sync.py 가 맞춘다 (Ansible 밖)
+  observability: [lgtm]                            # Prometheus·Loki·Grafana·Alloy (ADR 0029)
 
 # 도구 OIDC client (5-3b, design.md §3.13.8). secret 은 secrets_handoff 가 KV 에, Keycloak client 는 identity_keycloak_baseline 이 만든다.
 # namespace 는 프로필 CA ConfigMap(telos-ca)을 넣을 도구 네임스페이스다

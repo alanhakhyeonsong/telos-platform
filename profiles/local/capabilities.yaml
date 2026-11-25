@@ -14,3 +14,4 @@ capabilities:
   package-repository: { provider: nexus,     placement: in-cluster, enabled: false }   # JVM 메모리 때문에 로컬 기본 끔
   code-quality:       { provider: sonarqube, enabled: false }
   certificate-issuer: { provider: profile-ca, enabled: true }    # cert-manager CA 발급자 (scripts/local-pki.sh), §6.1.1
+  observability:      { provider: lgtm, enabled: false }  # 로컬은 메모리 때문에 끔. nhncloud 만 (ADR 0029)

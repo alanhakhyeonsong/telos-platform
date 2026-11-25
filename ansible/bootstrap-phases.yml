@@ -30,6 +30,8 @@ phases:
       - cloudnative-pg
       - kyverno
       - envoy-gateway
+      # Prometheus Operator CRD (nhncloud 만, ADR 0029). P5·P6 도구의 ServiceMonitor 가 이 CRD 를 쓴다
+      - prometheus-crds
 
   - name: P2 인증서·진입점
     apps:
@@ -117,3 +119,8 @@ phases:
       # 앱 배포 ClusterRole(target_cluster_registration)을 bind 대상으로 쓴다
       - { role: provisioner_kubernetes_identity }
       - { role: secrets_handoff, requires: [secrets=openbao] }
+
+  - name: P8 관측
+    # Prometheus·Loki·Grafana(mgmt-kr1), Alloy(두 클러스터) (nhncloud 만, ADR 0029). 라우트(P2 gateway)·SSO·OpenBao·ESO 가
+    # 모두 올라온 뒤라 앞 단계에 의존만 한다. 로컬은 디렉토리가 없어 건너뛴다
+    apps: []

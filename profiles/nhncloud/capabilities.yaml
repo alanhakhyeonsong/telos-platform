@@ -14,3 +14,4 @@ capabilities:
   code-quality:       { provider: sonarqube, enabled: false }
   certificate-issuer: { provider: acme-dnsplus, enabled: true }  # Let's Encrypt + DNS Plus DNS-01 솔버, Management 에만 (ADR 0025)
   dns:                { provider: nhncloud-dnsplus, enabled: true }  # 레코드 원본 profiles/nhncloud/dns.toml
+  observability:      { provider: lgtm, enabled: true }  # Prometheus·Loki·Grafana(mgmt-kr1), Alloy(두 클러스터) (ADR 0029)
