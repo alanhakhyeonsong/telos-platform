@@ -55,7 +55,14 @@ name  = "*.apps"
 type  = "CNAME"
 value = "alpha-public-anchor.telos-srep.cloud."
 
+# GitHub Pages 도메인 소유 확인 (guide-site G4). 지우지 않는다. GitHub 이 주기적으로 다시 확인한다
 [[records]]
 name  = "_github-pages-challenge-alanhakhyeonsong"
 type  = "TXT"
 value = "321baff31eeecd2b5a272b08b82995"
+
+# 가이드 사이트 (GitHub Pages, guide-site G4)
+[[records]]
+name  = "docs"
+type  = "CNAME"
+value = "alanhakhyeonsong.github.io."
