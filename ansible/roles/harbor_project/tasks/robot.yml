@@ -1,4 +1,4 @@
-# robot 하나를 보장한다. 비밀값은 만들 때 한 번만 받으므로, 파일이 없으면 새 비밀값으로 갱신한다. 파일: secrets/harbor-robot-<project>-<name>.json
+# robot 하나를 보장한다. 비밀값은 만들 때 한 번만 받으므로, 만들었으면 저장하고, 있는 robot 인데 파일이 없으면 새 비밀값으로 갱신한다. 파일: secrets/harbor-robot-<project>-<name>.json
 - name: "Robot 조회: {{ harbor_project_name ~ '+' ~ harbor_project_robot.name }}"
   ansible.builtin.uri:
     # Harbor 2.16 은 /projects/<p>/robots 를 없앴다. /robots 는 q 없이 부르면 시스템 robot 만 주므로 프로젝트 ID 로 거른다
@@ -69,5 +69,6 @@
           'secret': (harbor_project_created.json.secret
                      if (harbor_project_created is defined and harbor_project_created.json is defined)
                      else harbor_project_new_secret)} | to_nice_json }}
-  when: not harbor_project_robot_file.stat.exists
+  # robot 을 새로 만들었으면 파일이 있어도 새 비밀값으로 바꾼다 (레지스트리를 새로 만든 재구축에서 이전 파일이 남는다, 2026-11-25)
+  when: not harbor_project_robot_file.stat.exists or (harbor_project_created.json.secret is defined)
   no_log: true
