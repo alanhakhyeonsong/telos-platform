@@ -39,6 +39,12 @@
       when: >-
         (telos_capabilities['identity'].enabled | default(false)) and (telos_capabilities['secrets'].enabled | default(false))
         and telos_capabilities['secrets'].provider == 'openbao'
+    # Keycloak 기반 설정이 쌓은 값(운영자 팀 소속 platform/provisioner/operator-teams, 2026-11-25)을 KV 로 넘긴다.
+    # 이미 처리한 항목도 다시 맞춘다(멱등)
+    - name: Keycloak 기반 설정 뒤 비밀값 이관
+      ansible.builtin.include_role:
+        name: secrets_handoff
+      when: telos_capabilities['secrets'].enabled | default(false) and telos_capabilities['secrets'].provider == 'openbao'
   post_tasks:
     - name: AppRole 토큰 폐기
       ansible.builtin.import_tasks: ../tasks/openbao-approle-revoke.yml

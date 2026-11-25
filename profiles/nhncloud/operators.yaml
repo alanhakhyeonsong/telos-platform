@@ -2,6 +2,7 @@
 # 초기 비밀번호는 처음 만들 때만 $TELOS_STATE_DIR/secrets/keycloak-user-<username> (0600)에 두고, 첫 로그인 때 바꾸게 한다.
 # sso.telos-srep.cloud 는 공개 이름이므로 첫 로그인과 비밀번호 변경을 configure 직후에 한다
 # teams: 넣을 팀 그룹(tenant-<id>). 포털은 팀을 이 그룹 소속으로 정한다. 팀 안 역할은 telos-gitops iam/bindings 가 정한다
+#   소속은 프로비저너가 팀 그룹을 확인·생성할 때 넣는다 (Ansible 은 사용자 ID 로 바꿔 KV platform/provisioner/operator-teams 에 둔다, 2026-11-25)
 # songs4805: 이 프로필에만 두는 운영자 개인 계정 (2026-11-25 결정). 운영자 권한과 함께 테넌트 platform team-admin
 # (telos-gitops iam/bindings/tenant-platform.yaml)로 포털 자신의 빌드·배포 기록을 본다
 operators:
