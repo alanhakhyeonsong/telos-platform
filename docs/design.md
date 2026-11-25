@@ -790,7 +790,7 @@ flowchart LR
 | 적용 범위 | 아래 정책(태그 불변, 서명, 스캔, 보존)은 앱 이미지 프로젝트 `<tenant>` 에 건다. 캐시 프로젝트 `<tenant>-cache` 는 태그 불변·서명 강제·스캔 차단을 걸지 않고 저장 쿼터, 최근 사용 기준 보존, GC 만 둔다 | [확정] |
 | 태그 불변 | 빌드 태그·배포 태그(`*-*-*`, §4.4.1)를 덮어쓰거나 지우지 못하게 한다. `make configure` 가 테넌트 프로젝트에 규칙을 만든다 | [확정] |
 | 서명 | cosign 서명을 Harbor에 함께 저장한다. 서명 없는 이미지의 pull을 막는 프로젝트 설정을 켜서 Kyverno 검증과 이중으로 막는다 | [제안] |
-| 취약점 스캔 | 스캐너(Trivy)는 **별도로 구축한다**(시점 미정). 구축 전에는 스캔·차단이 없다. 구축 후 기준: Alpha 는 차단 없이 표시만, Beta·Prod 는 Critical 차단 + 프로젝트별 CVE 허용 목록(만료일 필수, PR 로만 변경). Beta·Prod 수치 확정은 6-5 | [확정] (수치 제외) |
+| 취약점 스캔 | 스캐너는 Harbor Trivy 다(nhncloud 프로필, ADR 0029, 2026-11-25 실측: 샘플 앱 이미지 스캔 성공). 테넌트 프로젝트는 push 때 자동 스캔(프로비저너). 로컬 프로필은 끔. cosign 서명·attestation(`.sig`·`.att`)도 같은 저장소 artifact 라 자동 스캔 대상이 되어 스캔 실패로 표시된다(표시만, 차단과 무관). 기준: Alpha 는 차단 없이 표시만, Beta·Prod 는 Critical 차단 + 프로젝트별 CVE 허용 목록(만료일 필수, PR 로만 변경). Beta·Prod 수치 확정은 6-5 | [확정] (수치 제외) |
 | 보존 | 최근 N개를 남기는 보존 규칙. 현재 배포 중인 digest와 직전 정상 digest가 지워지지 않는지 6단계에서 시험한다 | [제안] |
 
 #### 3.12.3 배치
@@ -1364,7 +1364,7 @@ sequenceDiagram
 
 | 오브젝트 | 2~4단계 (임시) | 5-4 이후 |
 |---|---|---|
-| Harbor 테넌트 프로젝트, 태그 불변 규칙, robot `ci-push`·`pull`, 운영자 그룹 멤버 | `tenant_registry_harbor` (`harbor-admin`) | 프로비저너 (Harbor 프로비저너 계정) |
+| Harbor 테넌트 프로젝트, push 때 취약점 스캔(`auto_scan`, ADR 0029), 태그 불변 규칙, robot `ci-push`·`pull`, 운영자 그룹 멤버 | `tenant_registry_harbor` (`harbor-admin`) | 프로비저너 (Harbor 프로비저너 계정) |
 | 빌드 네임스페이스 ConfigMap `telos-build-sources` | `tenant_registry_harbor`, `tenant_gitops_github` | 프로비저너. 네임스페이스는 계속 GitOps(ApplicationSet `build-namespaces`)가 만든다. 없으면 `BUILD_NAMESPACE_NOT_READY` |
 | 앱 네임스페이스와 그 안의 RoleBinding, ResourceQuota, LimitRange, NetworkPolicy, ExternalSecret `telos-registry-pull` | `tenant_app_namespaces` (로컬 kubeconfig) | 프로비저너 (클러스터별 SA, 2026-11-23 결정). 앱 목록이 테넌트 저장소 `app.yaml` 에 있고 프로비저너가 이미 읽는다. SA 의 쓰기 범위는 ValidatingAdmissionPolicy `telos-provisioner-scope` 로 `app-*`·`telos-build-*` 네임스페이스와 이름·키에 한정한다(D5, Kyverno 웹훅 대신 내장 정책). GitOps(ApplicationSet git 생성기) 안은 Argo CD 가 테넌트 저장소를 읽는 범위와 차트 작업이 늘어 택하지 않았다 |
 | GitOps 저장소 deploy key 2개, 소스 저장소 읽기 key, 해당 KV·ExternalSecret | `tenant_gitops_github`, `tenant_scm_github` (사용자 `gh` 토큰) | 프로비저너 (GitHub App). 소스 저장소 읽기 key 는 ExternalSecret 으로 꺼내지 않는다(아래 Jenkins 행) |
