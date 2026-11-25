@@ -68,7 +68,10 @@
       {%- for r in observability_ingest_sha.results -%}
       {%- set _ = lines.append(r.item.item.id ~ ':{SHA}' ~ (r.stdout | trim)) -%}
       {%- endfor -%}
-      {{ lines | join('\n') ~ '\n' }}
+      {{ lines | join(observability_ingest_nl) ~ observability_ingest_nl }}
+  vars:
+    # 접힌 문자열 안 Jinja 의 '\n' 은 줄바꿈이 아니라 글자 그대로 남았다 (2026-11-25 실측). YAML 큰따옴표로 넘긴다
+    observability_ingest_nl: "\n"
   no_log: true
 
 # KV 만 쓴다. Management Gateway 의 ExternalSecret ingest-htpasswd(telos-gitops clusters/mgmt-kr1/prometheus/manifests)가 읽는다
