@@ -21,6 +21,7 @@ Telos 플랫폼 운영자 저장소. 설계 문서, ADR, 환경 프로필과 부
 | `scripts/` | preflight, up, status, verify-stage1~4, verify-tenancy, provision, verify-provisioner(-identity), portal-dev, verify-portal-identity, gitops-deploy-key, down (여기까지 local 전용), tf·plan-guard·nks-kubeconfig·dnsplus-sync (nhncloud) |
 | `pipeline-library/` | Jenkins 공유 라이브러리 (표준 앱 파이프라인 `telosPipeline`) |
 | `ansible/` | 공통 부트스트랩 플레이북과 역할 (ADR 0006) |
+| `site/` | 가이드 사이트 원본 (Docusaurus, `https://docs.telos-srep.cloud`). `.github/workflows/guide-site.yml` 이 `site/**` 만 빌드해 GitHub Pages 로 배포한다. 작성 규칙은 `site/README.md` |
 
 ## 사용법
 

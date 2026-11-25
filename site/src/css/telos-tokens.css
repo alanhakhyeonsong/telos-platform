@@ -1,0 +1,190 @@
+/*
+ * 자동 생성 파일. 직접 고치지 않는다. npm run sync-tokens 로 다시 만든다.
+ * 원본: telos-portal/frontend/src/design/tokens.css @ 83d0905
+ */
+/*
+ * Telos 디자인 토큰. 밝은 바탕, 넉넉한 여백, 굵은 제목, 둥근 카드, 부드러운 상태 색.
+ * 색은 역할 이름(text-strong, surface-raised, tone-positive)으로만 쓴다. 컴포넌트에 색 값을 직접 쓰지 않는다
+ */
+:root {
+  --font-sans: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, system-ui, 'Apple SD Gothic Neo', 'Noto Sans KR',
+    sans-serif;
+  --font-mono: 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+
+  /* 회색 (차가운 쪽) */
+  --grey-25: #fbfcfd;
+  --grey-50: #f7f8fa;
+  --grey-100: #f0f2f5;
+  --grey-200: #e3e7ec;
+  --grey-300: #cdd3da;
+  --grey-400: #a9b2bc;
+  --grey-500: #858f9b;
+  --grey-600: #67717d;
+  --grey-700: #4a535e;
+  --grey-800: #2f3741;
+  --grey-900: #17191f;
+
+  --blue-50: #ecf3ff;
+  --blue-100: #d6e5ff;
+  --blue-400: #5a8cf6;
+  --blue-500: #3268f0;
+  --blue-600: #2655d6;
+  --green-50: #e9f8f1;
+  --green-500: #14a06b;
+  --green-600: #0e8a5c;
+  --orange-50: #fff4e8;
+  --orange-500: #f08a16;
+  --orange-600: #cc6f05;
+  --red-50: #feeef0;
+  --red-500: #ef4452;
+  --red-600: #d22f3e;
+  --purple-50: #f3effe;
+  --purple-500: #7b5cf0;
+
+  /* 역할 */
+  --bg: #ffffff;
+  --bg-sunken: var(--grey-50);
+  --surface: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-muted: var(--grey-100);
+  --surface-hover: rgba(23, 25, 31, 0.04);
+  --surface-pressed: rgba(23, 25, 31, 0.08);
+  --border: var(--grey-200);
+  --border-strong: var(--grey-300);
+  --text-strong: var(--grey-900);
+  --text: var(--grey-800);
+  --text-sub: var(--grey-600);
+  --text-faint: var(--grey-500);
+  --text-on-accent: #ffffff;
+  --accent: var(--blue-500);
+  --accent-hover: var(--blue-600);
+  --accent-soft: var(--blue-50);
+  --accent-soft-strong: var(--blue-100);
+  --focus-ring: 0 0 0 3px rgba(50, 104, 240, 0.32);
+
+  --tone-positive: var(--green-600);
+  --tone-positive-soft: var(--green-50);
+  --tone-warning: var(--orange-600);
+  --tone-warning-soft: var(--orange-50);
+  --tone-danger: var(--red-600);
+  --tone-danger-soft: var(--red-50);
+  --tone-info: var(--blue-600);
+  --tone-info-soft: var(--blue-50);
+  --tone-neutral: var(--grey-600);
+  --tone-neutral-soft: var(--grey-100);
+  --tone-special: var(--purple-500);
+  --tone-special-soft: var(--purple-50);
+
+  --log-bg: #16181d;
+  --log-text: #d8dde4;
+  --log-faint: #7d8794;
+
+  /* 크기 */
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+  --radius-full: 999px;
+  --shadow-card: 0 1px 2px rgba(23, 25, 31, 0.04), 0 2px 12px rgba(23, 25, 31, 0.04);
+  --shadow-pop: 0 12px 40px rgba(23, 25, 31, 0.14), 0 2px 8px rgba(23, 25, 31, 0.06);
+  --shadow-sheet: 0 -8px 40px rgba(23, 25, 31, 0.12);
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 15px;
+  --text-lg: 17px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+  --text-3xl: 28px;
+
+  --content-max: 1040px;
+  --nav-width: 232px;
+  --topbar-height: 60px;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 120ms;
+  --dur: 200ms;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg: #0f1115;
+    --bg-sunken: #0b0c0f;
+    --surface: #17191f;
+    --surface-raised: #1d2027;
+    --surface-muted: #23262e;
+    --surface-hover: rgba(255, 255, 255, 0.05);
+    --surface-pressed: rgba(255, 255, 255, 0.09);
+    --border: #2a2e37;
+    --border-strong: #3a3f4a;
+    --text-strong: #f3f5f8;
+    --text: #dfe3e9;
+    --text-sub: #9aa3ae;
+    --text-faint: #737c88;
+    --accent: #5a8cf6;
+    --accent-hover: #7aa3f8;
+    --accent-soft: rgba(90, 140, 246, 0.14);
+    --accent-soft-strong: rgba(90, 140, 246, 0.24);
+    --tone-positive: #3ccf91;
+    --tone-positive-soft: rgba(60, 207, 145, 0.13);
+    --tone-warning: #f5a74a;
+    --tone-warning-soft: rgba(245, 167, 74, 0.13);
+    --tone-danger: #ff6b76;
+    --tone-danger-soft: rgba(255, 107, 118, 0.13);
+    --tone-info: #7aa3f8;
+    --tone-info-soft: rgba(90, 140, 246, 0.14);
+    --tone-neutral: #9aa3ae;
+    --tone-neutral-soft: rgba(154, 163, 174, 0.13);
+    --tone-special: #a48cf6;
+    --tone-special-soft: rgba(164, 140, 246, 0.14);
+    --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.04);
+    --shadow-pop: 0 12px 40px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.06);
+    --log-bg: #0b0c0f;
+  }
+}
+
+/* Docusaurus 색 모드 선택(html[data-theme='dark'])용. 위 어두운 색 블록과 같은 값이다 */
+:root[data-theme='dark'] {
+  --bg: #0f1115;
+  --bg-sunken: #0b0c0f;
+  --surface: #17191f;
+  --surface-raised: #1d2027;
+  --surface-muted: #23262e;
+  --surface-hover: rgba(255, 255, 255, 0.05);
+  --surface-pressed: rgba(255, 255, 255, 0.09);
+  --border: #2a2e37;
+  --border-strong: #3a3f4a;
+  --text-strong: #f3f5f8;
+  --text: #dfe3e9;
+  --text-sub: #9aa3ae;
+  --text-faint: #737c88;
+  --accent: #5a8cf6;
+  --accent-hover: #7aa3f8;
+  --accent-soft: rgba(90, 140, 246, 0.14);
+  --accent-soft-strong: rgba(90, 140, 246, 0.24);
+  --tone-positive: #3ccf91;
+  --tone-positive-soft: rgba(60, 207, 145, 0.13);
+  --tone-warning: #f5a74a;
+  --tone-warning-soft: rgba(245, 167, 74, 0.13);
+  --tone-danger: #ff6b76;
+  --tone-danger-soft: rgba(255, 107, 118, 0.13);
+  --tone-info: #7aa3f8;
+  --tone-info-soft: rgba(90, 140, 246, 0.14);
+  --tone-neutral: #9aa3ae;
+  --tone-neutral-soft: rgba(154, 163, 174, 0.13);
+  --tone-special: #a48cf6;
+  --tone-special-soft: rgba(164, 140, 246, 0.14);
+  --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.04);
+  --shadow-pop: 0 12px 40px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --log-bg: #0b0c0f;
+}

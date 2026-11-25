@@ -1,0 +1,167 @@
+/*
+ * 가이드 사이트 테마 (guide-site G8). Docusaurus 기본 테마(Infima) 변수를 포털 토큰(telos-tokens.css)에 잇는다.
+ * 색 값을 여기 직접 쓰지 않는다. 포털 토큰이 바뀌면 npm run sync-tokens 만 다시 돌린다.
+ */
+@import 'pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css';
+
+:root {
+  --ifm-font-family-base: var(--font-sans);
+  --ifm-font-family-monospace: var(--font-mono);
+  --ifm-font-size-base: var(--text-md);
+  --ifm-line-height-base: 1.65;
+  --ifm-heading-font-weight: 700;
+  --ifm-font-color-base: var(--text);
+  --ifm-heading-color: var(--text-strong);
+  --ifm-color-content-secondary: var(--text-sub);
+
+  --ifm-background-color: var(--bg);
+  --ifm-background-surface-color: var(--surface);
+  --ifm-color-emphasis-100: var(--surface-muted);
+  --ifm-color-emphasis-200: var(--border);
+  --ifm-color-emphasis-300: var(--border-strong);
+  --ifm-toc-border-color: var(--border);
+  --ifm-hr-background-color: var(--border);
+
+  --ifm-color-primary: var(--accent);
+  --ifm-color-primary-dark: var(--accent-hover);
+  --ifm-color-primary-darker: var(--accent-hover);
+  --ifm-color-primary-darkest: var(--accent-hover);
+  --ifm-color-primary-light: var(--accent);
+  --ifm-color-primary-lighter: var(--accent);
+  --ifm-color-primary-lightest: var(--accent-soft-strong);
+  --ifm-link-color: var(--accent);
+  --ifm-link-hover-color: var(--accent-hover);
+  --ifm-link-hover-decoration: none;
+
+  --ifm-global-radius: var(--radius-md);
+  --ifm-code-border-radius: var(--radius-sm);
+  --ifm-code-font-size: 90%;
+  --ifm-code-background: var(--surface-muted);
+  --ifm-pre-background: var(--bg-sunken);
+  --ifm-global-shadow-lw: var(--shadow-card);
+
+  --ifm-navbar-background-color: var(--bg);
+  --ifm-navbar-height: var(--topbar-height);
+  --ifm-navbar-shadow: none;
+  --ifm-menu-color: var(--text-sub);
+  --ifm-menu-color-active: var(--accent);
+  --ifm-menu-color-background-active: var(--accent-soft);
+  --ifm-menu-color-background-hover: var(--surface-hover);
+  --ifm-footer-background-color: var(--bg-sunken);
+  --ifm-footer-color: var(--text-sub);
+  --ifm-table-border-color: var(--border);
+  --ifm-table-stripe-background: transparent;
+  --ifm-table-head-background: var(--bg-sunken);
+
+  --ifm-color-success: var(--tone-positive);
+  --ifm-color-warning: var(--tone-warning);
+  --ifm-color-danger: var(--tone-danger);
+  --ifm-color-info: var(--tone-info);
+
+  --docusaurus-announcement-bar-height: auto;
+}
+
+body {
+  letter-spacing: -0.01em;
+  word-break: keep-all;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.navbar {
+  border-bottom: 1px solid var(--border);
+}
+
+.navbar__title {
+  font-weight: 800;
+  color: var(--text-strong);
+}
+
+/* 고지 띠: 포털의 경고 톤. 닫을 수 없다 */
+div[class*='announcementBar'] {
+  background: var(--tone-warning-soft);
+  color: var(--text-strong);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--text-sm);
+}
+
+div[class*='announcementBarContent'] {
+  padding: var(--space-2) var(--space-4);
+}
+
+div[class*='announcementBar'] a {
+  color: var(--tone-warning);
+  font-weight: 600;
+}
+
+.markdown h1 {
+  font-size: var(--text-3xl);
+  letter-spacing: -0.02em;
+}
+
+.markdown h2 {
+  margin-top: var(--space-10);
+  font-size: var(--text-2xl);
+  letter-spacing: -0.015em;
+}
+
+.markdown table {
+  display: table;
+  width: 100%;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--border);
+}
+
+.markdown table th,
+.markdown table td {
+  border: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.markdown table tr:last-child td {
+  border-bottom: 0;
+}
+
+.theme-admonition {
+  border: 0;
+  border-radius: var(--radius-lg);
+  box-shadow: none;
+}
+
+.alert--info {
+  --ifm-alert-background-color: var(--tone-info-soft);
+  --ifm-alert-foreground-color: var(--text);
+}
+
+.alert--warning {
+  --ifm-alert-background-color: var(--tone-warning-soft);
+  --ifm-alert-foreground-color: var(--text);
+}
+
+.alert--danger {
+  --ifm-alert-background-color: var(--tone-danger-soft);
+  --ifm-alert-foreground-color: var(--text);
+}
+
+.alert--success {
+  --ifm-alert-background-color: var(--tone-positive-soft);
+  --ifm-alert-foreground-color: var(--text);
+}
+
+.menu__link {
+  border-radius: var(--radius-sm);
+}
+
+.pagination-nav__link {
+  border-radius: var(--radius-lg);
+  border-color: var(--border);
+}
+
+.docusaurus-mermaid-container {
+  padding: var(--space-4);
+  background: var(--bg-sunken);
+  border-radius: var(--radius-lg);
+}

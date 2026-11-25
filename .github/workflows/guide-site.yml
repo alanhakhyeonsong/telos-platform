@@ -1,0 +1,76 @@
+# 가이드 사이트 빌드·배포 (guide-site G1). site/** 만 빌드해 GitHub Pages(https://docs.telos-srep.cloud)로 올린다.
+#
+# - PR: 검사와 빌드만 한다. 배포하지 않는다. pull_request_target 은 쓰지 않는다 (공개 저장소 전환 대비, guide-site G3).
+# - main push: 검사, 빌드, 배포.
+# - 사용자 도메인은 저장소 Settings > Pages 에 저장한다. Actions 배포라 CNAME 파일을 두지 않는다.
+# - 포털 디자인 토큰은 site/src/css/telos-tokens.css 에 커밋된 사본을 쓴다 (포털 저장소를 CI 에서 읽지 않는다).
+name: guide-site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - ".github/workflows/guide-site.yml"
+  pull_request:
+    paths:
+      - "site/**"
+      - ".github/workflows/guide-site.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guide-site-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # 페이지별 마지막 수정일 (showLastUpdateTime)
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24.18.0"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+
+      - name: 원고 검사 (em-dash, 금지 표현, 공개 금지 항목, Mermaid 따옴표)
+        run: bash scripts/check-docs.sh
+
+      - name: 비밀값 검사 (site/ 만)
+        working-directory: .
+        run: docker run --rm -v "$PWD/site:/scan:ro" zricethezav/gitleaks:v8.30.1 dir /scan --redact --no-banner --exit-code 1
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: 빌드 (깨진 링크·앵커는 실패)
+        run: npm run build
+
+      - uses: actions/upload-pages-artifact@v5
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          path: site/build
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
