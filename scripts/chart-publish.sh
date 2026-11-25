@@ -70,7 +70,8 @@ publish() {
 # 버전을 바꾼 커밋의 부모가 이전 버전의 마지막 커밋이다 (Chart.yaml 을 고친 커밋만 보면 된다)
 if [[ "$ALL" == "--all" ]]; then
   chart_yaml="charts/$CHART/Chart.yaml"
-  chart_version() { git -C "$GITOPS_DIR" show "$1:$chart_yaml" 2>/dev/null | yq -r '.version // ""'; }
+  # 첫 커밋의 부모처럼 없는 리비전이면 빈 값 (set -e·pipefail 아래에서 스크립트를 끝내지 않게)
+  chart_version() { { git -C "$GITOPS_DIR" show "$1:$chart_yaml" 2>/dev/null || true; } | yq -r '.version // ""'; }
   seen=" $(chart_version HEAD) "
   for c in $(git -C "$GITOPS_DIR" log --format=%h -- "$chart_yaml"); do
     old="$(chart_version "$c~1")"
