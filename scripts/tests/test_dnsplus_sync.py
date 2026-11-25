@@ -318,7 +318,47 @@ class FromOutputTest(unittest.TestCase):
         with mock.patch.object(ds, "TERRAFORM_ENVS_DIR", Path("/nonexistent")), redirect_stderr(io.StringIO()):
             zone, recs = ds.load_desired(decl)
         self.assertEqual(zone, ZONE)
-        self.assertEqual({r.name for r in recs}, {"portal", "sso", "harbor", "*.ops", "*.apps"})
+        self.assertEqual({r.name for r in recs}, {"portal", "sso", "harbor", "*.ops", "*.apps", "_github-pages-challenge-alanhakhyeonsong"})
+
+
+class TxtTest(unittest.TestCase):
+    """DNS Plus 는 TXT 값을 큰따옴표로 감싼 문자열로만 받는다 (4000210, 2026-11-25 실측)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def _decl(self, value):
+        return write_decl(self.tmp.name, f'[[records]]\nname = "_challenge"\ntype = "TXT"\nvalue = {json.dumps(value)}\n')
+
+    def test_unquoted_value_is_posted_quoted(self):
+        api = FakeApi()
+        code, _, _ = run_cli(["apply", "--yes", str(self._decl("abc123"))], api)
+        self.assertEqual(code, 0)
+        posts = [body for method, _, body in api.requests if method == "POST"]
+        self.assertEqual(posts[0]["recordset"]["recordList"][0]["recordContent"], '"abc123"')
+
+    def test_already_quoted_value_kept(self):
+        _, recs = ds.load_desired(self._decl('"abc123"'))
+        self.assertEqual(recs[0].value, '"abc123"')
+
+    def test_stored_quoted_value_is_no_change(self):
+        api = FakeApi([rs("_challenge", "TXT", '"abc123"')])
+        code, out, _ = run_cli(["plan", str(self._decl("abc123"))], api)
+        self.assertEqual(code, 0)
+        self.assertIn("생성 0건, 수정 0건", out)
+
+    def test_inner_quote_rejected(self):
+        with self.assertRaises(ds.DnsPlusError):
+            ds.load_desired(self._decl('a"b'))
+
+    def test_value_over_255_rejected(self):
+        with self.assertRaises(ds.DnsPlusError):
+            ds.load_desired(self._decl("x" * 256))
+
+    def test_value_255_accepted(self):
+        _, recs = ds.load_desired(self._decl("x" * 255))
+        self.assertEqual(len(recs[0].value), 257)
 
 
 if __name__ == "__main__":

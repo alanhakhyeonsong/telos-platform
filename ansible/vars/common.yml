@@ -36,6 +36,7 @@ telos_implemented_providers:
   observability: [lgtm]                            # Prometheus·Loki·Grafana·Alloy (ADR 0029)
 
 # 도구 OIDC client (5-3b, design.md §3.13.8). secret 은 secrets_handoff 가 KV 에, Keycloak client 는 identity_keycloak_baseline 이 만든다.
+# requires(선택): 이 역할이 켜진 프로필에만 둔다 (tasks/common-facts.yml 이 거른다)
 # namespace 는 프로필 CA ConfigMap(telos-ca)을 넣을 도구 네임스페이스다
 telos_oidc_clients:
   - clientId: argocd
@@ -72,6 +73,14 @@ telos_oidc_clients:
     postLogoutRedirectUris:
       - "https://portal.{{ telos_domain }}/*"
       - "http://127.0.0.1:{{ (telos_portal | default({})).localDevPort | default(18080) }}/*"
+  # Grafana 운영자 로그인 (ADR 0029). 역할 매핑은 groups claim (telos-operators Admin, telos-viewers Viewer).
+  # requires: 켜진 역할에만 client 를 만든다 (common-facts 가 거른다)
+  - clientId: grafana
+    kvPath: platform/observability/oidc
+    namespace: telos-observability
+    requires: observability
+    rootUrl: "https://grafana.ops.{{ telos_domain }}"
+    redirectUris: ["https://grafana.ops.{{ telos_domain }}/login/generic_oauth"]
   # ops Gateway 앞단 SSO (5-3c, Envoy Gateway SecurityPolicy). 보호 라우트마다 /oauth2/callback
   - clientId: ops-gateway
     kvPath: platform/ingress-gateway/oidc
@@ -82,3 +91,4 @@ telos_oidc_clients:
       - "https://jenkins.ops.{{ telos_domain }}/oauth2/callback"
       - "https://openbao.ops.{{ telos_domain }}/oauth2/callback"
       - "https://harbor.{{ telos_domain }}/oauth2/callback"
+      - "https://grafana.ops.{{ telos_domain }}/oauth2/callback"

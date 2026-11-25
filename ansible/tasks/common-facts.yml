@@ -44,6 +44,13 @@
       {%- endfor -%}
       {{ out }}
 
+# 도구 OIDC client 는 requires 역할이 켜진 것만 남긴다 (예: grafana 는 observability). Keycloak client·secret 파일·KV 이관이 이 목록을 쓴다
+- name: 켠 역할의 OIDC client 만
+  ansible.builtin.set_fact:
+    telos_oidc_clients: >-
+      {{ telos_oidc_clients | rejectattr('requires', 'defined') | list
+         + (telos_oidc_clients | selectattr('requires', 'defined') | selectattr('requires', 'in', telos_enabled_capabilities) | list) }}
+
 - name: 켠 역할은 구현된 구현체여야 한다
   ansible.builtin.assert:
     that:

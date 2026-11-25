@@ -169,6 +169,20 @@ def _body(rec: Record) -> dict:
 
 # ---------------------------------------------------------------- 선언 파일
 
+TXT_MAX_STRING = 255  # TXT 문자열 하나의 최대 길이 (RFC 1035). 넘는 값은 여러 문자열로 나눠야 해 지원하지 않는다
+
+
+def quote_txt(name: str, value: str) -> str:
+    """DNS Plus 는 TXT 값을 큰따옴표로 감싼 문자열로만 받는다(4000210 Invalid stringValue format, 2026-11-25 실측).
+    선언에는 따옴표 없이 적고, 여기서 감싼다. 이미 감싼 값은 그대로 둔다."""
+    inner = value[1:-1] if len(value) >= 2 and value.startswith('"') and value.endswith('"') else value
+    if '"' in inner or "\\" in inner:
+        raise DnsPlusError(f"{name}: TXT 값에 큰따옴표나 역슬래시를 쓸 수 없습니다")
+    if len(inner) > TXT_MAX_STRING:
+        raise DnsPlusError(f"{name}: TXT 값이 {TXT_MAX_STRING}자를 넘습니다")
+    return f'"{inner}"'
+
+
 def fqdn_of(name: str, zone: str) -> str:
     return zone if name in ("", "@") else f"{name}.{zone}"
 
@@ -246,6 +260,8 @@ def load_desired(path: Path, output_cache: dict[str, dict] | None = None) -> tup
                 raise DnsPlusError(f"{name}: A 레코드 값이 IPv4 가 아닙니다") from None
         if rtype == "CNAME" and not value.endswith("."):
             value += "."
+        if rtype == "TXT":
+            value = quote_txt(name, value)
         records.append(Record(name, rtype, value, int(r.get("ttl", default_ttl))))
     keys = [(x.name, x.type) for x in records]
     if len(keys) != len(set(keys)):

@@ -54,3 +54,8 @@ value = "mgmt-ops-anchor.telos-srep.cloud."
 name  = "*.apps"
 type  = "CNAME"
 value = "alpha-public-anchor.telos-srep.cloud."
+
+[[records]]
+name  = "_github-pages-challenge-alanhakhyeonsong"
+type  = "TXT"
+value = "321baff31eeecd2b5a272b08b82995"

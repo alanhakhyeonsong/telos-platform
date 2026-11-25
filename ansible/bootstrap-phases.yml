@@ -126,3 +126,4 @@ phases:
     apps:
       - prometheus
       - loki
+      - grafana
