@@ -25,7 +25,8 @@ readonly BUILD_NS="telos-build-${TENANT}"
 readonly ARGO_APP="${TENANT}-${APP}-${TARGET}"
 readonly SOURCE_REPO="https://github.com/alanhakhyeonsong/telos-prove-app.git"
 readonly APP_HOST="${APP}.${TENANT}.apps.${TELOS_DOMAIN}"
-readonly CA_FILE="$TELOS_STATE_DIR/pki/ca.crt"
+# 프로필 신뢰 CA (profile-ca 면 프로필 CA, acme-dnsplus 면 Let's Encrypt 루트)
+CA_FILE="$(trust_ca_file)"; readonly CA_FILE
 readonly JOB="job/${TENANT}/job/${APP}"
 readonly BUILD_WAIT_SEC=1500
 readonly SYNC_WAIT_SEC=420

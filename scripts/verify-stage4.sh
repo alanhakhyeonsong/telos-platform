@@ -26,7 +26,8 @@ readonly GITOPS_REPO_SSH="git@github.com:alanhakhyeonsong/telos-gitops-${TENANT}
 readonly APP_HOST="${APP}.${TENANT}.apps.${TELOS_DOMAIN}"
 readonly JENKINS_HOST="jenkins.ops.${TELOS_DOMAIN}"
 readonly REGISTRY="harbor.${TELOS_DOMAIN}"
-readonly CA_FILE="$TELOS_STATE_DIR/pki/ca.crt"
+# 프로필 신뢰 CA (profile-ca 면 프로필 CA, acme-dnsplus 면 Let's Encrypt 루트)
+CA_FILE="$(trust_ca_file)"; readonly CA_FILE
 # multibranch Job 의 main 브랜치 Job (ADR 0016)
 readonly JOB_PATH="job/${TENANT}/job/${APP}/job/main"
 readonly VERIFY_BRANCH="telos-verify/project-boundary"

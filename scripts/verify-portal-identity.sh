@@ -11,7 +11,8 @@ require_cmd openssl "brew install openssl"
 guard_kubeconfig
 
 readonly OPERATOR_TOKEN="$TELOS_STATE_DIR/openbao/operator-token"
-readonly CA="$TELOS_STATE_DIR/pki/ca.crt"
+# 프로필 신뢰 CA (profile-ca 면 프로필 CA, acme-dnsplus 면 Let's Encrypt 루트)
+CA="$(trust_ca_file)"; readonly CA
 readonly KC_TOKEN_URL="https://sso.$TELOS_DOMAIN/realms/telos/protocol/openid-connect/token"
 readonly KC_AUTH_URL="https://sso.$TELOS_DOMAIN/realms/telos/protocol/openid-connect/auth"
 readonly TENANT="team-sample"

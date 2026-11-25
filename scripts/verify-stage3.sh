@@ -21,7 +21,8 @@ readonly APP="sample-app"
 readonly REGISTRY="harbor.${TELOS_DOMAIN}"
 readonly JENKINS_HOST="jenkins.ops.${TELOS_DOMAIN}"
 readonly ARGOCD_HOST="argocd.ops.${TELOS_DOMAIN}"
-readonly CA_FILE="$TELOS_STATE_DIR/pki/ca.crt"
+# 프로필 신뢰 CA (profile-ca 면 프로필 CA, acme-dnsplus 면 Let's Encrypt 루트)
+CA_FILE="$(trust_ca_file)"; readonly CA_FILE
 # multibranch Job 의 main 브랜치 Job (게시 판정이 SCM head 를 읽는다, ADR 0016)
 readonly JOB_PATH="job/${TENANT}/job/${APP}/job/main"
 readonly NS_VERIFY="telos-verify"
@@ -41,7 +42,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-[[ -f "$CA_FILE" ]] || die "로컬 CA 가 없습니다: $CA_FILE (make cluster)"
+[[ -f "$CA_FILE" ]] || die "신뢰 CA 가 없습니다: $CA_FILE (local 은 make cluster, nhncloud 는 make bootstrap)"
 for f in "harbor-admin" "jenkins-admin" "harbor-robot-${TENANT}-pull.json" "harbor-robot-${TENANT}-ci-push.json"; do
   [[ -f "$TELOS_STATE_DIR/secrets/$f" ]] || die "비밀값 파일이 없습니다: secrets/$f (make configure)"
 done
