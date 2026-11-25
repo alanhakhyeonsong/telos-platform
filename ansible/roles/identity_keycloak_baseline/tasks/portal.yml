@@ -29,6 +29,8 @@
           access.token.claim: "true"
           id.token.claim: "false"
           introspection.token.claim: "true"
+          # Keycloak 이 저장할 때 더하는 기본값. 빠지면 모듈이 매번 차이로 보고한다 (2026-11-25 재실행 changed=2)
+          userinfo.token.claim: "false"
     state: present
   loop: "{{ identity_keycloak_baseline_portal_tool_clients }}"
   loop_control: { label: "{{ item.clientId }}" }
