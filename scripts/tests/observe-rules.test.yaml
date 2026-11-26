@@ -1,0 +1,84 @@
+# Telos 알림 규칙 단위 시험 (관측 2차, ADR 0030). verify-observe.sh 가 telos-gitops 의 prometheus values 에서
+# 규칙을 렌더링해 rules.yaml 로 두고 promtool test rules 로 돌린다. 규칙 이름·라벨을 바꾸면 이 기대값도 같이 바꾼다.
+rule_files:
+  - rules.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # 5xx 비율 50%, 초당 2건: 10분 지속 뒤 발화. 범위 라벨(cluster, namespace, job)이 남는다
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{cluster="alpha-kr1", namespace="app-t-a", job="t/a", status="500"}'
+        values: '0+60x40'
+      - series: 'http_server_requests_seconds_count{cluster="alpha-kr1", namespace="app-t-a", job="t/a", status="200"}'
+        values: '0+60x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: TelosAppHighErrorRate
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: TelosAppHighErrorRate
+        exp_alerts:
+          - exp_labels: { severity: warning, telos_scope: app, cluster: alpha-kr1, namespace: app-t-a, job: t/a }
+            exp_annotations:
+              summary: "t/a 5xx 비율이 5% 를 넘음 (alpha-kr1)"
+              description: "최근 5분 5xx 비율 50%"
+
+  # 대조군: 비율은 같아도 요청이 분당 2건이면 울리지 않는다 (초당 0.1 건 미만)
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{cluster="alpha-kr1", namespace="app-t-a", job="t/a", status="500"}'
+        values: '0+1x40'
+      - series: 'http_server_requests_seconds_count{cluster="alpha-kr1", namespace="app-t-a", job="t/a", status="200"}'
+        values: '0+1x40'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: TelosAppHighErrorRate
+        exp_alerts: []
+
+  # Argo CD 앱 Degraded: namespace 가 배포 대상 네임스페이스로 바뀐다 (포털 웹훅이 팀·앱을 찾는 값)
+  - interval: 1m
+    input_series:
+      - series: 'argocd_app_info{cluster="mgmt-kr1", namespace="telos-argocd", name="t-a-alpha-kr1", dest_namespace="app-t-a", health_status="Degraded", sync_status="Synced", autosync_enabled="true"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: TelosArgoCDAppDegraded
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              telos_scope: platform
+              cluster: mgmt-kr1
+              namespace: app-t-a
+              name: t-a-alpha-kr1
+              dest_namespace: app-t-a
+              health_status: Degraded
+              sync_status: Synced
+              autosync_enabled: "true"
+            exp_annotations:
+              summary: "Argo CD 앱 t-a-alpha-kr1 상태 Degraded"
+
+  # 대상 클러스터 지표가 없으면 10분 뒤 발화
+  - interval: 1m
+    input_series:
+      - series: 'up{cluster="mgmt-kr1", job="kubelet"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: TelosTargetClusterTelemetryMissing
+        exp_alerts:
+          # absent() 는 셀렉터의 등호 라벨(job)을 결과에 남긴다
+          - exp_labels: { severity: critical, telos_scope: platform, cluster: alpha-kr1, job: kubelet }
+            exp_annotations:
+              summary: "alpha-kr1 지표가 10분 넘게 들어오지 않음 (Alloy → ingest.ops 경로 확인)"
+
+  # 대조군: alpha 지표가 들어오면 울리지 않는다
+  - interval: 1m
+    input_series:
+      - series: 'up{cluster="alpha-kr1", job="kubelet"}'
+        values: '1x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: TelosTargetClusterTelemetryMissing
+        exp_alerts: []

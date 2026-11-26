@@ -9,8 +9,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 guard_kubeconfig
 
-# 실행 순서: 클러스터 → CI → 멀티테넌시 → 빌드 → 배포 → 머신 신원 → 프로비저너 (빌드가 있는 것은 차례로 돌린다)
-readonly VERIFY_SCRIPTS=(stage1 stage2 tenancy stage3 stage4 provisioner-identity portal-identity provisioner)
+# 실행 순서: 클러스터 → CI → 멀티테넌시 → 빌드 → 배포 → 머신 신원 → 프로비저너 → 관측 (빌드가 있는 것은 차례로 돌린다.
+# 관측은 앞 단계 빌드의 Jenkins 빌드 트레이스를 보므로 마지막)
+readonly VERIFY_SCRIPTS=(stage1 stage2 tenancy stage3 stage4 provisioner-identity portal-identity provisioner observe)
 read -r -a selected <<<"${VERIFY_ONLY:-${VERIFY_SCRIPTS[*]}}"
 
 # 이름은 실행 전에 모두 확인한다 (중간에 멈추지 않게)

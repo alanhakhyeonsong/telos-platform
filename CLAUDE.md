@@ -65,6 +65,7 @@ make verify-stage4      # 4단계 완료 기준 (약 15분, 샘플 앱 빈 커�
 make provision          # 프로비저너 대조 (TARGET=all 기본, DRY_RUN=true 기본)
 make verify-provisioner # 프로비저너 완료 기준 (새 테넌트 team-prove 등록·빌드·배포·테넌트 간 거부, 약 15분)
 make verify-all PROFILE=nhncloud # 검증 스크립트 전체와 PASS/FAIL 요약 (약 1시간, VERIFY_ONLY="stage1 tenancy" 로 일부만)
+make verify-observe PROFILE=nhncloud # 관측 2차 완료 기준 (ADR 0030, 약 5분. 관측이 꺼진 local 은 건너뛴다)
 make portal-dev         # 포털 BFF 로컬 개발 실행 (5-5, 127.0.0.1:18080, Ctrl-C 로 끝낸다. PROVISIONER=true 면 대조 실행, WEB=true 면 FE 도 띄운다)
 make verify-portal-identity # 포털 머신 신원·도구 계정 권한 대조군 (5-5, configure 뒤, Jenkins 시험 빌드 1회)
 make lint               # 커밋 전 필수: bash -n, shellcheck, ansible-lint, 부트스트랩 단계 목록 대조
