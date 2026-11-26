@@ -43,7 +43,7 @@ flowchart LR
 | 비밀값·기계 인증 | OpenBao, External Secrets Operator | 도구와 빌드의 자격 증명을 발급하고, 서명 키를 보관합니다. 클러스터의 Secret 은 ESO 가 OpenBao 에서 만듭니다 |
 | 서명·정책 | cosign, Kyverno | 게시 단계가 서명하고, 클러스터의 어드미션 정책이 서명과 이미지 출처를 검증합니다 |
 | 진입점 | Gateway API, Envoy Gateway, cert-manager | 외부 경로와 TLS. 운영자 경로와 사용자 경로를 Gateway 로 나눕니다 |
-| 관측 | Prometheus, Loki, Grafana, Alloy | 두 클러스터의 지표·로그를 Management 에 모아 운영자가 조회합니다 |
+| 관측 | Prometheus, Alertmanager, Loki, Tempo, Grafana, Alloy | 두 클러스터의 지표·로그·트레이스를 Management 에 모으고 알림 규칙을 돌립니다. 앱은 OpenTelemetry 로 보냅니다 |
 
 ## 자세히 보기
 
@@ -52,6 +52,6 @@ flowchart LR
 | [클러스터 구성](./clusters.md) | 무엇이 어디에서 돌고, 무엇을 서로 분리했나 |
 | [구성 요소와 설치](./components.md) | 어떤 OSS 도구가 어느 클러스터·네임스페이스에, 누구 손으로 설치되나 |
 | [네트워크와 외부 노출](./networking.md) | Gateway API 로 경로를 어떻게 나누고, 팀 앱은 어떻게 노출되나 |
-| [관측과 취약점 스캔](./observability.md) | 지표·로그는 어디로 모이고, 이미지 취약점은 어떻게 보이나 |
+| [관측과 취약점 스캔](./observability.md) | 지표·로그·트레이스는 어디로 모이고, 앱은 어떻게 보내며, 이미지 취약점은 어떻게 보이나 |
 | [배포 흐름](./delivery-flow.md) | 커밋 하나가 어떻게 실행 중인 앱이 되고, 어떻게 되돌리나 |
 | [권한 모델](./access-model.md) | 누가 무엇을 할 수 있고, 무엇은 막혀 있나 |

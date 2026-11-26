@@ -19,10 +19,10 @@ Telos 는 역할(capability)마다 OSS 도구 하나를 구현체로 씁니다. 
 ```mermaid
 flowchart TB
     TF["Terraform: 클러스터, 노드그룹, 고정 IP"] --> AN
-    subgraph AN ["Ansible 부트스트랩 (단계 P0~P8)"]
+    subgraph AN ["Ansible 부트스트랩 (단계 P0~P7)"]
         direction TB
         P0["P0: 접근 가드, 초기 비밀값, Argo CD 설치"]
-        PX["P1~P8: 단계마다 Argo CD Application 적용, Synced·Healthy 대기, 도구 기반 설정"]
+        PX["P1~P7: 단계마다 Argo CD Application 적용, Synced·Healthy 대기, 도구 기반 설정"]
         P0 --> PX
     end
     AN -->|"Application 적용"| ARGO["Argo CD (Management)"]
@@ -51,13 +51,13 @@ flowchart TB
 | 단계 | 역할 | 도구 (차트 버전) | 네임스페이스 |
 |---|---|---|---|
 | P0 | GitOps 배포 엔진 | Argo CD (argo-cd 10.18.0) | `telos-argocd` |
+| P1 | 관측 CRD (같은 단계 도구가 지표 수집 대상을 만들기 전에) | Prometheus Operator CRD (33.0.1) | `telos-observability` |
 | P1 | Gateway API CRD | Envoy Gateway CRD (gateway-crds-helm v1.10.0) | `telos-envoy-gateway` |
 | P1 | 인증서 발급 | cert-manager (v1.21.3) | `telos-cert-manager` |
 | P1 | 비밀값 배포 | External Secrets Operator (2.14.0) | `telos-external-secrets` |
 | P1 | PostgreSQL 연산자 | CloudNativePG (0.29.2) | `telos-cloudnative-pg` |
 | P1 | 어드미션 정책, 이미지 서명 검증 | Kyverno (3.9.2) | `telos-kyverno` |
 | P1 | Gateway 컨트롤러 | Envoy Gateway (gateway-helm v1.10.0) | `telos-envoy-gateway` |
-| P1 | 관측 CRD | Prometheus Operator CRD (33.0.1) | `telos-observability` |
 | P2 | DNS-01 솔버 (클라우드 DNS 용) | 자체 cert-manager webhook | `telos-cert-manager-dnsplus` |
 | P2 | 진입점 | Telos Gateway 차트 (GatewayClass, Gateway `public`·`ops`, 도구 라우트, SSO 정책) | `telos-gateway` |
 | P3 | 비밀값·기계 인증·서명 키 | OpenBao (0.30.6) | `telos-openbao` |
@@ -65,18 +65,19 @@ flowchart TB
 | P5 | 사람 인증 (SSO) | Keycloak (keycloakx 7.4.0) | `telos-keycloak` |
 | P6 | 이미지 레지스트리, 취약점 스캔 | Harbor (1.19.4), 내장 Trivy 스캐너 | `telos-harbor` |
 | P6 | 빌드 공간 | 팀별 빌드 네임스페이스 (Telos 차트) | `telos-build-<팀>` |
-| P6 | CI 엔진 | Jenkins (5.13.3) | `telos-jenkins` |
+| P6 | CI 엔진 | Jenkins (5.13.3), 빌드 트레이스(OpenTelemetry 플러그인) | `telos-jenkins` |
+| P6 | 지표, 알림 | kube-prometheus-stack (93.1.1, Prometheus v3.16.0, 내장 Alertmanager) | `telos-observability` |
+| P6 | 로그 | Loki 단일 바이너리 (7.6.0, Loki 3.6.11) | `telos-observability` |
+| P6 | 대시보드 (운영자용) | Grafana (grafana-community 14.4.1, Grafana 13.3.1) | `telos-observability` |
+| P6 | 수집기 (로그, 앱 OTLP) | Grafana Alloy (1.15.0, Alloy v1.21.3), 노드마다 DaemonSet | `telos-observability` |
+| P6 | 트레이스 | Tempo 단일 바이너리 (grafana-community 3.2.1, Tempo 3.1.1) | `telos-observability` |
 | P7 | 팀 프로젝트, 팀 GitOps 등록 | Argo CD AppProject·ApplicationSet | `telos-argocd` |
 | P7 | 사용자 포털 | Telos 포털 (BFF `portal-api`, 웹 `portal-web`) | `app-platform-portal-*` |
-| P8 | 지표 | kube-prometheus-stack (93.1.1, Prometheus v3.16.0) | `telos-observability` |
-| P8 | 로그 | Loki 단일 바이너리 (7.6.0, Loki 3.6.11) | `telos-observability` |
-| P8 | 대시보드 (운영자용) | Grafana (grafana-community 14.4.1, Grafana 13.3.1) | `telos-observability` |
-| P8 | 로그 수집기 | Grafana Alloy (1.15.0, Alloy v1.21.3), 노드마다 DaemonSet | `telos-observability` |
 
 - 포털도 **플랫폼 팀(`platform`)의 앱**으로 다른 팀 앱과 같은 파이프라인(빌드, 서명, GitOps 커밋)을 거쳐 Management 에 배포됩니다.
 - 단계 순서는 의존 관계 순서입니다. 예를 들어 Keycloak(P5)은 DB(P4)와 비밀값(P3)이 있어야 뜨고, Jenkins·Argo CD 의 SSO 설정은 Keycloak 뒤에 합니다.
-- 도구 메트릭(Argo CD, Jenkins, Harbor, Keycloak)은 각 도구의 ServiceMonitor 로 Prometheus 가 직접 수집합니다.
-- 트레이스(Tempo)는 아직 설치하지 않았습니다. 트레이스를 내보내는 출처(포털 API, 도구)가 생기면 다시 봅니다.
+- 관측 도구는 도구 단계(P6)에 함께 올립니다. Grafana·수집 경로가 같은 단계에서 Gateway 라우트의 대상이라 먼저 떠 있어야 합니다.
+- 도구 메트릭(Argo CD, Jenkins, Harbor, Keycloak, cert-manager)은 각 도구의 ServiceMonitor 로 Prometheus 가 직접 수집합니다.
 - 관측과 취약점 스캔의 신호 경로는 [관측과 취약점 스캔](./observability.md)에 있습니다.
 
 ## 대상 클러스터 (Alpha)
@@ -90,12 +91,12 @@ flowchart TB
 | 진입점 | Telos Gateway 차트 (GatewayClass, EnvoyProxy) | `telos-gateway` | Ansible |
 | 비밀값 배포 | External Secrets Operator (2.14.0) | `telos-external-secrets` | Ansible |
 | 서명 검증, 이미지 출처 제한 | Kyverno (3.9.2) | `telos-kyverno` | Ansible |
-| 지표·로그 수집 | Grafana Alloy (1.15.0), kube-state-metrics (9.0.0), node-exporter (5.0.0) | `telos-observability` | Ansible |
+| 지표·로그·앱 OTLP 수집 | Grafana Alloy (1.15.0), kube-state-metrics (9.0.0), node-exporter (5.0.0) | `telos-observability` | Ansible |
 | 팀 Gateway 리스너, 팀 검증 정책, 팀 비밀값 스토어 | Telos 프로비저너 | `telos-gateway`, 클러스터 범위 | 프로비저너 |
 | 사용자 앱 | 표준 앱 차트 `telos-app` | `app-<팀>-<앱>` | Argo CD (Management 에서) |
 
 - 대상 클러스터 애드온은 Argo CD 가 관리하지 않으므로 Argo CD 화면에서 드리프트가 보이지 않습니다. 버전을 바꾸면 Ansible 을 다시 실행합니다.
-- 대상 클러스터의 수집기는 Management 의 `ops` Gateway 수집 경로로 지표·로그를 보냅니다. 자세한 경로는 [네트워크와 외부 노출](./networking.md).
+- 대상 클러스터의 수집기는 Management 의 `ops` Gateway 수집 경로로 지표·로그·트레이스를 보냅니다. 자세한 경로는 [네트워크와 외부 노출](./networking.md).
 
 ## 네임스페이스 규칙
 
@@ -114,4 +115,4 @@ flowchart TB
 | 클러스터 생성 | k3d 스크립트 | Terraform |
 | 인증서 | 로컬 CA | Let's Encrypt (DNS-01) |
 | 외부 진입 | 엣지 프록시 하나가 SNI 로 두 클러스터에 나눔 | Gateway 마다 클라우드 LB |
-| 관측 스택, 취약점 스캔 | 설치하지 않음 | 설치 (Prometheus, Loki, Grafana, Alloy, Harbor Trivy) |
+| 관측 스택, 취약점 스캔 | 설치하지 않음 | 설치 (Prometheus·Alertmanager, Loki, Tempo, Grafana, Alloy, Harbor Trivy) |
