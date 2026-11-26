@@ -107,6 +107,8 @@ phases:
       - loki
       - grafana
       - alloy
+      # 트레이스 저장 (관측 2차, ADR 0030). gateway 라우트 ingest-traces 의 백엔드
+      - tempo
     after:
       - { role: container_registry_harbor_baseline, requires: [container-registry=harbor] }
       - { role: chart_repository_harbor, requires: [container-registry=harbor] }
