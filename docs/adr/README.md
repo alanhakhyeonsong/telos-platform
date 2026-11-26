@@ -33,6 +33,7 @@
 | [0027](0027-portal-verify-policy-key-by-provisioner.md) | Management 포털 서명 검증 정책의 공개키는 프로비저너가 맞추고, 정책 본문은 GitOps 가 갖는다 | 채택 |
 | [0028](0028-provisioner-secret-id-without-operator-session.md) | 운영자 세션이 없으면 프로비저너 secret_id 를 기반 설정 토큰으로 발급한다 | 채택 |
 | [0029](0029-observability-first-stack.md) | 관측 1차 스택은 Management 에 Prometheus·Loki·Grafana 를 두고, 대상 클러스터는 Alloy 가 ops Gateway 로 보낸다 | 채택 |
+| [0030](0030-observability-second-stack.md) | 관측 2차는 앱 신호를 OTLP 로 같은 클러스터 Alloy 에 받고, Tempo 와 Alertmanager 를 Management 에 더한다 | 채택 |
 
 ## 형식
 
