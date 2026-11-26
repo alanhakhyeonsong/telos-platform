@@ -1818,7 +1818,7 @@ Prometheus 3.x, Loki 3.x, Tempo 모두 OTLP를 직접 받으므로 위 스택은
 | 항목 | 값 |
 |---|---|
 | 역할·네임스페이스 | capability `observability`(provider `lgtm`), 두 클러스터 `telos-observability`. local 프로필은 끈다 |
-| 단계 | Prometheus Operator CRD 는 P1(뒤 단계 도구의 ServiceMonitor), 저장·대시보드·수집기는 P8 |
+| 단계 | Prometheus Operator CRD 는 P1(뒤 단계 도구의 ServiceMonitor), 저장·대시보드·수집기는 P6 도구 단계(gateway 라우트 grafana·ingest-* 의 백엔드라 P6 gateway Healthy 판정 전에 올라와야 한다, 2026-11-26), 수집 htpasswd KV 는 P3 |
 | Management 신호 | 메트릭은 Prometheus 직접 scrape, Alloy 는 로그만 클러스터 Service 로 Loki 에 |
 | Grafana | `grafana.ops.<도메인>`, ops 앞단 SSO + Keycloak OIDC 역할 매핑(`telos-operators` Admin, `telos-viewers` Viewer). `developer-viewer` 폴더는 후속 |
 | 도구 메트릭 | Argo CD, Jenkins(prometheus 플러그인), Harbor(`metrics`), Keycloak ServiceMonitor |

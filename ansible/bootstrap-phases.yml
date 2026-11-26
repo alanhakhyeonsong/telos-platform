@@ -100,12 +100,19 @@ phases:
       # Role·RoleBinding 을 두므로 Jenkins 보다 먼저다 (2026-11-25 실측: P7 에 두면 Jenkins 동기화가 네임스페이스 없음으로 실패)
       - build-namespaces
       - jenkins
+      # 관측 (nhncloud 만, ADR 0029. 로컬은 디렉토리가 없어 건너뛴다). gateway 라우트(grafana, ingest-*)의 백엔드라 이 단계의
+      # gateway Healthy 판정 전에 올라와야 한다. 따로 P8 로 두었을 때 P6 에서 BackendNotFound 로 Degraded 였다 (2026-11-26 재구축 2회차).
+      # 의존: CRD(P1), 수집 htpasswd KV(P3), Grafana OIDC client(P5), Loki(같은 단계, Alloy 가 앞 순서를 기다리지 않고 재시도)
+      - prometheus
+      - loki
+      - grafana
+      - alloy
     after:
       - { role: container_registry_harbor_baseline, requires: [container-registry=harbor] }
       - { role: chart_repository_harbor, requires: [container-registry=harbor] }
       - { role: secrets_handoff, requires: [secrets=openbao] }
     ready:
-      # gateway 라우트의 백엔드(OpenBao, Keycloak, Argo CD, Jenkins, Harbor)가 모두 이 단계까지 올라온다
+      # gateway 라우트의 백엔드(OpenBao, Keycloak, Argo CD, Jenkins, Harbor, 관측)가 모두 이 단계까지 올라온다
       - apps-healthy: [gateway]
 
   - name: P7 테넌시·포털
@@ -122,12 +129,3 @@ phases:
       # 앱 배포 ClusterRole(target_cluster_registration)을 bind 대상으로 쓴다
       - { role: provisioner_kubernetes_identity }
       - { role: secrets_handoff, requires: [secrets=openbao] }
-
-  - name: P8 관측
-    # Prometheus·Loki·Grafana(mgmt-kr1), Alloy(두 클러스터) (nhncloud 만, ADR 0029). 라우트(P2 gateway)·SSO·OpenBao·ESO 가
-    # 모두 올라온 뒤라 앞 단계에 의존만 한다. 로컬은 디렉토리가 없어 건너뛴다
-    apps:
-      - prometheus
-      - loki
-      - grafana
-      - alloy
