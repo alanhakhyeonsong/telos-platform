@@ -23,7 +23,7 @@
 | Management 백엔드 수신 | 메트릭은 Prometheus 내장 OTLP 수신(`enableOTLPReceiver`), 로그는 Loki `/otlp/v1/logs`, 트레이스는 Tempo OTLP. Alloy 에서 다른 형식으로 바꾸지 않는다 |
 | alpha 수집 경로 | 기존 수집 호스트 `ingest.ops.<도메인>` 에 OTLP 경로 셋을 더한다(Prometheus `/api/v1/otlp/v1/metrics`, Loki `/otlp/v1/logs`, Tempo `/v1/traces`). 같은 basicAuth, POST 만 |
 | 범위 라벨 | `cluster`(인벤토리 CLUSTER_ID), `namespace`, `pod` 는 수집기가 정한다. 앱이 보낸 같은 이름의 리소스 속성은 덮어쓴다(연결 출발지 Pod 기준 k8s 속성). 다른 팀 네임스페이스를 사칭한 신호가 그 팀 범위에 섞이지 않게 한다 |
-| 라벨 이름 | 앱 메트릭의 범위 라벨은 인프라 메트릭과 같은 `cluster`·`namespace`·`pod` 로 승격한다(kube-state-metrics 와 그대로 조인). 서비스 이름은 `job`(OTLP 기본 변환). Loki 색인 라벨은 1차와 같은 `cluster`·`namespace`·`service_name` 계열로 좁히고 traceId·Pod 는 structured metadata |
+| 라벨 이름 | 앱 메트릭의 범위 라벨은 인프라 메트릭과 같은 `cluster`·`namespace`·`pod` 로 승격한다(kube-state-metrics 와 그대로 조인). `job` 은 OTLP 기본 변환대로 `<service.namespace>/<service.name>` 이고 표준 앱 차트가 `service.namespace` 에 테넌트를 넣어 `<테넌트>/<앱>` 이 된다(scrape 보조 경로도 같은 값). Loki 색인 라벨은 1차와 같은 `cluster`·`namespace`·`service_name` 계열로 좁히고 traceId·Pod 는 structured metadata |
 | 이름 변환 | Prometheus `otlp.translationStrategy` 는 기본(`UnderscoreEscapingWithSuffixes`)으로 고정한다. 기존 PromQL·대시보드 이름 규칙과 같다 |
 | 앱 메트릭 단일 경로 | 앱마다 OTLP push 하나가 기본이다. push 가 어려운 앱만 차트 `metrics.scrape` 를 켜고 Alloy 디스커버리로 scrape 한다(D3). 한 앱이 두 경로를 함께 쓰지 않는다 |
 | 수집기 주소 주입 | 테넌트 ApplicationSet 이 `global.otlpEndpoint`(`http://alloy.telos-observability.svc:4318`, 두 클러스터 같은 이름)를 넣는다(nhncloud 만, local 은 비워 둔다). Alloy Service 는 `internalTrafficPolicy: Local` 이라 같은 노드 Alloy 가 받는다 |
@@ -32,7 +32,7 @@
 | Alertmanager | kube-prometheus-stack 내장, 1 Pod, 설정은 GitOps values. 수신처는 포털 웹훅이 생길 때까지 null receiver 다. 운영자는 Grafana Alertmanager 데이터소스로 본다 |
 | 알림 규칙 | PrometheusRule 로 GitOps 에 둔다. 앱 골든 시그널(오류율, p95 지연, 재시작), 플랫폼(Argo CD 동기화 실패·지연, 클러스터 연결, 빌드 대기열, 토큰 만료). 알림 라벨에 `cluster`·`namespace` 를 남겨 포털이 팀·앱을 찾게 한다 |
 | 단계 | Tempo 는 P6(관측 앱과 같다). 수집 라우트의 백엔드라 P6 gateway 판정 전에 올라와야 한다 |
-| 계측 | 샘플 앱은 Spring Boot Micrometer OTLP + Micrometer Tracing OTel 브리지, JSON 로그에 traceId. Jenkins 는 OpenTelemetry 플러그인으로 빌드 트레이스를 mgmt Alloy 로 |
+| 계측 | 샘플 앱은 Spring Boot 4 `spring-boot-starter-opentelemetry`(Micrometer OTLP + Micrometer Tracing OTel 브리지). Boot 가 차트의 `OTEL_*` 환경 변수를 설정으로 매핑한다. 메트릭 시간 단위는 초(`management.otlp.metrics.export.base-time-unit=seconds`, Micrometer 기본은 밀리초). 로그는 stdout JSON(logstash 형식, `traceId`) 한 경로이고 Alloy 가 `trace_id` structured metadata 로 올린다. Jenkins 는 OpenTelemetry 플러그인으로 빌드 트레이스를 mgmt Alloy 로 |
 
 ## 검토한 대안
 

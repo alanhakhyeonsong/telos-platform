@@ -23,6 +23,9 @@
 phases:
   - name: P1 CRD·연산자
     apps:
+      # Prometheus Operator CRD (nhncloud 만, ADR 0029). CRD 만 있어 의존이 없다. 같은 단계 cert-manager 의 ServiceMonitor(관측 2차,
+      # 인증서 만료 지표)와 P5·P6 도구의 ServiceMonitor 가 이 CRD 를 쓰므로 맨 앞에 둔다
+      - prometheus-crds
       - gateway-crds
       - cert-manager
       # ClusterSecretStore(openbao-platform, openbao-portal)는 OpenBao 기반 설정(P3) 전에는 Valid 가 아니다. P3 에서 Healthy 를 본다
@@ -30,8 +33,6 @@ phases:
       - cloudnative-pg
       - kyverno
       - envoy-gateway
-      # Prometheus Operator CRD (nhncloud 만, ADR 0029). P5·P6 도구의 ServiceMonitor 가 이 CRD 를 쓴다
-      - prometheus-crds
 
   - name: P2 인증서·진입점
     apps:
