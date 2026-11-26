@@ -26,8 +26,8 @@
 | 라벨 이름 | 앱 메트릭의 범위 라벨은 인프라 메트릭과 같은 `cluster`·`namespace`·`pod` 로 승격한다(kube-state-metrics 와 그대로 조인). 서비스 이름은 `job`(OTLP 기본 변환). Loki 색인 라벨은 1차와 같은 `cluster`·`namespace`·`service_name` 계열로 좁히고 traceId·Pod 는 structured metadata |
 | 이름 변환 | Prometheus `otlp.translationStrategy` 는 기본(`UnderscoreEscapingWithSuffixes`)으로 고정한다. 기존 PromQL·대시보드 이름 규칙과 같다 |
 | 앱 메트릭 단일 경로 | 앱마다 OTLP push 하나가 기본이다. push 가 어려운 앱만 차트 `metrics.scrape` 를 켜고 Alloy 디스커버리로 scrape 한다(D3). 한 앱이 두 경로를 함께 쓰지 않는다 |
-| 수집기 주소 주입 | 테넌트 ApplicationSet 이 클러스터별 `global.otlpEndpoint` 를 넣는다(nhncloud 만, local 은 비워 둔다). 앱 네임스페이스 NetworkPolicy 에 Alloy OTLP 포트로 가는 egress 를 더한다 |
-| 클러스터 안 OTLP 인증 | 없다. NetworkPolicy 로 출발지를 앱·플랫폼 네임스페이스로 좁힌다. 클러스터 밖 경로(alpha → Management)만 basicAuth |
+| 수집기 주소 주입 | 테넌트 ApplicationSet 이 `global.otlpEndpoint`(`http://alloy.telos-observability.svc:4318`, 두 클러스터 같은 이름)를 넣는다(nhncloud 만, local 은 비워 둔다). Alloy Service 는 `internalTrafficPolicy: Local` 이라 같은 노드 Alloy 가 받는다 |
+| 클러스터 안 OTLP 인증 | 없다. 출발지 Pod 를 찾지 못한 신호(노드·hostNetwork·클러스터 밖)는 수집기가 버리고, 범위 라벨은 출발지 Pod 로 정하므로 Pod 는 자기 네임스페이스로만 보낼 수 있다. 앱 네임스페이스 NetworkPolicy 는 ingress 기본 차단만 있어 egress 를 더하지 않는다(2026-11-26 확인). 클러스터 밖 경로(alpha → Management)만 basicAuth |
 | Tempo | `grafana-community/tempo` 차트(Tempo 3.x 단일 바이너리, Kafka 없음), mgmt-kr1 `telos-observability`, 블록 PVC, `tempo.retention: 720h`. `grafana/tempo` 차트는 deprecated |
 | Alertmanager | kube-prometheus-stack 내장, 1 Pod, 설정은 GitOps values. 수신처는 포털 웹훅이 생길 때까지 null receiver 다. 운영자는 Grafana Alertmanager 데이터소스로 본다 |
 | 알림 규칙 | PrometheusRule 로 GitOps 에 둔다. 앱 골든 시그널(오류율, p95 지연, 재시작), 플랫폼(Argo CD 동기화 실패·지연, 클러스터 연결, 빌드 대기열, 토큰 만료). 알림 라벨에 `cluster`·`namespace` 를 남겨 포털이 팀·앱을 찾게 한다 |

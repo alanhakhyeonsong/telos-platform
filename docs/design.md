@@ -1834,7 +1834,7 @@ Prometheus 3.x, Loki 3.x, Tempo 모두 OTLP를 직접 받으므로 위 스택은
 |---|---|
 | 범위 | 앱 OTLP 수집(두 클러스터 Alloy), Tempo, Alertmanager·알림 규칙, 샘플 앱·Jenkins 계측. 포털 `observe` 모듈·웹훅 수신·FE 는 OSS 도구 구축이 끝난 뒤 한 번에 (2026-11-26 사용자 결정) |
 | alpha 경로 | `ingest.ops` 에 OTLP 경로 셋(Prometheus `/api/v1/otlp/v1/metrics`, Loki `/otlp/v1/logs`, Tempo `/v1/traces`), 1차와 같은 basicAuth, POST 만 |
-| 클러스터 안 OTLP | 인증 없음, NetworkPolicy 로 출발지를 앱·플랫폼 네임스페이스로 좁힌다 |
+| 클러스터 안 OTLP | 인증 없음. 출발지 Pod 를 못 찾은 신호는 버리고, 범위 라벨은 출발지 Pod 로 정한다. 앱 네임스페이스는 egress 를 막지 않아 NetworkPolicy 변경이 없다 |
 | Tempo | mgmt-kr1, 블록 PVC, `tempo.retention: 720h`, metrics-generator 끔(span 메트릭은 앱 SDK 메트릭과 겹친다), 단계 P6 |
 | Alertmanager | 1 Pod, null receiver. 알림 라벨에 `cluster`·`namespace` 를 남겨 포털 웹훅이 팀·앱을 찾게 한다 |
 | 알림 규칙 | 앱 골든 시그널(오류율, p95 지연, 재시작), 플랫폼(Argo CD 동기화 실패·지연, 클러스터 연결, 빌드 대기열, 토큰 만료) |
