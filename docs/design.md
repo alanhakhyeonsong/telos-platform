@@ -1811,7 +1811,7 @@ Prometheus 3.x, Loki 3.x, Tempo 모두 OTLP를 직접 받으므로 위 스택은
 | 수신 위치 | 앱은 같은 클러스터 Alloy Service(`telos-observability`, 4317·4318)로만 보낸다. 주소는 테넌트 ApplicationSet 이 `global.otlpEndpoint` 로 넣는다(nhncloud). Alloy 는 메트릭을 Prometheus OTLP 수신, 로그를 Loki `/otlp/v1/logs`, 트레이스를 Tempo 로 형식 변환 없이 보낸다 |
 | 범위 라벨 | `cluster`·`namespace`·`pod` 는 수집기가 연결 출발지 Pod 기준으로 정하고 앱이 보낸 값을 덮어쓴다. 포털이 팀 범위를 이 라벨로 좁히므로 앱이 다른 팀 네임스페이스를 사칭할 수 없어야 한다 |
 | 클러스터 식별 | 수집기가 `k8s.cluster.name` 리소스 속성과 Prometheus `external_labels.cluster` 에 인벤토리 `CLUSTER_ID` 를 넣는다 (§3.3.1) |
-| 이름 변환 | Prometheus `otlp.translationStrategy` 는 기본 `UnderscoreEscapingWithSuffixes` 로 고정하고 대시보드를 그 기준으로 만든다. delta 시계열은 수집기에서 cumulative로 바꾼다 |
+| 이름 변환 | Prometheus `otlp.translationStrategy` 는 기본 `UnderscoreEscapingWithSuffixes` 로 고정하고 대시보드를 그 기준으로 만든다. 앱은 cumulative 로 보낸다(Micrometer 기본). Alloy 의 delta 변환(`otelcol.processor.deltatocumulative`)은 experimental 이라 쓰지 않는다 (2026-11-26) |
 | 라벨 승격 | Prometheus는 범위 라벨(`cluster`·`namespace`·`pod`)만 `promoteResourceAttributes` 로 올려 인프라 메트릭과 같은 이름으로 조인한다. 서비스 이름은 `job`. Loki는 `otlp_config` 로 색인 라벨을 1차와 같은 범위로 좁히고 Pod·traceId 같은 변동 값은 structured metadata로 둔다 |
 | 마스킹 | 수집기에서 토큰·키·개인정보 속성을 지운다 (§6.8) |
 | 자동 계측 | OTel Operator는 Java agent 자동 주입이 필요할 때만 설치한다 |
