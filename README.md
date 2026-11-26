@@ -64,9 +64,11 @@ scripts/nks-kubeconfig.sh mgmt-kr1     # alpha-kr1 도. 컨텍스트 telos-nhncl
 make dns-plan PROFILE=nhncloud && make dns-apply PROFILE=nhncloud
 make bootstrap PROFILE=nhncloud        # 단계별 부트스트랩, 도구 기반 설정 포함 (ADR 0026)
 make provision PROFILE=nhncloud DRY_RUN=false   # 테넌트·앱 대조 적용, 레지스트리에 없는 앱은 첫 빌드
-make verify-all PROFILE=nhncloud       # 검증 스크립트 8종과 PASS/FAIL 요약 (약 30분)
+make verify-all PROFILE=nhncloud       # 검증 스크립트 9종(관측 포함)과 PASS/FAIL 요약 (약 25분)
 ```
 
 무개입 재구축 확인 (2026-11-26): 두 클러스터 정리 뒤 `make bootstrap` 21분 → `make provision` 1분 → 첫 빌드 4건 배포까지 사람 조치 없이 40분, Argo CD 32/32 Synced/Healthy, 두 번째 실행 변경 0, `make verify-all` PASS 294 / FAIL 0. 관측(Prometheus·Loki·Grafana·Alloy)은 두 클러스터 신호를 받는다 (`docs/profiles/nhncloud.md`).
+
+관측 2차 (2026-11-26, ADR 0030): 앱 신호 OTLP 수집(두 클러스터 Alloy, 범위 라벨은 수집기가 정함), Tempo, Alertmanager(수신처는 포털 웹훅 전까지 없음)와 Telos 알림 규칙 12개, 샘플 앱·Jenkins 계측. 무개입 재구축 3회차에서 Argo CD 33/33, `make verify-all` PASS 326 / FAIL 0 (`make verify-observe` 32 포함).
 
 필요한 자격 증명(`$HOME/.telos/nhncloud/`, 0600): `uak.env`, `instance.env`, `dnsplus.env`, `ghcr-pull.env`. Terraform 은 삭제·재생성 plan 을 거부한다 (재생성이 꼭 필요하면 `ALLOW_DESTROY=1`).

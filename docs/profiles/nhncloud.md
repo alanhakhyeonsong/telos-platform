@@ -49,6 +49,9 @@ Kubernetes v1.34.3, amd64, 기본 StorageClass `cinder-csi`(블록, `WaitForFirs
 
 | 날짜 | 항목 | 값 |
 |---|---|---|
+| 2026-11-26 | 무개입 재구축 3회차 (관측 2차 포함) | 정리 → `make bootstrap` 20분 → `make provision` 1분 → 첫 빌드 4건 배포까지 9분, Argo CD 33/33 Synced/Healthy(Tempo 추가). 두 번째 실행: provision 첫 빌드 0건, bootstrap changed=1(Gateway API CRD server-side 적용의 알려진 거짓 변경). `make verify-all` PASS 326 / FAIL 0 (22분, verify-observe 32) |
+| 2026-11-26 | 관측 2차 차트 | grafana-community/tempo 3.2.1 (Tempo 3.1.1), Alertmanager 는 kube-prometheus-stack 93.1.1 내장, 표준 앱 차트 telos-app 0.3.1, 샘플 앱 Spring Boot 4.1.2 `spring-boot-starter-opentelemetry`, promtool 3.16.0 (verify-observe) |
+| 2026-11-26 | 관측 2차 메모리 (재구축 직후) | mgmt-kr1 워커 54~60%(각 8 GiB 중 4.3~4.8 GiB), Tempo 281Mi, Alertmanager 41Mi, Alloy 97~125Mi(limit 384Mi), Prometheus 954Mi. alpha-kr1 노드 69%(2710Mi), Alloy 210Mi(limit 400Mi), OTel 계측 샘플 앱 172Mi |
 | 2026-11-25 | 관측 차트 | prometheus-operator-crds 33.0.1, kube-prometheus-stack 93.1.1 (Prometheus v3.16.0), grafana/loki 7.6.0 (이미지 3.6.11), grafana-community/grafana 14.4.1 (13.3.1), grafana/alloy 1.15.0 (v1.21.3), kube-state-metrics 9.0.0, prometheus-node-exporter 5.0.0 |
 | 2026-11-25 | Prometheus 수집 대상 | mgmt 31개 전부 up (도구 메트릭 포함: Argo CD 4, Harbor 4, Jenkins 1, Keycloak 1), alpha 는 remote write (kubelet·cAdvisor·node-exporter·kube-state-metrics) |
 | 2026-11-25 | 수집 호스트 | 인증 없음·잘못된 비밀번호 401, `/api/v1/write`·`/loki/api/v1/push` 외 경로 404 |

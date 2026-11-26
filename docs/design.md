@@ -1778,7 +1778,7 @@ selfHeal은 클러스터에 직접 적용한 변경을 몇 분 안에 조용히 
 | Tracing | 플랫폼 API 도입 시 OpenTelemetry로 요청 → 빌드 → 배포를 traceId로 연결 |
 | 확장 판단 | 대기열이 지속되면 빌드 워커 증설. 플랫폼 API 복제 수는 HPA 적용 여부를 따로 판단 |
 
-관측 스택은 LGTM 중 필요한 것만 쓴다. 1차(메트릭·로그·대시보드·수집기)는 nhncloud 프로필에 [확정] (2026-11-25, ADR 0029, 2026-11-26 무개입 재구축으로 실측). 2차(앱 OTLP 수집, Tempo, Alertmanager·알림 규칙)는 [확정] (2026-11-26, ADR 0030, 라이브 미검증)
+관측 스택은 LGTM 중 필요한 것만 쓴다. 1차(메트릭·로그·대시보드·수집기)는 nhncloud 프로필에 [확정] (2026-11-25, ADR 0029, 2026-11-26 무개입 재구축으로 실측). 2차(앱 OTLP 수집, Tempo, Alertmanager·알림 규칙)는 [확정] (2026-11-26, ADR 0030, 같은 날 무개입 재구축 3회차와 `make verify-observe` 로 실측)
 
 | 축 | 구성 | 배치 | 비고 |
 |---|---|---|---|
@@ -1801,7 +1801,7 @@ selfHeal은 클러스터에 직접 적용한 변경을 몇 분 안에 조용히 
 | 수집기 버퍼 | Alloy WAL | 전송 실패 시 임시 버퍼일 뿐 보관 대상이 아니다 |
 | 감사 기록 | 별도 (§3.13.9) | 30일 정책을 적용하지 않는다 |
 
-#### OpenTelemetry 수용 규칙 [확정] (2026-11-26, ADR 0030, 라이브 미검증)
+#### OpenTelemetry 수용 규칙 [확정] (2026-11-26, ADR 0030)
 
 Prometheus 3.x, Loki 3.x, Tempo 모두 OTLP를 직접 받으므로 위 스택은 OTel을 그대로 수용한다. 호환성보다 이름과 카디널리티가 문제이므로 다음을 처음에 정한다.
 
@@ -1840,7 +1840,7 @@ Prometheus 3.x, Loki 3.x, Tempo 모두 OTLP를 직접 받으므로 위 스택은
 | 알림 규칙 | 앱 골든 시그널(오류율, p95 지연, 재시작), 플랫폼(Argo CD 동기화 실패·지연, 클러스터 연결, 빌드 대기열, 토큰 만료) |
 | 제외 | Argo CD notifications(수신처가 포털 웹훅), OTel Operator·Java 에이전트, Grafana `developer-viewer` 폴더 |
 
-요청 → 빌드 → 배포 추적의 출처: 샘플 앱(Micrometer OTLP·Tracing, 관측 2차), Jenkins(OpenTelemetry 플러그인, 관측 2차), 포털 API(OTel SDK, 포털 관측 작업 때), Argo CD(OTLP 트레이스 내보내기, 미정). (라이브 미검증)
+요청 → 빌드 → 배포 추적의 출처: 샘플 앱(Micrometer OTLP·Tracing, 관측 2차), Jenkins(OpenTelemetry 플러그인, 관측 2차), 포털 API(OTel SDK, 포털 관측 작업 때, 라이브 미검증), Argo CD(OTLP 트레이스 내보내기, 미정).
 
 로컬 프로필(24 GB Mac)에서는 관측 스택을 Harbor·빌드와 동시에 올리지 않는다. 6단계 시점 실측으로 Docker 메모리 증설 여부를 정한다.
 
