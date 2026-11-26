@@ -55,3 +55,7 @@ Kubernetes v1.34.3, amd64, 기본 StorageClass `cinder-csi`(블록, `WaitForFirs
 | 2026-11-25 | Loki 첫 수집 | 노드의 과거 로그 일부가 `reject_old_samples_max_age`(168h) 밖이거나 스트림 순서보다 오래돼 400 으로 한 번 버려진다. 이후 없음 |
 | 2026-11-25 | Harbor Trivy 스캔 | 샘플 앱 이미지(index) 약 70초, 취약점 79개 (Low 5, Medium 74). DB 는 `mirror.gcr.io/aquasec/trivy-db:2` 에서 받는다. cosign attestation(`.att`) 은 스캔 실패(`invalid tar header`)로 표시된다 |
 | 2026-11-25 | Harbor 프로젝트 메타데이터 API (v2.16.0) | 없는 키 PUT 은 200 이지만 바뀌지 않는다, 있는 키 POST 는 409 |
+| 2026-11-26 | 무개입 재구축 2회차 (관측 포함) | 정리 5분 → `make bootstrap` 21분(failed=0) → `make provision` 1분 → 첫 빌드 4건·배포 16분. Argo CD 32/32 Synced/Healthy. Let's Encrypt 인증서 Secret 2개만 보존(같은 이름 묶음 발급 한도) |
+| 2026-11-26 | 두 번째 실행 | provision 7건 `changed=false`·첫 빌드 0, bootstrap `changed=1` 은 alpha Gateway CRD server-side apply 의 보고뿐(generation·적용 시각 그대로) |
+| 2026-11-26 | `make verify-all` | stage1 20, stage2 30, tenancy 28, stage3 30, stage4 27, provisioner-identity 71, portal-identity 59, provisioner 29. 합계 PASS 294 / FAIL 0, 27분 |
+| 2026-11-26 | 관측 신호 (재구축 직후) | Prometheus 대상 mgmt 41·alpha 4 모두 up, Loki 두 클러스터 로그, Grafana 302(SSO), 수집 호스트 인증 없이 401 |

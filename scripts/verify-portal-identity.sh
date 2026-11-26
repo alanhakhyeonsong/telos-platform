@@ -2,7 +2,8 @@
 # 포털 머신 신원·도구 계정 권한 대조군 (5-5 P1, ADR 0017, design.md §3.11.4·§3.13.6). 허용돼야 할 것과 거부돼야 할 것을 같이 본다.
 # 포털 신원 그대로 쓴다: OpenBao AppRole telos-portal(운영자 세션으로 secret_id 래핑 발급) → KV kv/platform/portal/* → 각 도구.
 # 부작용: Jenkins telos-verify/sleep 빌드를 한 번 실행하고 바로 중단한다. ESO 확인용 ExternalSecret 은 telos-postgresql 에 만들고 trap 으로 지운다.
-# 먼저: make configure (운영자 OpenBao 세션 $TELOS_STATE_DIR/openbao/operator-token 이 유효해야 한다)
+# 먼저: make configure. secret_id 발급 신원은 provisioner-login 과 같다 (ADR 0028): 운영자 OpenBao 세션(openbao/operator-token)이
+# 유효하면 그것, 아니면 기반 설정 토큰(openbao/bootstrap-token). 재구축 뒤에는 운영자 세션이 이전 OpenBao 것이라 무효다
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -12,6 +13,7 @@ require_cmd yq "brew install yq"
 guard_kubeconfig
 
 readonly OPERATOR_TOKEN="$TELOS_STATE_DIR/openbao/operator-token"
+readonly BOOTSTRAP_TOKEN="$TELOS_STATE_DIR/openbao/bootstrap-token"
 # 프로필 신뢰 CA (profile-ca 면 프로필 CA, acme-dnsplus 면 Let's Encrypt 루트)
 CA="$(trust_ca_file)"; readonly CA
 readonly KC_TOKEN_URL="https://sso.$TELOS_DOMAIN/realms/telos/protocol/openid-connect/token"
@@ -23,7 +25,7 @@ readonly CTX_TARGET
 readonly PORTAL_YAML="$ROOT_DIR/profiles/$TELOS_PROFILE/portal.yaml"
 readonly PSQL="${TELOS_PSQL:-/opt/homebrew/opt/libpq/bin/psql}"
 
-[[ -s "$OPERATOR_TOKEN" ]] || die "$OPERATOR_TOKEN 이 없습니다. make configure 로 운영자 세션을 먼저 만드세요"
+[[ -s "$OPERATOR_TOKEN" || -s "$BOOTSTRAP_TOKEN" ]] || die "OpenBao 운영자 세션·기반 설정 토큰이 모두 없습니다. make configure 를 먼저 실행하세요"
 
 passed=0
 failed=0
@@ -54,7 +56,15 @@ code() { curl -s -o /dev/null -w '%{http_code}' "$@" || true; }
 
 # ---------------------------------------------------------------- OpenBao: AppRole telos-portal
 log "== OpenBao: AppRole telos-portal"
-printf 'X-Vault-Token: %s\nX-Vault-Wrap-TTL: 5m\n' "$(tr -d '\n' < "$OPERATOR_TOKEN")" > "$WORK/op.hdr"
+issuer=""
+for t in "$OPERATOR_TOKEN" "$BOOTSTRAP_TOKEN"; do
+  [[ -s "$t" ]] || continue
+  printf 'X-Vault-Token: %s\n' "$(tr -d '\n' < "$t")" > "$WORK/op.hdr"
+  if [[ "$(code -H @"$WORK/op.hdr" "$OB/v1/auth/token/lookup-self")" == "200" ]]; then issuer="$t"; break; fi
+done
+[[ -n "$issuer" ]] || die "유효한 OpenBao 발급 신원이 없습니다 (운영자 세션 만료, 기반 설정 토큰 무효). make configure 를 다시 실행하세요"
+log "secret_id 발급 신원: $(basename "$issuer")"
+printf 'X-Vault-Token: %s\nX-Vault-Wrap-TTL: 5m\n' "$(tr -d '\n' < "$issuer")" > "$WORK/op.hdr"
 curl -s -X POST -H @"$WORK/op.hdr" "$OB/v1/auth/approle/role/telos-portal/secret-id" > "$WORK/wrap.json" || true
 printf 'X-Vault-Token: %s\n' "$(jq -r '.wrap_info.token // empty' "$WORK/wrap.json")" > "$WORK/wrap.hdr"
 curl -s -X POST -H @"$WORK/wrap.hdr" "$OB/v1/sys/wrapping/unwrap" \
