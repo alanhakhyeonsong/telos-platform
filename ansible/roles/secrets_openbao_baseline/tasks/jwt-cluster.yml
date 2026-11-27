@@ -71,6 +71,13 @@
                             'policy': 'jenkins-publish'}) -%}
       {%- set _ = r.append({'name': 'jenkins-scm', 'subject': 'system:serviceaccount:telos-jenkins:jenkins',
                             'policy': 'jenkins-scm'}) -%}
+      {#- 클러스터 안 프로비저너 (ADR 0033). 로컬 실행의 AppRole 과 같은 정책, 토큰은 갱신으로 최대 1시간 -#}
+      {%- if (telos_portal | default({})).enabled | default(false) -%}
+      {%- set _ = r.append({'name': secrets_openbao_baseline_provisioner_role_id,
+                            'subject': secrets_openbao_baseline_provisioner_jwt_subject,
+                            'policy': secrets_openbao_baseline_provisioner_role_id,
+                            'maxTtl': secrets_openbao_baseline_provisioner_jwt_max_ttl_seconds}) -%}
+      {%- endif -%}
       {#- 대상 클러스터 테넌트 인증서를 OpenBao 에 게시하는 PushSecret 스토어 openbao-cert-push (acme-dnsplus, N6 계약 D2) -#}
       {%- if telos_cert_issuer == 'acme-dnsplus' -%}
       {%- set _ = r.append({'name': 'eso-cert-push', 'subject': eso,
@@ -116,7 +123,7 @@
       bound_audiences: ["{{ secrets_openbao_baseline_audience }}"]
       token_policies: ["{{ item.item.policy }}"]
       token_ttl: "{{ secrets_openbao_baseline_machine_token_ttl_seconds | int }}"
-      token_max_ttl: "{{ secrets_openbao_baseline_machine_token_ttl_seconds | int }}"
+      token_max_ttl: "{{ item.item.maxTtl | default(secrets_openbao_baseline_machine_token_ttl_seconds) | int }}"
     status_code: [200, 204]
   loop: "{{ secrets_openbao_baseline_role_current.results }}"
   loop_control: { label: "{{ item.item.name }}" }
@@ -126,4 +133,5 @@
     or item.json.data.bound_audiences != [secrets_openbao_baseline_audience]
     or item.json.data.token_policies != [item.item.policy]
     or item.json.data.token_ttl != (secrets_openbao_baseline_machine_token_ttl_seconds | int)
+    or item.json.data.token_max_ttl != (item.item.maxTtl | default(secrets_openbao_baseline_machine_token_ttl_seconds) | int)
   changed_when: true

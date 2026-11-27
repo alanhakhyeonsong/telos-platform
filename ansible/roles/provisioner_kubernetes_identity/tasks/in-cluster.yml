@@ -1,0 +1,58 @@
+# 클러스터 안 프로비저너 신원 (ADR 0033, design.md §3.14.1). cluster.yml 이 Management 에서 쓰기 범위 정책 뒤에 부른다.
+# 워크로드·네임스페이스·SA(app-platform-portal-provisioner/portal-provisioner)는 GitOps 가 만든다. 바인딩은 SA 이름만 가리키므로
+# SA 가 아직 없어도 만들 수 있고, 그 사이에는 아무도 이 권한을 쓰지 않는다.
+# - 프로비저너 ClusterRole: 로컬 SA 와 같은 telos-provisioner (권한을 넓히지 않는다. 쓰기 범위 정책도 같다)
+# - TokenReview: 내부 API 호출자(portal-api SA) 확인용. system:auth-delegator 대신 tokenreviews create 하나만 준다
+# - Lease(적용 잠금) 권한은 GitOps 가 Lease 네임스페이스에 둔다(telos-gitops clusters/<mgmt>/portal, Role·RoleBinding telos-provisioner-lease,
+#   두 주체). 쓰기 범위 정책은 leases 를 대상으로 하지 않으므로 Lease 쓰기를 막지 않는다
+# - CA 번들: 로컬 실행의 ca-cert-file(빌드 Pod 에 넣는 PEM)과 같은 파일을 KV 에 둔다
+- name: "클러스터 안 프로비저너 ClusterRole·TokenReview: {{ provisioner_kubernetes_identity_cluster.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ provisioner_kubernetes_identity_cluster.context }}"
+    state: present
+    definition:
+      - apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRoleBinding
+        metadata:
+          name: telos-provisioner-in-cluster
+          labels: { telos.io/tenant: platform }
+        roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: telos-provisioner }
+        subjects:
+          - kind: ServiceAccount
+            name: "{{ provisioner_kubernetes_identity_in_cluster_sa }}"
+            namespace: "{{ provisioner_kubernetes_identity_in_cluster_namespace }}"
+      - apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRole
+        metadata:
+          name: telos-provisioner-tokenreview
+          labels: { telos.io/tenant: platform }
+        rules:
+          - { apiGroups: [authentication.k8s.io], resources: [tokenreviews], verbs: [create] }
+      - apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRoleBinding
+        metadata:
+          name: telos-provisioner-tokenreview
+          labels: { telos.io/tenant: platform }
+        roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: telos-provisioner-tokenreview }
+        subjects:
+          - kind: ServiceAccount
+            name: "{{ provisioner_kubernetes_identity_in_cluster_sa }}"
+            namespace: "{{ provisioner_kubernetes_identity_in_cluster_namespace }}"
+
+# 빌드 CA 번들 (ADR 0033). 프로비저너 settings.ca-cert-file 과 같은 PEM 이다(scripts/lib.sh build_ca_file 과 같은 선택:
+# profile-ca 는 프로필 CA, 그 밖은 common-facts 가 만드는 build-ca-bundle.pem). 클러스터 안 프로비저너는 자기 OpenBao 토큰으로 읽는다
+- name: "빌드 CA 번들 KV: {{ provisioner_kubernetes_identity_cluster.id }}"
+  ansible.builtin.include_role:
+    name: secrets_handoff
+    tasks_from: register.yml
+  vars:
+    secrets_handoff_secret:
+      name: provisioner-ca-bundle
+      kvOnly: true
+      kvPath: platform/provisioner/ca-bundle
+      data:
+        pem: >-
+          {{ lookup('ansible.builtin.file', telos_trust_ca_file if telos_cert_issuer == 'profile-ca'
+                    else telos_state_dir ~ '/pki/build-ca-bundle.pem') }}
+  when: telos_capabilities['secrets'].enabled | default(false)

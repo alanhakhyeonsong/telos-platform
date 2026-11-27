@@ -3,6 +3,7 @@
 - 상태: 채택 (2026-11-23, 5-4 로컬 실측 P0~P7)
 - 날짜: 2026-11-23
 - 갱신: 2026-11-28, GitHub 조직 전환을 보류하고 전환이 필요할 때의 구현·이전 절차를 남겼다 ("GitHub 조직 전환 보류와 전환 절차" 절)
+- 갱신: 2026-11-28, Management 클러스터 안 실행의 신원은 [ADR 0033](0033-in-cluster-provisioner-identity.md) 이다. "클러스터 안 실행으로 바꾸면 SA 를 그대로 쓴다" 는 대상 클러스터에만 맞고, Management 는 GitOps 네임스페이스의 새 SA 와 OpenBao JWT 역할을 쓴다
 - 관계: ADR 0007(도구 설정 소유)의 "팀 단위는 프로비저너" 를 구현한다. ADR 0020(Ansible AppRole)과 같은 신원 모양을 쓴다. ADR 0012 의 GitHub App 방향을 따른다. ADR 0016 의 CI 봇 App 토큰 게시는 이 결정 범위 밖이다
 
 ## 배경

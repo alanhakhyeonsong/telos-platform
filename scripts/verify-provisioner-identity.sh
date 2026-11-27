@@ -3,6 +3,9 @@
 # 프로비저너 신원 그대로 쓴다: OpenBao AppRole telos-provisioner → KV 의 도구 계정 → 각 도구, 클러스터는 SA 토큰 kubeconfig.
 # 부작용을 남기지 않는다: OpenBao 는 sys/capabilities-self, Kubernetes 는 서버 dry-run(apply, 있는 리소스는 UPDATE 로 정책을 거친다), Harbor·Keycloak 은 조회와 거부되는 요청만.
 # 먼저: scripts/provisioner-login.sh (secret_id 래핑 파일과 프로비저너 kubeconfig 를 만든다. secret_id 는 이 스크립트가 쓴다)
+# 클러스터 안 신원 (ADR 0033, 포털이 켜진 프로필): Management SA app-platform-portal-provisioner/portal-provisioner 를 운영자 kubeconfig 의
+# 가장(--as)으로 대조하고(SA 가 아직 없어도 된다), SA 가 있으면 TokenRequest 토큰으로 OpenBao JWT 로그인까지 본다.
+# 대상 클러스터 kubeconfig(KV platform/provisioner/clusters/<id>)는 내용만 본다(사설 API 주소라 Mac 에서 닿지 않을 수 있다)
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
@@ -19,6 +22,13 @@ readonly CTX_TARGET
 readonly APP_NS="app-$TENANT-sample-app"
 readonly BUILD_NS="telos-build-$TENANT"
 readonly T="$TELOS_TARGET_ID" M="$TELOS_MGMT_ID"
+# 클러스터 안 프로비저너 (ADR 0033). 이름은 Ansible provisioner_kubernetes_identity·secrets_openbao_baseline 기본값과 같다
+readonly IC_NS="app-platform-portal-provisioner" IC_SA="portal-provisioner" LEASE="telos-provisioner-apply"
+readonly IC_USER="system:serviceaccount:$IC_NS:$IC_SA"
+readonly LOCAL_USER="system:serviceaccount:telos-portal:telos-provisioner"
+readonly BFF_USER="system:serviceaccount:app-platform-portal-api:portal-api"
+PORTAL_ON="$(yq -r '.enabled // false' "$ROOT_DIR/profiles/$TELOS_PROFILE/portal.yaml" 2>/dev/null || true)"
+readonly PORTAL_ON
 
 [[ -s "$WRAP_FILE" ]] || die "$WRAP_FILE 이 없습니다. scripts/provisioner-login.sh 를 먼저 실행하세요"
 [[ -s "$PROV_KUBECONFIG" ]] || die "$PROV_KUBECONFIG 가 없습니다. scripts/provisioner-login.sh 를 먼저 실행하세요"
@@ -32,10 +42,11 @@ expect() { # 설명 기대 실제
 }
 
 WORK="$(mktemp -d "$PROV_DIR/verify.XXXXXX")"
-OBH="$WORK/ob.hdr"; OUT="$WORK/out"
+OBH="$WORK/ob.hdr"; JWH="$WORK/jwt.hdr"; OUT="$WORK/out"
 ob_token=""
 cleanup() {
   if [[ -s "$OBH" ]]; then curl -s -o /dev/null -X POST -H @"$OBH" "$OB/v1/auth/token/revoke-self" || true; fi
+  if [[ -s "$JWH" ]]; then curl -s -o /dev/null -X POST -H @"$JWH" "$OB/v1/auth/token/revoke-self" || true; fi
   rm -rf "$WORK"; pf_close_all
 }
 trap cleanup EXIT
@@ -85,6 +96,14 @@ ob "거부 (자기 정책)" "sys/policies/acl/telos-provisioner" "deny"
 ob "거부 (서명)" "transit/sign/cosign-$TENANT" "deny"
 ob "거부 (키 내보내기)" "transit/export/signing-key/cosign-$TENANT" "deny"
 ob "거부 (secret_id 발급)" "auth/approle/role/telos-provisioner/secret-id" "deny"
+ob "거부 (자기 JWT 역할, ADR 0033)" "auth/jwt-telos-$M/role/telos-provisioner" "deny"
+if [[ "$PORTAL_ON" == "true" ]]; then
+  ob "허용 (클러스터 안 실행의 대상 클러스터 kubeconfig, ADR 0033)" "kv/data/platform/provisioner/clusters/$T" "read"
+  ob "허용 (클러스터 안 실행의 빌드 CA 번들, ADR 0033)" "kv/data/platform/provisioner/ca-bundle" "read"
+  if curl -s -H @"$OBH" "$OB/v1/kv/data/platform/provisioner/ca-bundle" | jq -r '.data.data.pem // ""' \
+      | grep -q -- '-----BEGIN CERTIFICATE-----'; then pass "빌드 CA 번들 KV: PEM 인증서"
+  else fail "빌드 CA 번들 KV: PEM 인증서가 없다 (make configure)"; fi
+fi
 
 kv() { curl -s -H @"$OBH" "$OB/v1/kv/data/platform/provisioner/$1" | jq -r ".data.data.$2 // empty"; }
 
@@ -129,7 +148,13 @@ expect "Keycloak 거부: 사용자 생성" 403 "$(kc POST /users '{"username":"t
 
 # ---------------------------------------------------------------- Kubernetes: SA 토큰 + 서버 dry-run (승인 정책까지 거치고 저장하지 않는다)
 log "== Kubernetes (SA telos-portal/telos-provisioner)"
-pk() { local ctx="$1"; shift; kubectl --kubeconfig "$PROV_KUBECONFIG" --context "$ctx" "$@"; }
+# PK_AS 가 있으면 운영자 kubeconfig 로 그 주체를 가장한다 (클러스터 안 SA 대조, 승인 정책도 가장한 username 으로 평가된다)
+PK_AS=""
+pk() {
+  local ctx="$1"; shift
+  if [[ -n "$PK_AS" ]]; then kctl "$ctx" --as "$PK_AS" "$@"
+  else kubectl --kubeconfig "$PROV_KUBECONFIG" --context "$ctx" "$@"; fi
+}
 dry() { # 설명 기대(allow|deny) 컨텍스트 YAML
   local r
   if r="$(printf '%s\n' "$4" | pk "$3" apply --dry-run=server -f - 2>&1)"; then
@@ -267,6 +292,109 @@ listener() { # 리스너이름 호스트 선택테넌트
 dry "대상 허용: Gateway 리스너 tenant-<t>" allow "$TG" "$(listener "tenant-$VT" "*.$VT.apps.$TELOS_DOMAIN" "$VT")"
 dry "대상 거부: 리스너가 다른 테넌트 라우트를 받음" deny "$TG" "$(listener "tenant-$VT" "*.$VT.apps.$TELOS_DOMAIN" "$TENANT")"
 dry "대상 거부: 테넌트가 아닌 리스너 추가" deny "$TG" "$(listener "ops" "*.ops.$TELOS_DOMAIN" "$VT")"
+
+# ---------------------------------------------------------------- 클러스터 안 신원 (ADR 0033, PI-D2~D5)
+if [[ "$PORTAL_ON" == "true" ]]; then
+  log "== 클러스터 안 신원 (SA $IC_NS/$IC_SA, 가장)"
+  PK_AS="$IC_USER"
+  # 쓰기 범위 정책 대상에 이 SA 가 없으면 정책이 걸리지 않는다(fail-open). 범위 밖 쓰기 거부가 그 대조군이다
+  can "클러스터 안 RBAC 거부: Secret 조회" no "$MG" get secrets -n telos-argocd
+  can "클러스터 안 RBAC 거부: ConfigMap 삭제" no "$MG" delete configmaps -n "$BUILD_NS"
+  dry "클러스터 안 허용: $BUILD_NS/telos-build-sources" allow "$MG" "apiVersion: v1
+kind: ConfigMap
+metadata: {name: telos-build-sources, namespace: $BUILD_NS, labels: {telos.io/managed-by: telos-provisioner}}"
+  dry "클러스터 안 거부 (쓰기 범위 정책): telos-jenkins ConfigMap" deny "$MG" "apiVersion: v1
+kind: ConfigMap
+metadata: {name: telos-build-sources, namespace: telos-jenkins}"
+  dry "클러스터 안 거부 (쓰기 범위 정책): repo-gitops ES 가 break-glass 키" deny "$MG" \
+    "$(es telos-argocd "repo-gitops-$TENANT-x" openbao-platform platform/ci-engine/break-glass)"
+  can "클러스터 안 허용: tokenreviews create (내부 API 호출자 확인)" yes "$MG" create tokenreviews.authentication.k8s.io
+  can "클러스터 안 거부: subjectaccessreviews create (auth-delegator 를 주지 않음)" no "$MG" \
+    create subjectaccessreviews.authorization.k8s.io
+  can "클러스터 안 거부: 대상 클러스터 권한 없음 (대상은 KV kubeconfig 로만)" no "$TG" create namespaces
+  PK_AS="$BFF_USER"
+  can "대조군 거부: portal-api SA 의 tokenreviews create" no "$MG" create tokenreviews.authentication.k8s.io
+  can "대조군 거부: portal-api SA 의 빌드 ConfigMap 쓰기" no "$MG" create configmaps -n "$BUILD_NS"
+
+  # Lease 권한 (두 주체). 네임스페이스와 Role·RoleBinding 은 GitOps 가 둔다(telos-gitops clusters/<mgmt>/portal).
+  # 쓰기 범위 정책은 leases 를 대상으로 하지 않는다. 아래 can-i 는 RBAC 만 보므로 정책 쪽은 Lease 서버 dry-run 으로 함께 본다
+  if kctl "$MG" get namespace "$IC_NS" >/dev/null 2>&1; then
+    for who in "$LOCAL_USER" "$IC_USER"; do
+      PK_AS="$who"; w="${who##*:}"
+      can "Lease 허용 ($w): create" yes "$MG" create leases.coordination.k8s.io -n "$IC_NS"
+      can "Lease 허용 ($w): update $LEASE" yes "$MG" update "leases.coordination.k8s.io/$LEASE" -n "$IC_NS"
+      can "Lease 거부 ($w): 다른 이름 update" no "$MG" update leases.coordination.k8s.io/telos-verify-other -n "$IC_NS"
+      can "Lease 거부 ($w): delete" no "$MG" delete "leases.coordination.k8s.io/$LEASE" -n "$IC_NS"
+      can "Lease 거부 ($w): 다른 네임스페이스 create" no "$MG" create leases.coordination.k8s.io -n telos-portal
+      # 만들기 서버 dry-run 은 승인 정책까지 거친다. create 는 이름 제한이 없어 시험 이름으로 본다 (잡혀 있는 Lease 를 건드리지 않는다)
+      if r="$(printf 'apiVersion: coordination.k8s.io/v1\nkind: Lease\nmetadata: {name: telos-verify-lease, namespace: %s}\nspec: {holderIdentity: "local:telos-verify", leaseDurationSeconds: 60}\n' "$IC_NS" \
+          | pk "$MG" create --dry-run=server -f - 2>&1)"; then pass "Lease 허용 ($w): 만들기 서버 dry-run (승인 정책 포함)"
+      else fail "Lease 허용 ($w): 만들기 서버 dry-run (${r:0:200})"; fi
+    done
+  else
+    log "건너뜀: Lease 네임스페이스 $IC_NS 가 아직 없다 (GitOps 포털 실행 바탕·portal-provisioner 앱 뒤 다시 본다)"
+  fi
+  PK_AS=""
+
+  # 대상 클러스터 kubeconfig (PI-D3): 로컬 SA 토큰, 컨텍스트 이름, 남은 기한. 토큰 값은 화면에 내지 않는다
+  (umask 077; curl -s -H @"$OBH" "$OB/v1/kv/data/platform/provisioner/clusters/$T" \
+    | jq -r '.data.data.kubeconfig // empty' > "$WORK/kc-target" || true)
+  claims="$(yq -r '.users[0].user.token // ""' "$WORK/kc-target" 2>/dev/null | python3 -c '
+import base64, json, sys
+t = sys.stdin.read().strip()
+try:
+    p = t.split(".")[1]
+    c = json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)))
+    print(c.get("sub", ""), c.get("exp", 0))
+except Exception:
+    print("")' || true)"
+  expect "대상 kubeconfig: 토큰 주체" "$LOCAL_USER" "${claims% *}"
+  expect "대상 kubeconfig: 컨텍스트" "$CTX_TARGET" "$(yq -r '.contexts[0].name // ""' "$WORK/kc-target" 2>/dev/null || true)"
+  exp="${claims##* }"; [[ "$exp" =~ ^[0-9]+$ ]] || exp=0
+  left=$(( exp - $(date +%s) ))
+  # 20일마다 회전하는 30일 토큰이라 남은 기한은 10일 이상이어야 한다 (configure 가 밀렸으면 FAIL)
+  if [[ -n "$claims" && "$left" -ge $((10 * 86400)) ]]; then pass "대상 kubeconfig: 남은 기한 $((left / 86400))일"
+  else fail "대상 kubeconfig: 남은 기한 부족 또는 읽기 실패 ($((left / 86400))일)"; fi
+  rm -f "$WORK/kc-target"
+
+  # OpenBao JWT 로그인 (PI-D2). SA 가 있어야 TokenRequest 를 받는다 (GitOps 앱 전에는 건너뛴다)
+  jwt_login() { # SA네임스페이스 SA → 토큰 헤더 파일(JWH)을 채우면 0
+    kctl "$MG" -n "$1" create token "$2" --audience openbao --duration 10m 2>/dev/null \
+      | jq -R '{role: "telos-provisioner", jwt: .}' \
+      | curl -s -X POST --data @- "$OB/v1/auth/jwt-telos-$M/login" \
+      | jq -r '.auth.client_token // empty' | { read -r t || true; [[ -n "${t:-}" ]] && (umask 077; printf 'X-Vault-Token: %s\n' "$t" > "$JWH"); }
+  }
+  if kctl "$MG" -n "$IC_NS" get serviceaccount "$IC_SA" >/dev/null 2>&1; then
+    log "== OpenBao JWT 로그인 (jwt-telos-$M, 역할 telos-provisioner)"
+    : > "$JWH"
+    jwt_login "$IC_NS" "$IC_SA" || true
+    if [[ -s "$JWH" ]]; then
+      pass "JWT 로그인 ($IC_SA)"
+      expect "JWT 토큰 정책" '["default","telos-provisioner"]' \
+        "$(curl -s -H @"$JWH" "$OB/v1/auth/token/lookup-self" | jq -c '.data.policies | sort')"
+      ttl="$(curl -s -H @"$JWH" "$OB/v1/auth/token/lookup-self" | jq -r '.data.ttl // 0')"
+      if [[ "$ttl" -gt 0 && "$ttl" -le 600 ]]; then pass "JWT 토큰 수명 ${ttl}초 (10분 이하)"; else fail "JWT 토큰 수명 (${ttl:-없음}초)"; fi
+      jkv() { curl -s -o /dev/null -w '%{http_code}' -H @"$JWH" "$OB/v1/kv/data/$1"; }
+      expect "JWT 허용: 대상 클러스터 kubeconfig KV 읽기" 200 "$(jkv "platform/provisioner/clusters/$T")"
+      expect "JWT 허용: 도구 계정 KV 읽기" 200 "$(jkv platform/provisioner/container-registry)"
+      expect "JWT 허용: 빌드 CA 번들 KV 읽기" 200 "$(jkv platform/provisioner/ca-bundle)"
+      expect "JWT 거부: 포털 KV (범위 밖)" 403 "$(jkv platform/portal/database)"
+      expect "JWT 거부: break-glass KV (범위 밖)" 403 "$(jkv platform/ci-engine/break-glass)"
+      curl -s -o /dev/null -X POST -H @"$JWH" "$OB/v1/auth/token/revoke-self" || true
+      : > "$JWH"
+    else
+      fail "JWT 로그인 ($IC_SA)"
+    fi
+    if kctl "$MG" -n app-platform-portal-api get serviceaccount portal-api >/dev/null 2>&1; then
+      jwt_login app-platform-portal-api portal-api || true
+      if [[ -s "$JWH" ]]; then fail "대조군: portal-api SA 가 telos-provisioner 역할로 로그인됨"
+      else pass "대조군 거부: portal-api SA 의 telos-provisioner 역할 로그인 (bound_subject)"; fi
+      : > "$JWH"
+    fi
+  else
+    log "건너뜀: SA $IC_NS/$IC_SA 가 아직 없다 (GitOps portal-provisioner 앱 전). JWT 로그인은 그 뒤 다시 본다"
+  fi
+fi
 
 log "== 결과: PASS $passed, FAIL $failed"
 [[ "$failed" -eq 0 ]]
