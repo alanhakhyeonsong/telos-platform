@@ -23,6 +23,18 @@ const sidebars: SidebarsConfig = {
       link: { type: 'doc', id: 'pipeline/index' },
       items: ['pipeline/onboarding', 'pipeline/build-files', 'pipeline/toolchains'],
     },
+    {
+      type: 'category',
+      label: '포털 사용 가이드',
+      link: { type: 'doc', id: 'portal/index' },
+      items: ['portal/apps', 'portal/delivery', 'portal/observe', 'portal/team', 'portal/roles'],
+    },
+    {
+      type: 'category',
+      label: '운영자 가이드',
+      link: { type: 'doc', id: 'operator/index' },
+      items: ['operator/observability'],
+    },
   ],
 };
 
