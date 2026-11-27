@@ -70,6 +70,7 @@ openssl rsa -in ~/.telos/local/secrets/github-app-telos-provisioner-local.pem -p
 
 - 플랫폼 테넌트 저장소 `telos-gitops-platform`(포털 배포 값)과 소스 `telos-portal` 도 같은 규칙이다. 테넌트 GitOps 저장소를 빼먹으면 프로비저너가 `GITOPS_REPOSITORY` 단계에서 `SCM_APP_NOT_INSTALLED` 로 멈춘다(2026-11-24).
 - 포털 App(`telos-portal-local`, 5-5)은 별개 App 이다. 저장소 연결 PR·롤백 커밋을 하므로 **테넌트 GitOps 저장소**(`telos-gitops-<tenant>`, `telos-gitops-platform`)에 설치한다. 소스 저장소에는 설치하지 않는다.
+- 포털 App 은 플랫폼 카탈로그 `telos-gitops` 에도 설치한다(2026-11-28, [ADR 0032](../adr/0032-portal-platform-catalog-pull-requests.md)). 포털 팀 등록이 `portal/register-tenant-<id>` 브랜치와 PR(`tenants/<id>.yaml`, `iam/bindings/<id>.yaml`)을 연다. 권한은 테넌트 저장소 설치와 같다(Contents·Pull requests 쓰기, Metadata 읽기). 병합은 사람이 한다(main 보호, CODEOWNERS). 빠지면 등록 요청이 503 `CATALOG_WRITE_UNAVAILABLE` 이고 테넌트 목록은 AppProject 행만 보인다.
 - `telos-platform` 에는 설치하지 않는다. 프로비저너가 할 일이 없다.
 - 설치 ID 는 적지 않아도 된다. 프로비저너가 저장소마다 조회한다.
 
