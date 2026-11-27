@@ -79,7 +79,7 @@
 | **[확정]** | 로그·트레이스·메트릭 보관 주기는 **30일**이다(§6.5). 감사 기록은 이 정책과 분리한다. |
 | **[확정]** | 클러스터 안 도구와 사용자 앱의 배포 정의는 **Helm 차트 + Git의 values** 로 둔다. 플랫폼 도구는 upstream 차트, 사용자 앱은 Telos 표준 앱 차트를 쓴다(§3.5, [ADR 0004](adr/0004-helm-as-default-packaging.md)). |
 | **[제안]** | 참조 VM 구성(§3.9), 단일 Jenkins Controller, BuildKit rootless, Kyverno 이미지 검증, ESO, 정책 기반 인가 모델(§3.13.4), 관측 스택 Prometheus·Grafana·Loki·Alloy·Tempo·Alertmanager (§6.5, ADR 0029·0030). |
-| **[미결정]** | 호스트와 Kubernetes 배포판(`nhncloud` 프로필 밖의 환경), 운영자 kubectl 직접 접근 규칙(§3.13.6), Beta·Prod 승인 규칙·취약점 차단 수치와 RTO·RPO 수치, 서비스 메시(Istio) 도입 여부(§8.2). |
+| **[미결정]** | 호스트와 Kubernetes 배포판(`nhncloud` 프로필 밖의 환경), 운영자 kubectl 직접 접근 규칙(§3.13.6), Beta·Prod 승인 규칙·취약점 차단 수치와 RTO·RPO 수치(설계안 §3.17, 클러스터 확보 전까지 구축 보류), 서비스 메시(Istio) 도입 여부(§8.2). |
 
 ---
 
@@ -1096,7 +1096,7 @@ policies: ["team-developer"]
 - k3s API 서버 OIDC는 `--kube-apiserver-arg=authentication-config=<파일>` 로 구조화 인증 설정을 넣는다. Keycloak issuer를 API 서버가 신뢰하는 CA로 열어야 한다. (라이브 미검증)
 - kubectl OIDC 는 **5단계에서 도입하지 않고 6단계 이후로 미룬다** [확정]. 이 인자는 k3d 클러스터 생성 인자(`profiles/<프로필>/k3d/*.yaml` 의 `k3s.extraArgs`)이고 인증 설정 파일 마운트까지 필요해, 넣으려면 클러스터를 다시 만들어야 한다. 그 전까지 운영자는 프로필 kubeconfig 를 쓴다.
 
-**운영자 kubectl 직접 접근 규칙 [미결정]** (Beta·Prod 등록 전에 정한다, §8.2)
+**운영자 kubectl 직접 접근 규칙 [미결정]** (Beta·Prod 등록 전에 정한다, §8.2. Beta·Prod 적용안은 §3.17.6)
 
 운영자가 kubectl 로 클러스터에 직접 접근하는 경로는 포털·GitOps 를 거치지 않으므로, OIDC 도입과 별개로 아래 항목을 규칙으로 정한다.
 
@@ -1543,6 +1543,129 @@ capabilities:
 
 ---
 
+### 3.17 Beta·Prod 확장 설계 [제안, 구축 보류]
+
+PoC·개인 프로젝트 단계라 Beta·Prod 클러스터를 확보하지 않는다 (2026-11-28 사용자 결정). 이 절은 클러스터를 확보했을 때 그대로 따라갈 아키텍처만 정해 둔다. 항목은 모두 [제안]이고, 구축을 시작할 때 이 절을 [확정]으로 바꾸고 되돌리기 어려운 선택(승인 규칙, 동기화 정책, 취약점 차단)은 ADR 로 남긴다. 그때까지 Beta·Prod 관련 시험·실측은 하지 않는다.
+
+#### 3.17.1 구성
+
+```mermaid
+flowchart LR
+    subgraph mgmt ["Management (mgmt-kr1)"]
+        Argo["Argo CD"]
+        Bao["OpenBao"]
+        Portal["Telos 포털"]
+        Obs["관측 (Prometheus, Loki, Tempo)"]
+    end
+    subgraph tenant ["테넌트 GitOps 저장소"]
+        Main["main: apps/*/envs/alpha-kr1"]
+        Protected["main: apps/*/envs/beta-kr1, prod-kr1 (PR 만)"]
+    end
+    Argo -->|"사설 주소, argocd-deployer 토큰"| Alpha["alpha-kr1 (development)"]
+    Argo -->|"사설 주소, 24h 토큰"| Beta["beta-kr1 (staging)"]
+    Argo -->|"사설 주소, 24h 토큰"| Prod["prod-kr1 (production)"]
+    Main --> Argo
+    Protected --> Argo
+    Beta -->|"Alloy, ingest.ops"| Obs
+    Prod -->|"Alloy, ingest.ops"| Obs
+    Prod -->|"ESO (JWT auth)"| Bao
+```
+
+| 항목 | Alpha (현재) | Beta [제안] | Prod [제안] |
+|---|---|---|---|
+| CLUSTER_ID / `stage` / `environment` | `alpha-kr1` / `alpha` / `development` | `beta-kr1` / `beta` / `staging` | `prod-kr1` / `prod` / `production` |
+| 클러스터 | NKS, 노드 1대 | NKS, 워커 2대 이상, 가용성 영역 2곳 | NKS, 워커 3대 이상, 가용성 영역 2곳 이상. 앱 레플리카 2 이상, PDB 필수 |
+| NHN Cloud 프로젝트 | 팀 공용 프로젝트 (ADR 0024) | Alpha 와 같은 프로젝트 가능 | 별도 프로젝트(별도 VPC 와 쿼터). 팀 자원과 섞지 않는다 |
+| K8s API 노출 | 공개 (운영자 Mac 도구 때문, N-D6) | 사설만. 운영자는 bastion 또는 VPN 경유 | 사설만. 출발지 제한, 운영자 접근은 §3.17.6 |
+| Argo CD 등록 경로 | VPC 사설 주소 | 같음 (Prod 가 별도 VPC 면 피어링 또는 사설 엔드포인트) | 같음 |
+| 등록 토큰 | 720h 수동 회전 | 24h 자동 회전(§3.3.3 6-1 목표)이 선행 조건 | 같음 |
+| 플랫폼 애드온 | `make configure` (Ansible, Argo CD 밖) | 같음. 6-1 Alpha 애드온 드리프트 점검이 같은 방식으로 적용된다 | 같음 |
+| 외부 노출 | 테넌트 리스너 Gateway, `apps.<domain>` 아래 이름과 와일드카드 인증서 | `beta.apps.<domain>` 아래 별도 이름 공간과 인증서 | 짧은 이름(`apps.<domain>`)을 Prod 에 주고 Alpha 를 `alpha.apps.<domain>` 으로 옮길지 구축 때 정한다 |
+
+- 대상 클러스터는 상태가 없다. 앱 데이터 저장소(DB)는 플랫폼 범위 밖이고 앱 팀이 관리형 서비스를 쓴다. 대상 클러스터를 잃으면 새 클러스터를 만들고 등록·프로비저닝으로 되살린다 (§3.17.7).
+- 대상 클러스터를 늘려도 Argo CD 는 Management 하나다(hub-spoke). Prod 격리가 더 필요해지면 §8.1 "클러스터마다 Argo CD" 대안을 다시 본다.
+
+#### 3.17.2 Git 쓰기와 승격
+
+```mermaid
+sequenceDiagram
+    participant Bot as "CI 봇 (GitHub App)"
+    participant Repo as "테넌트 GitOps 저장소"
+    participant Portal as "포털"
+    participant RM as "release-manager"
+    participant Appr as "승인자 (CODEOWNERS)"
+    participant Argo as "Argo CD"
+    Bot->>Repo: "alpha-kr1 values-image.yaml 직접 커밋"
+    Argo->>Argo: "Alpha 동기화, 배포 정상 확인"
+    RM->>Portal: "승격 요청 (deploy:Promote)"
+    Portal->>Repo: "같은 digest 로 beta-kr1 values-image.yaml PR"
+    Appr->>Repo: "승인, 병합"
+    Argo->>Argo: "Beta 동기화"
+    RM->>Portal: "Prod 승격 요청"
+    Portal->>Repo: "prod-kr1 PR (Beta 에서 정상이었던 digest 만)"
+    Appr->>Repo: "승인 2인, 병합 (동기화 창 안)"
+    Argo->>Argo: "Prod 동기화"
+```
+
+- 승격은 다시 빌드하지 않고 같은 digest 를 옮긴다 (§4.2 7번). 포털은 앞 환경에서 "배포 정상"으로 기록된 digest 만 승격 후보로 보여 준다. Beta 를 건너뛴 Prod 승격은 허용하지 않는다.
+- Alpha 는 봇이 `main` 에 직접 커밋하고 Beta·Prod 는 PR 만 연다 (§3.5 표). 같은 `main` 안에서 경로마다 쓰기 규칙을 나누는 수단은 아래 순서로 고른다.
+  1. **1안**: GitHub 규칙 집합(ruleset). `main` 에 PR 필수를 걸고 CI 봇만 우회 목록에 둔다. 동시에 푸시 규칙의 파일 경로 제한으로 `apps/*/envs/beta-*/**`, `apps/*/envs/prod-*/**` 직접 푸시를 막는다. CODEOWNERS 가 이 경로의 승인자를 정한다. 저장소 요금제가 푸시 규칙을 지원하는지 먼저 확인한다 (라이브 미검증).
+  2. **2안 (1안이 안 될 때)**: Beta·Prod Application 의 values 출처를 보호 브랜치 `release` 로 둔다. `release` 는 PR 병합만 받고 봇은 우회 목록에 없다. 환경 공통 `values.yaml` 이 두 브랜치에 나뉘는 비용이 있다.
+  3. 어느 안이든 게시 라이브러리(`io.telos`)도 직접 커밋 경로를 `envs/alpha-*` 로 한정해 두 겹으로 막는다.
+- 승인 규칙: Beta 는 팀 `release-manager` 1인, Prod 는 `release-manager` 1인과 플랫폼 운영자 1인. 작성자는 자기 PR 을 승인할 수 없다. 롤백 PR 도 같은 규칙이다(긴급 롤백은 §7.2 Runbook 의 break-glass 기록 뒤 운영자 1인).
+- 포털 기능: 승격(`deploy:Promote`)과 승인 대기 표시는 백로그 §6.2 에 있다. 권한은 이미 정책에 있다(§3.13.4, Prod Allow 는 `release-manager` 이상).
+
+#### 3.17.3 동기화 정책
+
+| 환경 | automated | prune | selfHeal | 동기화 창 |
+|---|---|---|---|---|
+| Alpha | 켬 | 켬 | 켬 | 없음 |
+| Beta | 켬 | 켬 | 켬 | 없음 |
+| Prod | 켬 | 끔. 삭제는 운영자가 확인 뒤 수동 동기화 | 켬 | AppProject `syncWindows` 로 평일 업무 시간만 허용, 수동 동기화는 창 밖에서도 허용 |
+
+- Prod 도 자동 동기화를 켠다. 승인은 PR 병합에서 이미 끝났고, 병합 뒤 사람이 한 번 더 누르는 단계는 감사 가치보다 배포 지연과 누락 위험이 크다고 본다.
+- Prod prune 을 끄면 지운 리소스가 남는다. 남은 리소스는 Argo CD OutOfSync(prune 대기)로 보이고 관측 알림 규칙에 "Prod prune 대기 24시간 초과"를 둔다.
+
+#### 3.17.4 공급망과 어드미션
+
+- 서명·SBOM 검증 정책(Kyverno, §3.8)은 Alpha 와 같은 정책을 그대로 Enforce 로 건다. 테넌트 검증 오브젝트는 프로비저너가 클러스터마다 만든다.
+- 취약점 차단: Harbor 의 프로젝트 단위 차단(`prevent_vul`)은 Alpha pull 까지 막으므로 쓰지 않는다. 대신 게시 단계가 Trivy 스캔 결과를 cosign 취약점 attestation 으로 붙이고, Beta·Prod 클러스터의 Kyverno 가 Critical 0 건을 요구한다. 차단 수치와 허용 목록 운영은 §8.2 행을 따른다.
+- 승격 증명(선택): Prod 정책이 "Beta 에서 배포 정상" attestation(포털이 Transit 키로 서명)을 요구하면 Git 쓰기 규칙을 우회한 digest 도 어드미션에서 막힌다. 비용(포털 서명 키, 정책 한 벌)을 보고 구축 때 정한다.
+
+#### 3.17.5 비밀값과 신원
+
+- OpenBao 는 Management 하나를 그대로 쓴다. 클러스터마다 JWT auth 마운트(`auth/jwt-telos-beta-kr1`, `auth/jwt-telos-prod-kr1`)와 테넌트 스토어를 둔다 (§3.13.7).
+- 테넌트 비밀값 경로를 환경으로 나눈다: `kv/tenants/<tenant>/<stage>/...`. Prod 경로 쓰기는 팀 `team-admin` 과 운영자만. Alpha·Beta 자격 증명으로 Prod 값을 읽을 수 없다.
+- Prod 클러스터에서 Management 로 가는 연결은 OpenBao(`openbao.ops`)와 관측 수집(`ingest.ops`) 두 경로만 연다.
+
+#### 3.17.6 운영자 접근
+
+§3.13.6 "운영자 kubectl 직접 접근 규칙"을 Beta·Prod 등록의 선행 조건으로 둔다.
+
+- 사람별 신원: NKS API 서버 OIDC(Keycloak issuer)를 쓸 수 있는지 먼저 확인한다 (라이브 미검증). 안 되면 OpenBao Kubernetes secrets engine 이 사람별 기한 있는 SA 토큰(조회 전용, 1시간)을 발급하는 방식으로 대신한다.
+- 평상시 Prod 직접 접근은 조회 전용이다. 쓰기와 cluster-admin 은 break-glass 로만 받고 사용 기록이 알림으로 남는다(6-1 감사 로그 연결).
+- 공유 관리자 kubeconfig 는 Prod 에서는 break-glass 금고(OpenBao `kv/platform/kubernetes/break-glass`)에만 둔다. 운영자 Mac 에 두지 않는다.
+
+#### 3.17.7 가용성과 복구
+
+| 항목 | Beta [제안] | Prod [제안] |
+|---|---|---|
+| RTO (대상 클러스터 전체 상실) | 8시간 | 4시간 |
+| RPO (배포 정의) | 0 (Git) | 0 (Git) |
+| RPO (Management 상태: OpenBao, PostgreSQL, Jenkins, Harbor) | 6-4 백업 주기를 따른다 | 같음. Prod 등록 전 6-4 복구 시험 통과가 선행 조건 |
+
+- 대상 클러스터 복구는 새 클러스터(Terraform) → `make configure`(애드온) → 등록 → `make provision` → Argo CD 동기화 순서다. 클러스터 백업 도구(Velero 등)는 두지 않는다. 대상 클러스터에 Git 밖 상태가 없기 때문이다.
+- Management 가 멈춰도 Prod 워크로드는 그대로 돈다(§6.6). 멈추는 것은 신규 배포와 승격뿐이다.
+- 수치는 실제 서비스 요구가 생기면 다시 정한다. 그 전에는 "HA 완료"로 표시하지 않는다(§6.6).
+
+#### 3.17.8 구축 착수 순서 (클러스터 확보 뒤)
+
+1. 이 절을 [확정]으로 바꾸고 ADR(승인 규칙, 동기화 정책, 취약점 차단) 작성.
+2. 선행 조건 확인: 6-1 토큰 24h 자동 회전, 6-1 애드온 드리프트 점검, 6-4 복구 시험, 운영자 접근 규칙(§3.17.6).
+3. Terraform 에 `beta-kr1`(그리고 `prod-kr1`) 추가, 인벤토리에 `stage`·`environment` 기입, `make lint` 로 포털 환경 목록 대조.
+4. 테넌트 저장소 규칙 집합·CODEOWNERS(§3.17.2) 적용, 봇 직접 푸시 거부를 대조군과 함께 시험.
+5. 포털 승격 기능(백로그 §6.2) 구현, 승격 → 승인 → 동기화 시나리오를 verify 스크립트로 묶는다.
+
 ## 4) 동작 흐름 (Flow)
 
 ### 4.1 CI/CD 시퀀스
@@ -1631,8 +1754,8 @@ spec:
 | 환경 | automated | prune | selfHeal | 상태 |
 |---|---|---|---|---|
 | Alpha | 켬 | 켬 | 켬 | [제안] |
-| Beta | 켬 | 켬 | 켬 | [미결정] |
-| Prod | [미결정] | 끔 (삭제는 수동 확인) | 켬 | [미결정] |
+| Beta | 켬 | 켬 | 켬 | [제안] (§3.17.3, 구축 보류) |
+| Prod | 켬 (평일 업무 시간 동기화 창) | 끔 (삭제는 수동 확인) | 켬 | [제안] (§3.17.3, 구축 보류) |
 
 ---
 
@@ -2008,9 +2131,9 @@ kubectl --context telos-<profile>-alpha -n app-<tenant>-<app> get pods \
 | 대상 환경 호스트·배포판 (`nhncloud` 밖의 환경, `nhncloud` 는 ADR 0024 로 NKS 확정) | 빠른 로컬 검증은 k3d·kind, VM 참조 구성은 k3s, 노드·CNI 운영까지 직접 맡으면 kubeadm, 클라우드는 관리형(EKS 등). 실제 배포 대상이 정해지면 그 환경의 운영 주체·네트워크·스토리지에 맞춘다 |
 | Terraform 원격 백엔드 | `nhncloud` 는 로컬 state(`$HOME/.telos/nhncloud/terraform/`)로 시작하고, IaC 계정으로 바꿀 때 NHN Object Storage(버저닝)로 옮긴다 (ADR 0024). 잠금 지원은 그때 확인한다 |
 | Harbor 저장소와 볼륨 | 저장 이미지 수, 백업 공간, 노드 이동 필요성으로 StorageClass와 이미지 저장소(볼륨 또는 S3 호환 저장소)를 정한다 |
-| Beta·Prod 취약점 차단 수치 | 스캐너(Trivy) 별도 구축 후, 6-5. 차단 심각도 Critical 을 출발점으로 기반 이미지 CVE 로 배포가 막히는 빈도와 허용 목록 운영 부담을 본다 |
+| Beta·Prod 취약점 차단 수치 | 구축 보류(§3.17). 수단은 취약점 attestation + Kyverno(§3.17.4) [제안]. 차단 심각도 Critical 을 출발점으로 기반 이미지 CVE 로 배포가 막히는 빈도와 허용 목록 운영 부담을 본다 |
 | 운영자 kubectl 직접 접근 규칙 | §3.13.6 표. 기본 조회 전용, 권한 상승은 break-glass, 사람별 신원과 감사. kubectl OIDC 도입(6단계 이후)과 Beta·Prod 등록 전에 정한다 |
 | 선택 역할의 구현체 | `package-repository`(Nexus 에디션 상한), `code-quality`(SonarQube 에디션) 채택 여부와 시점 (§3.16.4) |
-| 환경별 승인 | Beta·Prod 보호 브랜치 승인자, Prod 자동 동기화·prune 허용 여부. 기준은 배포 속도, 변경 감사, 장애 영향 범위 |
-| 동시 빌드·가용성 | 대표 프로젝트의 빌드 시간과 자원 피크로 동시 실행 한도 결정. Beta·Prod는 RTO·RPO 수치부터 정하고 제어 평면·워커·저장소 중복성을 산정 |
+| 환경별 승인 | Beta·Prod 보호 브랜치 승인자, Prod 자동 동기화·prune 허용 여부. 기준은 배포 속도, 변경 감사, 장애 영향 범위. 적용안은 §3.17.2·§3.17.3 [제안], 클러스터 확보 때 확정 |
+| 동시 빌드·가용성 | 대표 프로젝트의 빌드 시간과 자원 피크로 동시 실행 한도 결정. Beta·Prod는 RTO·RPO 수치부터 정하고 제어 평면·워커·저장소 중복성을 산정. 출발 수치는 §3.17.7 [제안] |
 | 서비스 메시 (Istio) | 지금은 도입하지 않는다. 첫 워크로드가 상태 없는 서비스 하나이고, 서비스 간 통신 제한은 NetworkPolicy로 이미 집행된다(1단계 검증). 도입 조건: Beta·Prod 등록 시 서비스 간 mTLS 의무화나 트래픽 비율 카나리가 요구사항이 될 때. 도입한다면 대상 클러스터에만 ambient 모드로 넣고, Management(CI)에는 넣지 않는다(sidecar가 Agent Pod 종료를 막을 위험). 대비로 Ingress는 Gateway API 구현체로 고르고, 카나리만 필요하면 Argo Rollouts를 먼저 검토한다 |
