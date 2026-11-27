@@ -1,0 +1,6 @@
+# nhncloud 프로필 포털 화면 확인용 시험 사용자 (2026-11-27 결정, 포털 관측 계획 P5 화면 확인과 A0 회귀).
+# 로컬 test-users.yaml 과 같은 방식이고, 샘플 테넌트 developer 하나만 둔다 (팀 안 역할은 telos-gitops iam/bindings/team-sample.yaml).
+# sso.telos-srep.cloud 는 공개 이름이므로 확인이 끝나면 이 파일에서 빼고 Keycloak 에서 사용자를 끈다.
+# 비밀번호는 처음 만들 때 $TELOS_STATE_DIR/secrets/keycloak-user-<username> (0600)에 둔다
+users:
+  - { username: sample-dev, groups: [tenant-team-sample] }

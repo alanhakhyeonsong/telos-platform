@@ -148,7 +148,7 @@
       {{ lookup('ansible.builtin.file', telos_profile_dir ~ '/provisioner.yaml', errors='ignore')
          | default('', true) | from_yaml | default({}, true) }}
 
-- name: 포털 권한 시험 사용자 (profiles/<프로필>/test-users.yaml, 5-5 P3, 로컬 프로필만)
+- name: 포털 권한 시험 사용자 (profiles/<프로필>/test-users.yaml, 5-5 P3. nhncloud 는 sample-dev 만)
   ansible.builtin.set_fact:
     telos_test_users: >-
       {{ (lookup('ansible.builtin.file', telos_profile_dir ~ '/test-users.yaml', errors='ignore')
