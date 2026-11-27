@@ -6,14 +6,18 @@
 #   id          CLUSTER_ID (RFC 1123 라벨)
 #   k3d         k3d 클러스터 이름. 컨텍스트 이름은 telos-<profile>-<id> 로 바꿔 쓴다 (design.md §3.9.3)
 #   role        management | target
-#   environment 대상 클러스터의 환경 (management 는 none)
+#   environment 대상 클러스터의 환경 등급 (management 는 none). Argo CD 클러스터 라벨 telos.io/environment
+#   stage       논리 환경 mgmt | alpha | beta | prod (ADR 0031). 권한 정책(TRN)의 환경 자리다. management 는 mgmt.
+#               포털 설정 telos.portal.environments 와 같아야 한다 (make lint)
 profile: local
 clusters:
   - id: mgmt
     k3d: mgmt
     role: management
     environment: none
+    stage: mgmt
   - id: alpha
     k3d: alpha
     role: target
     environment: development
+    stage: alpha

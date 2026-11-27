@@ -7,7 +7,9 @@
 #   id          CLUSTER_ID (RFC 1123 라벨)
 #   nks         NKS 클러스터 이름과 Terraform env. 컨텍스트 이름은 telos-<profile>-<id> 로 바꿔 쓴다 (design.md §3.9.3)
 #   role        management | target
-#   environment 대상 클러스터의 환경 (management 는 none)
+#   environment 대상 클러스터의 환경 등급 (management 는 none). Argo CD 클러스터 라벨 telos.io/environment
+#   stage       논리 환경 mgmt | alpha | beta | prod (ADR 0031). 권한 정책(TRN)의 환경 자리다. management 는 mgmt.
+#               포털 설정 telos.portal.environments 와 같아야 한다 (make lint)
 #   api         K8s API 노출 (public | private). private 은 같은 VPC 안(mgmt-kr1 의 Argo CD)에서만 닿는다
 #   nodeRoles   노드그룹(magnum.openstack.org/nodegroup 라벨)별 역할 라벨·테인트. 부트스트랩(cluster_baseline)이 멱등으로 건다.
 #               NKS 는 노드 교체·증설 때 라벨을 다시 붙이지 않으므로 그 뒤에는 make bootstrap 을 다시 실행한다
@@ -27,6 +29,7 @@ clusters:
     nks: telos-mgmt-kr1
     role: management
     environment: none
+    stage: mgmt
     api: public
     nodeRoles:
       - nodegroup: default-worker
@@ -47,5 +50,6 @@ clusters:
     nks: telos-alpha-kr1
     role: target
     environment: development
+    stage: alpha
     api: public
     storageClass: *cinder

@@ -133,6 +133,7 @@ lint:
 	@$(SHELLCHECK) -x -P SCRIPTDIR $(SCRIPTS) profiles/local/env.sh profiles/nhncloud/env.sh
 	@cd ansible && ../$(VENV)/bin/ansible-lint -q playbooks roles
 	@$(VENV)/bin/python scripts/tests/test-bootstrap-phases.py
+	@$(VENV)/bin/python scripts/tests/test-stage-map.py
 	@echo "lint OK"
 
 chart-publish:

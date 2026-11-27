@@ -141,6 +141,7 @@ flowchart LR
 - 이 값은 kubeconfig 컨텍스트 이름, API 주소, DNS 이름에서 유추하지 않는다. 클러스터 생성 시 인벤토리에 적고 그 값을 그대로 쓴다.
 - 클러스터를 새로 만들면 새 ID를 받는다. 같은 ID를 재사용하려면 이전 클러스터의 폐기를 먼저 끝낸다.
 - Argo CD 클러스터 Secret의 `name`과 라벨에 같은 ID를 쓴다. 나중에 ApplicationSet cluster generator가 이 라벨로 대상을 고른다.
+- 클러스터마다 **논리 환경 `stage`**(`mgmt`, `alpha`, `beta`, `prod`)를 인벤토리에 함께 적는다. 권한 정책(TRN, §3.13.4)은 `CLUSTER_ID` 가 아니라 이 값을 쓴다. 클러스터를 다시 만들어 ID 가 바뀌어도 정책은 그대로다. 기존 `environment`(development, none)는 환경 등급으로 남긴다. [확정] ([ADR 0031](adr/0031-trn-logical-environment.md))
 
 ```yaml
 # Argo CD 클러스터 등록 Secret (Management, telos-argocd 네임스페이스)
@@ -689,8 +690,10 @@ flowchart LR
     API -->|"읽기"| Argo["Argo CD API"]
     API -->|"읽기"| Har["Harbor API"]
     API -->|"읽기 전용"| K8s["대상 클러스터 API"]
+    API -->|"팀 범위 고정 질의 (읽기)"| Obs[("Prometheus, Loki, Tempo")]
     Jen -.->|"빌드 이벤트 webhook"| API
     Argo -.->|"sync 이벤트 (notifications)"| API
+    AM["Alertmanager"] -.->|"알림 webhook"| API
 ```
 
 **배포 기록(Delivery Record)** 은 포털의 핵심 데이터다. 커밋 하나가 한 환경에 닿기까지를 한 행으로 추적한다. 키는 (팀, 앱, 환경, 소스 커밋 SHA)다(5-5 P4, 같은 커밋을 승격하면 환경마다 행이 따로 생긴다).
@@ -707,9 +710,13 @@ flowchart LR
 상태는 앞으로만 간다. 뒤 단계로만 가고, 같은 단계에서는 실패에서 다른 결과로만 간다. 이벤트가 유실되거나 순서가 바뀔 수 있으므로, 포털은 이벤트만 믿지 않고 주기적으로(기본 60초) Argo CD·Jenkins·GitOps 저장소를 조회해 기록을 맞춘다. 이벤트는 빠른 갱신용이고, 조회 결과가 정답이다. 조회는 도구마다 따로인 포털 조회 계정을 쓴다(§3.11.4). [확정] (5-5 P4, 2026-11-24 로컬 프로필 실측: 기록 없이 조회만으로 현재 배포 커밋 `DEPLOYED`, 되돌려진 커밋 `SUPERSEDED`, 두 번째 조회 변경 0)
 
 - 도구 이벤트(Jenkins 빌드, Argo CD notifications)는 `POST /hooks/delivery/{ci-engine|gitops-cd}` 로 받는다. 출처마다 따로인 토큰(`Authorization: Bearer`, OpenBao `kv/platform/portal/webhook/<출처>`)으로 인증하고, 세션·CSRF 가 없다. 이벤트 본문의 상태는 쓰지 않는다. 상태가 앞으로만 가므로 꾸민 이벤트를 반영하면 잘못된 상태가 영구히 남기 때문이다. 이벤트는 "이 앱을 지금 다시 조회하라"는 신호이고, 대상은 Job 경로(`<tenant>/<app>/<branch>`)와 Application 이름에서 다시 계산해 Argo CD 에서 확인한다. 토큰이 새도 조회 호출만 는다. [확정] (5-5 P4, 발신 쪽 연결은 포털 클러스터 주소가 생기는 P7)
-- 롤백(`deploy:Rollback`)은 대상 배포가 처음 GitOps 에 반영된 리비전의 `values-image.yaml` 을 그대로 되살린다(digest 와 `trace.sourceSha` 가 함께 맞는다). CI 자동 배포 환경(Alpha)은 기본 브랜치에 바로 커밋하고, 그 밖의 환경은 PR 이다. 커밋 메시지·PR 본문에 요청 추적 ID 와 사용자가 남는다. 대상은 기본으로 바로 이전 `DEPLOYED` 이고 지정할 수 있다. 없으면 409 다. 지금 배포 중인 커밋은 동기화 관찰이 가장 최근인 `DEPLOYED` 기록이다(롤백으로 되돌아온 기록은 동기화 정보만 새로 한다) [확정] (5-5 P5e, GitHub 쓰기는 라이브 미검증)
+- 롤백(`deploy:Rollback`)은 대상 배포가 처음 GitOps 에 반영된 리비전의 `values-image.yaml` 을 그대로 되살린다(digest 와 `trace.sourceSha` 가 함께 맞는다). 테넌트의 자동 배포 환경(아래, 사용자 앱은 Alpha, platform 은 Management)은 기본 브랜치에 바로 커밋하고, 그 밖의 환경은 PR 이다. 커밋 메시지·PR 본문에 요청 추적 ID 와 사용자가 남는다. 대상은 기본으로 바로 이전 `DEPLOYED` 이고 지정할 수 있다. 없으면 409 다. 지금 배포 중인 커밋은 동기화 관찰이 가장 최근인 `DEPLOYED` 기록이다(롤백으로 되돌아온 기록은 동기화 정보만 새로 한다) [확정] (5-5 P5e, GitHub 쓰기는 라이브 미검증)
 - 저장소 연결(`repo:Connect`, `team-admin`)은 팀 GitOps 저장소에 `apps/<app>/`(`app.yaml`, `values.yaml`, 환경별 `values.yaml`) 를 커밋 하나로 만든 브랜치 `telos/connect/<app>` 와 PR 을 연다. 팀 GitOps 저장소와 고를 수 있는 환경은 Argo CD 테넌트 프로젝트 `tenant-<id>` 의 `sourceRepos`(GitHub 주소 하나)와 `destinations` 에서 읽는다(포털은 플랫폼 카탈로그를 읽지 않는다). 첫 환경이 CI 자동 배포 대상이다. 앱 이름은 RFC 1123, 40자 이하, `app-<tenant>-<app>` 63자 이하다. 앱이 이미 있거나 연결 PR 이 열려 있으면 409 다. 병합 뒤에는 팀 관리자가 `POST /api/teams/{team}/apps/{app}/reconcile` 로 프로비저너 앱 대조를 적용한다(실패는 실패 단계 코드). 연결 상태(`PULL_REQUEST_OPEN`·`PULL_REQUEST_CLOSED`·`WAITING_RECONCILE`·`READY`)는 저장하지 않고 PR·앱 정의·Argo CD 앱·CI Job 을 그때 읽는다. 저장소 생성과 프로비저너 App 설치는 사람이 한다(ADR 0022) [확정] (5-5 P5f, GitHub 쓰기는 라이브 미검증)
 - 운영 영역(`platform:*`, 운영자 전용)은 테넌트 목록과 대조 실행이다. 테넌트 목록(`GET /api/platform/tenants`, `platform:Read`)은 Argo CD 테넌트 프로젝트 `tenant-<id>` 에서 팀 GitOps 저장소·환경을, 테넌트 앱에서 앱 수를 읽는다. 포털 조회 계정만 써서 프로비저너 없이도 돈다(GitOps 저장소가 없는 테넌트 `platform` 은 프로젝트가 없어 목록에 없다). 대조 실행(`POST /api/platform/tenants/{tenant}/reconcile`, `.../apps/{app}/reconcile`, `/api/platform/reconcile`, `platform:Reconcile`)은 관리 API 와 같은 유스케이스를 인가 뒤 부른다(D2). 기본은 드라이런이고 `dryRun=false` 일 때만 적용하며, 응답은 관리 API 와 같은 대조 보고서다(실패가 있으면 422). 적용은 포털 실행 하나에서 한 번에 하나다(겹치면 409 `RECONCILE_IN_PROGRESS`, 팀 관리자 앱 대조도 같다). 리소스는 `trn:telos:mgmt:*:platform/tenants` 다. 프로비저너는 머신 신원이 있는 실행에서만 켜진다. 로컬은 `make portal-dev PROVISIONER=true` 이고, 이때 인증 없는 관리 API(`/internal/provisioner`)는 열지 않는다(`make provision` 전용). Management 배포의 프로비저너 신원은 6단계다 [확정] (5-5 P5g, 포털 조회 계정의 프로젝트 목록 API 와 PROVISIONER=true 실행은 라이브 미검증)
+- 자동 배포 환경은 테넌트마다 다르다: 테넌트 카탈로그 `deploy.targetClusters` 에서 이 프로필이 아는 첫 항목(platform 은 Management, 그 밖은 Alpha). 주기 조회, 웹훅 대상 재계산, 롤백 분기(즉시 커밋 또는 PR)가 같은 판정을 쓴다. `targetClusters` 가 없으면 프로필 기본값이다. [제안] (계획 `portal-observe-mgmt-delivery` A1, 라이브 미검증)
+- 배포 시각 `deployed_at` 은 기록이 처음 `DEPLOYED` 가 된 시각이고 재동기화로 바뀌지 않는다. 배포 전후 관측 비교(§6.5 포털 조회)의 기준이다. [제안] (라이브 미검증)
+- 이벤트 발신: Argo CD notifications 는 테넌트 앱(`app-*`)만 구독해 동기화 성공·실패·Degraded 를 클러스터 안 Service 주소로 보낸다. Jenkins 는 공유 라이브러리 마지막 단계에서 Job 경로·빌드 번호만 보내고, 실패해도 빌드 결과를 바꾸지 않는다. 이벤트는 지연을 줄일 뿐이고 정답은 주기 조회다. [제안] (라이브 미검증)
+- 알림 수신: Alertmanager 가 `POST /hooks/observe/alertmanager`(출처 토큰 `observe-alertmanager`)로 보낸다. 배포 이벤트와 달리 알림은 본문이 원본이라 저장한다. 본문 256 KiB 상한, `fingerprint`+`startsAt` 멱등 upsert, 라벨 허용 목록(`alertname`, `severity`, `cluster`, `namespace`, `job`, `pod`)과 `summary` 만, 30일 보관. `namespace` 가 `app-<team>-<app>` 이고 카탈로그에 있는 앱이면 앱 알림, 아니면 플랫폼 알림(운영 화면). [제안] (라이브 미검증)
 - 보관은 처음 본 시각 기준 1년이다. 앱·환경마다 최근 `DEPLOYED` 10개는 롤백 대상이라 기간과 관계없이 남긴다. Harbor 보존 규칙(§3.7)의 N 은 이보다 작지 않아야 한다. 하루 한 번 지운다 [확정] (2026-11-24 사용자 결정)
 
 #### 3.11.4 권한 모델
@@ -891,7 +898,12 @@ sequenceDiagram
 
 #### 3.13.4 정책 모델
 
-리소스 이름(TRN)은 `trn:telos:<CLUSTER_ID>:<team>:<type>/<name>` 이다. 클러스터 부분은 인벤토리의 `CLUSTER_ID`(§3.3.1)를 그대로 쓴다. [제안]
+리소스 이름(TRN)은 `trn:telos:<논리 환경>:<team>:<type>/<name>` 이다. [확정] ([ADR 0031](adr/0031-trn-logical-environment.md), 2026-11-27)
+
+- 논리 환경은 고정 어휘 `mgmt`, `alpha`, `beta`, `prod` 다. 원본은 인벤토리 클러스터 항목의 `stage` 다(§3.3.1). 한 논리 환경에 클러스터가 여럿일 수 있다.
+- `CLUSTER_ID` 는 물리 식별(배포 기록, 포털 API 경로 `environments/{environment}`, 관측 `cluster` 라벨, 컨텍스트, 배포 태그)에만 쓴다. 포털은 TRN 을 만들 때만 설정 대응표 `telos.portal.environments`(`CLUSTER_ID` → 논리 환경)로 바꾸고, 대응표에 없는 클러스터는 `ENVIRONMENT_NOT_FOUND` 다. TRN 조합은 포털 BE 한 곳이고 FE 는 API 가 준 값을 쓴다.
+- 정책의 환경 부분은 논리 환경 어휘와 `*` 만 쓴다. 어휘 밖 값이 있는 정책 문서는 적재하지 않는다. 대응표와 인벤토리 `stage` 는 `make lint` 가 대조한다.
+- 이 절과 §3.13.5 의 `<env>` 는 논리 환경이다.
 
 | 제품 | 액션 | 포털 API가 실제로 하는 일 |
 |---|---|---|
@@ -937,7 +949,7 @@ policies: ["team-developer"]
 |---|---|
 | `viewer` | 팀 리소스 `*:Read` (`iam:Read`, `console:Read` 포함) |
 | `developer` | `viewer` + 위 예시. 빌드, Alpha·Beta 롤백, 런타임 로그·관측 조회 |
-| `release-manager` | `developer` + `deploy:Promote`, Prod `deploy:Rollback` (Beta·Prod 는 PR 생성까지. 병합은 보호 브랜치 승인자) (2026-11-23 결정) |
+| `release-manager` | `developer` + `deploy:Promote`, Prod `deploy:Rollback` (Beta·Prod 는 PR 생성까지. 병합은 보호 브랜치 승인자) (2026-11-23 결정), Management `deploy:Rollback` (플랫폼 테넌트의 자동 배포 환경이라 즉시 커밋, 2026-11-27) |
 | `team-admin` | `release-manager` + `iam:ManageBinding` (자기 팀 그룹 안에서만), `repo:Connect` (2026-11-23 결정) |
 | `platform-operator` | `platform:*`. 사용자 앱 배포 권한과는 분리한다. 아래 계층에 들지 않는다 |
 
@@ -975,7 +987,7 @@ policies: ["team-developer"]
 | 저장소 연결 (팀 메뉴) | `repo:Connect` | `trn:telos:mgmt:<team>:app/*` | 연결 요청 (`repo:Connect`). 결과는 GitOps PR 과 프로비저너 대조다 |
 | 구성원 (팀 메뉴) | `iam:Read` | `trn:telos:*:<team>:iam/*` (타입 이름 `iam`, 2026-11-23 결정). 조회 API 는 `trn:telos:mgmt:<team>:iam/members` 로 판정한다 | 구성원 변경 PR (`iam:ManageBinding`, 아직 없음) |
 | 산출물·품질 (앱 상세 탭) | 테넌트에 선택 역할(`package-repository`, `code-quality`)이 켜져 있고 `artifact:Read`·`quality:Read` 허용 (§3.16) | `trn:telos:mgmt:<team>:app/<app>` | 게시 계정 발급 (`artifact:Publish`) |
-| 관측 (앱 상세 탭) | `observe:*` 중 하나 | `trn:telos:<env>:<team>:app/<app>` | 6단계. MVP 에서는 메뉴를 만들지 않는다 |
+| 관측 (앱 상세 탭) | `observe:*` 중 하나 | `trn:telos:<env>:<team>:app/<app>` | 지표 패널·알림 (`observe:ReadMetrics`), 로그 검색 (`observe:ReadLogs`), 트레이스 (`observe:ReadTraces`). 배포 기록 상세의 배포 전후 비교는 `observe:ReadMetrics` + `deploy:Read`. viewer 는 `observe:ReadMetrics` 만 (로그·트레이스에 요청 본문·개인정보가 들 수 있다, 2026-11-26 결정). 조회 대상이 아닌 환경은 탭 비활성과 사유 [제안] |
 | 운영 (최상위, 별도 영역) | `platform:*` | `trn:telos:*:*:platform/*` (타입 이름 `platform`, 2026-11-23 결정) | 테넌트 목록과 대조 실행(프로비저너), 클러스터 등록. 사용자 앱 버튼과 섞지 않는다 |
 
 **버튼별 리소스와 환경 범위**
@@ -996,7 +1008,7 @@ policies: ["team-developer"]
 |---|---|---|---|---|---|
 | `repo:Read`, `build:Read`, `deploy:Read`, `image:Read`, `runtime:Read` | 허용 | 허용 | 허용 | 허용 | 아니오 |
 | `build:Run`, `build:Cancel` | 아니오 | 허용 | 허용 | 허용 | 아니오 |
-| `deploy:Rollback` | 아니오 | Alpha·Beta 허용, Prod 없음 | Alpha·Beta·Prod 허용 (Beta·Prod 는 PR 까지) | `release-manager` 와 같음 | 아니오 |
+| `deploy:Rollback` | 아니오 | Alpha·Beta 허용, Prod 없음 | Alpha·Beta·Prod·Management 허용 (Beta·Prod 는 PR 까지, Management 는 platform 테넌트만 배포된다) | `release-manager` 와 같음 | 아니오 |
 | `deploy:Promote` | 아니오 | 아니오 | 허용 (PR 까지) | 허용 (PR 까지) | 아니오 |
 | `runtime:ReadLogs` | 아니오 | 허용 | 허용 | 허용 | 아니오 |
 | `repo:Connect` | 아니오 | 아니오 | 아니오 | 허용 | 아니오 |
@@ -1840,9 +1852,24 @@ Prometheus 3.x, Loki 3.x, Tempo 모두 OTLP를 직접 받으므로 위 스택은
 | 알림 규칙 | 앱 골든 시그널(오류율, p95 지연, 재시작), 플랫폼(Argo CD 동기화 실패·지연, 클러스터 연결, 빌드 대기열, 토큰 만료) |
 | 제외 | Argo CD notifications(수신처가 포털 웹훅), OTel Operator·Java 에이전트, Grafana `developer-viewer` 폴더 |
 
-요청 → 빌드 → 배포 추적의 출처: 샘플 앱(Micrometer OTLP·Tracing, 관측 2차), Jenkins(OpenTelemetry 플러그인, 관측 2차), 포털 API(OTel SDK, 포털 관측 작업 때, 라이브 미검증), Argo CD(OTLP 트레이스 내보내기, 미정).
+요청 → 빌드 → 배포 추적의 출처: 샘플 앱(Micrometer OTLP·Tracing, 관측 2차), Jenkins(OpenTelemetry 플러그인, 관측 2차), 포털 API(Boot OTel 스타터, 포털 관측 작업 때. 응답 `traceId` 가 이 트레이스 ID 다, ADR 0023 갱신, 라이브 미검증), Argo CD(OTLP 트레이스 내보내기, 미정).
 
 로컬 프로필(24 GB Mac)에서는 관측 스택을 Harbor·빌드와 동시에 올리지 않는다. 6단계 시점 실측으로 Docker 메모리 증설 여부를 정한다.
+
+#### 포털 조회 규칙 [제안] (계획 `portal-observe-mgmt-delivery`, 라이브 미검증)
+
+개발자의 관측 주 경로는 포털이다. 포털 API(`observe` 모듈)가 관측 백엔드를 대신 조회하고, 브라우저는 백엔드에 직접 붙지 않는다.
+
+| 항목 | 규칙 |
+|---|---|
+| 범위 | 서버가 범위 라벨 `cluster="<CLUSTER_ID>"`, `namespace="app-<team>-<app>"` 를 붙인다. 인가는 TRN `trn:telos:<논리 환경>:<team>:app/<app>` (§3.13.4) |
+| 질의 | 포털이 정해 둔 패널·질의 템플릿과 검사된 매개변수(기간, Pod 이름, 수준, 키워드, traceId)만 받는다. 임의 PromQL·LogQL·TraceQL 은 받지 않는다. 키워드·Pod 이름은 이스케이프해 값으로만 넣는다 |
+| 기간 | 한 번에 최대 7일, 보관(30일) 밖은 거부. step 은 서버가 점 수 상한으로 정한다 |
+| 상한 | 로그 한 번에 500줄, 줄 8 KiB. 도구별 동시 상한과 타임아웃, 실패는 그 패널만 실패(502) |
+| 저장 | 로그 본문·트레이스는 포털 DB 에 저장하지 않는다. 결과 캐시는 메모리 30초. 알림은 저장(§3.11.3) |
+| 감사 | 조회마다 사용자, 액션, TRN, 기간 |
+| 백엔드 접근 | 클러스터 안 Service 주소. `telos-observability` 인입은 NetworkPolicy 로 포털, Grafana, 수집기, 관측 구성 요소 사이만 허용한다(팀 범위 우회 방지) |
+| 끄기 | 관측 조회는 기능 플래그로 배포·런타임 조회와 따로 끈다 |
 
 ### 6.6 관리 평면 장애 원칙
 
