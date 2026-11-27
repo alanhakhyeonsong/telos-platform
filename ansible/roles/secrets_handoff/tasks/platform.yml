@@ -89,14 +89,14 @@
   when: telos_portal.enabled | default(false) and telos_capabilities['identity'].enabled | default(false)
   no_log: true
 
-# 포털 배포 이벤트 수신 토큰 (5-5 P4, design.md §3.11.3). 출처(Jenkins, Argo CD notifications)마다 따로다.
+# 포털 이벤트 수신 토큰 (5-5 P4, design.md §3.11.3). 출처(Jenkins, Argo CD notifications, Alertmanager)마다 따로다.
 # 이벤트는 "이 앱을 다시 조회하라"는 신호로만 쓰므로, 토큰이 새도 기록을 꾸밀 수는 없고 조회 호출만 는다
 - name: 포털 배포 이벤트 수신 토큰 (없으면 생성)
   ansible.builtin.set_fact:
     secrets_handoff_portal_webhook: >-
       {{ (secrets_handoff_portal_webhook | default({})) | combine({item: lookup('ansible.builtin.password',
            telos_state_dir ~ '/secrets/portal-webhook-' ~ item, length=48, chars=['ascii_letters', 'digits'])}) }}
-  loop: [ci-engine, gitops-cd]
+  loop: [ci-engine, gitops-cd, alerting]
   when: telos_portal.enabled | default(false)
   no_log: true
 
@@ -104,7 +104,7 @@
   ansible.builtin.file:
     path: "{{ telos_state_dir }}/secrets/portal-webhook-{{ item }}"
     mode: "0600"
-  loop: [ci-engine, gitops-cd]
+  loop: [ci-engine, gitops-cd, alerting]
   when: telos_portal.enabled | default(false)
 
 - name: 포털 배포 이벤트 수신 토큰 이관 등록 (KV 만)
@@ -112,7 +112,7 @@
     secrets_handoff_queue: >-
       {{ secrets_handoff_queue + [{'name': 'portal-webhook-' ~ item, 'kvOnly': true, 'kvPath': 'platform/portal/webhook/' ~ item,
                                    'data': {'token': secrets_handoff_portal_webhook[item]}}] }}
-  loop: [ci-engine, gitops-cd]
+  loop: [ci-engine, gitops-cd, alerting]
   when: telos_portal.enabled | default(false)
   no_log: true
 

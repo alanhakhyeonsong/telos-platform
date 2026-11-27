@@ -173,6 +173,8 @@ def call(Map cfg = [:]) {
           }
           echo "source sha ${env.SOURCE_SHA}, branch ${env.BRANCH_SLUG}, image tag ${env.IMAGE_TAG}"
           echo io.telos.Gate.describe()
+          // 포털 배포 기록이 빌드 시작을 바로 보게 한다 (B2). 실패해도 빌드는 계속한다
+          echo "portal event: ${io.telos.PortalEvents.notifyBuild()}"
         }
       }
       stage('Test') {
@@ -310,6 +312,13 @@ def call(Map cfg = [:]) {
             }
           }
         }
+      }
+    }
+    // 빌드 끝(성공·실패 모두)을 포털에 알린다 (B2). 이 시점의 Jenkins 는 아직 building 이라 결과는 포털 주기 조회·Argo CD 이벤트가 맞춘다.
+    // GitOps 반영(Publish)은 이미 끝났으므로 포털이 GITOPS_APPLIED 를 바로 본다
+    post {
+      always {
+        echo "portal event: ${io.telos.PortalEvents.notifyBuild()}"
       }
     }
   }

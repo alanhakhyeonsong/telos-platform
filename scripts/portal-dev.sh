@@ -141,6 +141,7 @@ kv_to_file platform/portal/container-registry/read password telos.portal.deliver
 # 도구 이벤트 수신 토큰 (5-5 P4). 출처마다 따로다. 로컬 개발에서는 운영자가 curl 로 이벤트를 흉내 낼 때 쓴다
 kv_to_file platform/portal/webhook/ci-engine token telos.portal.hooks.ci-engine-token
 kv_to_file platform/portal/webhook/gitops-cd token telos.portal.hooks.gitops-cd-token
+kv_to_file platform/portal/webhook/alerting token telos.portal.hooks.alerting-token
 curl -s -o /dev/null -X POST -H @"$WORK/ob.hdr" "$OB/v1/auth/token/revoke-self" || true
 rm -f "$WORK/ob.hdr"
 

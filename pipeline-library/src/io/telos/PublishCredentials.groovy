@@ -65,6 +65,16 @@ class PublishCredentials implements Serializable {
     return Secret.fromString(key.endsWith('\n') ? key : key + '\n')
   }
 
+  /**
+   * 포털 빌드 이벤트 수신 토큰 (kv platform/portal/webhook/ci-engine, 계획 portal-observe-mgmt-delivery B2).
+   * 보호 브랜치 빌드만 읽는다. 값은 PortalEvents 가 Controller 에서 HTTP 헤더로만 쓰고 빌드 기록에 남기지 않는다
+   */
+  @NonCPS
+  static Secret portalHookToken() {
+    requireAllowed()
+    return Secret.fromString(read('platform/portal/webhook/ci-engine').token)
+  }
+
   /** 서명·게시 대상 저장소 <신뢰 레지스트리>/<테넌트>/<app>. app 은 telosPipeline 이 검증한 이름 */
   @NonCPS
   static String repository(String app) {
