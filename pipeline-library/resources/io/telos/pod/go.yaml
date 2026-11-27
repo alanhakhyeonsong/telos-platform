@@ -6,6 +6,10 @@
       env:
         - { name: GOCACHE, value: /home/jenkins/agent/.cache/go-build }
         - { name: GOMODCACHE, value: /home/jenkins/agent/go/pkg/mod }
+        # build 컨테이너는 root 이고 작업 공간은 jnlp(uid 1000)가 받는다. go build 의 VCS 정보 삽입이 부르는 git 이
+        # 소유자 불일치(dubious ownership)로 128 을 내 Package 단계가 실패한다 (team-gopher/gopher-api #1, 2026-11-28).
+        # 소스 커밋은 TELOS_SOURCE_SHA 빌드 인자로 추적하고, 이미지 빌드도 .dockerignore 가 .git 을 빼 VCS 정보가 없다. 둘을 맞춘다
+        - { name: GOFLAGS, value: -buildvcs=false }
         # ConfigMap 전체를 envFrom 으로 넣지 않는다. ca.crt(nhncloud 공개 루트 번들 약 233KB)가 환경변수 한도 128KB 를 넘어 컨테이너가 뜨지 않는다 (2026-11-25 실측)
         - { name: REGISTRY_HOST, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: REGISTRY_HOST, optional: true } } }
         - { name: REGISTRY_PROJECT, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: REGISTRY_PROJECT, optional: true } } }
