@@ -165,3 +165,95 @@ div[class*='announcementBar'] a {
   background: var(--bg-sunken);
   border-radius: var(--radius-lg);
 }
+
+/* 그림 크게보기 (src/clientModules/zoom.ts). 본문 캡처와 Mermaid 다이어그램에 확대 커서를 보이고, 누르면 팝업으로 띄운다 */
+[data-zoomable] {
+  cursor: zoom-in;
+}
+
+.markdown img[data-zoomable] {
+  border-radius: var(--radius-md);
+  transition: box-shadow 0.15s ease;
+}
+
+.markdown img[data-zoomable]:hover {
+  box-shadow: var(--shadow-card);
+}
+
+[data-zoomable]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.telos-zoom {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-6);
+  background: rgb(0 0 0 / 72%);
+  cursor: zoom-out;
+  animation: telos-zoom-in 0.15s ease-out;
+}
+
+.telos-zoom__frame {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
+
+.telos-zoom__frame img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  box-shadow: 0 8px 32px rgb(0 0 0 / 35%);
+  cursor: default;
+}
+
+.telos-zoom__frame--diagram svg {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  padding: var(--space-6);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  cursor: default;
+}
+
+.telos-zoom__close {
+  position: absolute;
+  top: var(--space-4);
+  right: var(--space-4);
+  width: 40px;
+  height: 40px;
+  border: 1px solid rgb(255 255 255 / 60%);
+  border-radius: 50%;
+  background: rgb(0 0 0 / 60%);
+  color: #fff;
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.telos-zoom__close:hover {
+  background: rgb(0 0 0 / 80%);
+}
+
+@keyframes telos-zoom-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .telos-zoom {
+    animation: none;
+  }
+}

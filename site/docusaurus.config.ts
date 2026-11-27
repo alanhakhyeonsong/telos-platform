@@ -44,6 +44,9 @@ const config: Config = {
     ],
   ],
 
+  // 본문 캡처·다이어그램 클릭 시 크게보기 팝업
+  clientModules: ['./src/clientModules/zoom.ts'],
+
   plugins: [
     // theme-mermaid 3.10.2 는 선택 패키지 @mermaid-js/layout-elk 가 없어도 클라이언트 번들에서 import 를 해석하려다 실패한다
     // (Module not found). ELK 레이아웃은 쓰지 않고, 0.1.x 는 mermaid 12 와 peer 가 맞지 않아 설치하지 않는다. 빈 모듈로 막는다
