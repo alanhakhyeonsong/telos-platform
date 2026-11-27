@@ -11,6 +11,15 @@
         - { name: GITOPS_REPO, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: GITOPS_REPO, optional: true } } }
         - { name: GITOPS_BRANCH, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: GITOPS_BRANCH, optional: true } } }
         - { name: DEPLOY_ENV, valueFrom: { configMapKeyRef: { name: telos-build-sources, key: DEPLOY_ENV, optional: true } } }
+      # 비 root (UID·GID 1000, design.md §3.7.1). 작업 공간은 jnlp(UID 1000)가 체크아웃하므로 소유자를 맞춘다.
+      # root 로 돌면 git 이 소유자 불일치(dubious ownership)로 거부한다 (team-gopher/gopher-api #1, 2026-11-28).
+      # Pod 수준 fsGroup 은 플러그인이 기본 템플릿과 합칠 때 버리므로(lessons-log 2026-11-17) 컨테이너 수준에 둔다
+      # 이미지의 UID 1000 사용자(ubuntu)의 HOME /home/ubuntu 가 쓰기 가능하다. Gradle 캐시는 GRADLE_USER_HOME
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+        allowPrivilegeEscalation: false
       resources:
         requests: { cpu: "1", memory: 1536Mi }
         limits: { memory: 2560Mi }

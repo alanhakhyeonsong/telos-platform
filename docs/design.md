@@ -457,6 +457,7 @@ spec:
   - BuildKit 컨테이너는 사설 CA 를 두 곳에 준다. buildkitd 는 `buildkitd.toml` 의 `ca`, 레지스트리 토큰을 받는 `buildctl` 클라이언트는 `SSL_CERT_DIR`.
   - 첫 빌드의 이미지 내려받기를 견디도록 Agent 연결 대기 시간을 넉넉히 둔다(로컬 600초). 빌드 이미지는 레지스트리 캐시(§6.3)로 미리 받아 둔다.
   - 캐시 마운트와 신뢰 수준별 읽기·쓰기 선택, 레지스트리 캐시 인자(§6.3, ADR 0015).
+  - build 컨테이너는 비 root 로 돈다(UID·GID 1000, `runAsNonRoot`, `allowPrivilegeEscalation: false`). 작업 공간을 체크아웃하는 jnlp(UID 1000)와 소유자가 같아야 git 이 거부하지 않는다(team-gopher/gopher-api #1, 2026-11-28). Pod 수준 `fsGroup` 은 기본 템플릿과 합칠 때 버려지므로 컨테이너 수준에 둔다. 이미지에 UID 1000 사용자가 없어 `HOME` 이 `/` 인 이미지(golang)는 `HOME` 을 작업 공간 볼륨(`/home/jenkins/agent`)으로 준다. 2026-11-28 로컬 docker 로 툴체인 5종 test·pack 을 UID 1000 으로 확인(maven 은 최소 프로젝트) (라이브 미검증)
 
 #### 3.7.2 Jenkins 플러그인 기준 [확정]
 

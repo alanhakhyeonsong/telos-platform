@@ -45,6 +45,7 @@ description: 플랫폼이 제공하는 gradle, maven, go, npm, pnpm 빌드 환�
 | 항목 | 값 |
 |---|---|
 | 이미지 아키텍처 | `linux/amd64`, `linux/arm64` 두 개를 한 번에 (index digest) |
+| 실행 사용자 | 빌드 명령은 비 root (UID·GID 1000)로 돕니다. 쓰기는 작업 공간, `$HOME`, `/tmp` 에 합니다. `apt-get install` 같은 시스템 설치는 되지 않습니다 |
 | 이미지 빌더 | BuildKit (rootless) |
 | 빌드 제한 시간 | 30분 |
 | 빌드 메모리 | 툴체인 기본값 (gradle 2560Mi). 큰 빌드는 `buildMemory` 로 올립니다 |
