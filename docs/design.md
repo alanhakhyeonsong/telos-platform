@@ -660,7 +660,7 @@ flowchart LR
 - 개발자는 **포털 하나만** 쓴다. 저장소 연결부터 배포 확인, 롤백 요청까지 OSS 도구 화면을 오가지 않는다. [확정]
 - OSS 도구 웹 UI는 **운영자용이 기본**이다. 사설 경로에 두고, 운영자는 장애 진단과 break-glass 때 쓴다. 개발자에게는 포털 기능을 대신하지 않는 심화 진단용으로 팀 단위 조회만 선택적으로 연다(`developer-viewer`, §3.13.8). 포털은 도구 UI 링크를 주 경로로 쓰지 않는다. [확정]
 - 포털은 **배포 경로 밖**에 둔다. 포털이 멈춰도 커밋 → 빌드 → GitOps → 동기화는 계속 동작한다. 포털은 요청을 만들고 결과를 모아 보여 줄 뿐이고, 클러스터에 직접 쓰지 않는다. [확정]
-- 포털이 하는 모든 쓰기는 기존 경로를 거친다. 빌드는 Jenkins Job 실행, 배포·롤백은 GitOps 저장소의 커밋이나 PR이다. 그래서 감사 이력이 Git과 Jenkins에 그대로 남는다. [확정]
+- 포털이 하는 모든 쓰기는 기존 경로를 거친다. 빌드는 Jenkins Job 실행, 배포·롤백은 GitOps 저장소의 커밋이나 PR이다. 테넌트 등록은 플랫폼 카탈로그(`telos-gitops`) PR 이고 병합은 사람이 한다([ADR 0032](adr/0032-portal-platform-catalog-pull-requests.md)). 그래서 감사 이력이 Git과 Jenkins에 그대로 남는다. [확정]
 
 #### 3.11.2 기능 범위
 
@@ -672,6 +672,7 @@ flowchart LR
 | 롤백 | "이전 정상 버전으로" 버튼 | GitOps 저장소에 revert 커밋(Alpha) 또는 PR(Beta·Prod) | 5 |
 | 이미지 | digest, 서명 여부, 취약점 요약 | Harbor API 조회 | 5 |
 | 런타임 상태 | Pod 상태, 이벤트, 최근 로그 | 대상 클러스터 읽기 전용 조회 (해당 팀 앱 네임스페이스 `app-<tenant>-*` 만). 로그는 `runtime:ReadLogs` 를 따로 요구한다 | 5 (MVP 포함, 2026-11-23 결정) |
+| 팀 등록 (운영자) | 등록 폼, 단계별 등록 상태와 다음 할 일 | `telos-gitops` 에 `tenants/<id>.yaml`·`iam/bindings/<id>.yaml` PR, 상태는 PR·클러스터·GitHub·대조 보고서에서 그때 판정 | 6 (계획 `portal-tenant-registration`) |
 
 - 런타임 상태는 MVP 에 넣는다(2026-11-23 결정, 이전 안은 6단계). 포털은 클러스터에 쓰지 않는다는 원칙(§3.11.1)과 충돌하지 않는다. 포털 계정은 대상 클러스터 팀 앱 네임스페이스의 `pods`, `pods/log`, `events`, `deployments`, `replicasets` 읽기(`get`·`list`·`watch`)만 받는다(§3.11.4, §3.13.6). `pods/exec`, `pods/portforward`, Secret 읽기는 주지 않는다. [확정]
 - 로그는 앱이 남긴 개인정보·토큰이 섞일 수 있어 조회와 분리한다. 로그 화면은 `runtime:ReadLogs` 가 있어야 열리고, 요청마다 감사 기록을 남긴다. 한 번에 가져오는 양은 최근 줄 수와 바이트 상한으로 자르고(예: 500줄, 256 KiB), 포털 DB 에 로그를 저장하지 않는다. [제안]
@@ -713,6 +714,7 @@ flowchart LR
 - 롤백(`deploy:Rollback`)은 대상 배포가 처음 GitOps 에 반영된 리비전의 `values-image.yaml` 을 그대로 되살린다(digest 와 `trace.sourceSha` 가 함께 맞는다). 테넌트의 자동 배포 환경(아래, 사용자 앱은 Alpha, platform 은 Management)은 기본 브랜치에 바로 커밋하고, 그 밖의 환경은 PR 이다. 커밋 메시지·PR 본문에 요청 추적 ID 와 사용자가 남는다. 대상은 기본으로 바로 이전 `DEPLOYED` 이고 지정할 수 있다. 없으면 409 다. 지금 배포 중인 커밋은 동기화 관찰이 가장 최근인 `DEPLOYED` 기록이다(롤백으로 되돌아온 기록은 동기화 정보만 새로 한다) [확정] (5-5 P5e, GitHub 쓰기는 라이브 미검증)
 - 저장소 연결(`repo:Connect`, `team-admin`)은 팀 GitOps 저장소에 `apps/<app>/`(`app.yaml`, `values.yaml`, 환경별 `values.yaml`) 를 커밋 하나로 만든 브랜치 `telos/connect/<app>` 와 PR 을 연다. 팀 GitOps 저장소와 고를 수 있는 환경은 Argo CD 테넌트 프로젝트 `tenant-<id>` 의 `sourceRepos`(GitHub 주소 하나)와 `destinations` 에서 읽는다(포털은 플랫폼 카탈로그를 읽지 않는다). 첫 환경이 CI 자동 배포 대상이다. 앱 이름은 RFC 1123, 40자 이하, `app-<tenant>-<app>` 63자 이하다. 앱이 이미 있거나 연결 PR 이 열려 있으면 409 다. 병합 뒤에는 팀 관리자가 `POST /api/teams/{team}/apps/{app}/reconcile` 로 프로비저너 앱 대조를 적용한다(실패는 실패 단계 코드). 연결 상태(`PULL_REQUEST_OPEN`·`PULL_REQUEST_CLOSED`·`WAITING_RECONCILE`·`READY`)는 저장하지 않고 PR·앱 정의·Argo CD 앱·CI Job 을 그때 읽는다. 저장소 생성과 프로비저너 App 설치는 사람이 한다(ADR 0022) [확정] (5-5 P5f, GitHub 쓰기는 라이브 미검증)
 - 운영 영역(`platform:*`, 운영자 전용)은 테넌트 목록과 대조 실행이다. 테넌트 목록(`GET /api/platform/tenants`, `platform:Read`)은 Argo CD 테넌트 프로젝트 `tenant-<id>` 에서 팀 GitOps 저장소·환경을, 테넌트 앱에서 앱 수를 읽는다. 포털 조회 계정만 써서 프로비저너 없이도 돈다(GitOps 저장소가 없는 테넌트 `platform` 은 프로젝트가 없어 목록에 없다). 대조 실행(`POST /api/platform/tenants/{tenant}/reconcile`, `.../apps/{app}/reconcile`, `/api/platform/reconcile`, `platform:Reconcile`)은 관리 API 와 같은 유스케이스를 인가 뒤 부른다(D2). 기본은 드라이런이고 `dryRun=false` 일 때만 적용하며, 응답은 관리 API 와 같은 대조 보고서다(실패가 있으면 422). 적용은 포털 실행 하나에서 한 번에 하나다(겹치면 409 `RECONCILE_IN_PROGRESS`, 팀 관리자 앱 대조도 같다). 리소스는 `trn:telos:mgmt:*:platform/tenants` 다. 프로비저너는 머신 신원이 있는 실행에서만 켜진다. 로컬은 `make portal-dev PROVISIONER=true` 이고, 이때 인증 없는 관리 API(`/internal/provisioner`)는 열지 않는다(`make provision` 전용). Management 배포의 프로비저너 신원은 6단계다 [확정] (5-5 P5g, 포털 조회 계정의 프로젝트 목록 API 와 PROVISIONER=true 실행은 라이브 미검증)
+- 팀 등록(`POST /api/platform/tenants`, `platform:RegisterTenant`, 운영자 전용)은 입력(ID, 표시 이름, 빌드 쿼터 프리셋, 배포 대상 클러스터, 첫 team-admin, GitOps 저장소 사용 여부)을 테넌트 파일 스키마(`telos-gitops/schemas/tenant.schema.json`)로 검사하고, `telos-gitops` 에 브랜치 `portal/register-tenant-<id>` 와 PR 을 연다(`tenants/<id>.yaml`, `iam/bindings/<id>.yaml` 을 커밋 하나로). 파일이 이미 있으면 409 `TENANT_EXISTS`, 등록 PR 이 열려 있으면 409 `REGISTRATION_IN_PROGRESS` 다. 작성 신원은 포털 GitHub App(`telos-gitops` 에도 설치)이고 병합은 보호 브랜치 승인자다(ADR 0032). 등록 상태(`GET /api/platform/tenants/{id}/registration`)는 저장하지 않고 그때 판정한다: ① 카탈로그 PR 병합 ② 빌드 영역(`telos-build-<id>`, `jenkins-casc-<id>`) ③ 배포 프로젝트(AppProject `tenant-<id>`) ④ GitOps 저장소(사용할 때만: 저장소, 포털·프로비저너 App 설치, main 보호. 만드는 것은 사람) ⑤ 대조(프로비저너 드라이런, 프로비저너가 없으면 로컬 실행 안내) ⑥ 첫 team-admin 의 그룹 소속(운영자가 Keycloak 에서 추가, 포털은 안내만). 앞 단계가 끝나지 않으면 뒤 단계 원본은 읽지 않는다. 테넌트 목록은 카탈로그 main·열린 등록 PR·AppProject 를 합쳐 `등록 중`·`준비 중`·`운영` 으로 보인다(platform 포함). 테넌트 ID 는 42자 이하이고, 예약어 `platform`·`telos-` 접두사를 받지 않으며, 다른 테넌트 ID + `-` 로 시작하거나 다른 테넌트 ID 가 이 ID + `-` 로 시작하면 거부한다(ADR 0008 접두 규칙, 409 `TENANT_ID_CONFLICT`). 검사 규칙의 원본은 `telos-gitops/schemas/`(스키마와 `check-tenants.py`)이고 PR 에서 CI 가 다시 검사한다. [제안] (라이브 미검증)
 - 자동 배포 환경은 테넌트마다 다르다: 테넌트 카탈로그 `deploy.targetClusters` 에서 이 프로필이 아는 첫 항목(platform 은 Management, 그 밖은 Alpha). 포털에는 Application 라벨 `telos.io/deploy-env`(telos-tenant 차트)로 전달된다. 주기 조회, 웹훅 대상 재계산, 롤백 분기(즉시 커밋 또는 PR)가 같은 판정을 쓴다. `targetClusters` 가 없으면 프로필 기본값이다. [확정] (계획 `portal-observe-mgmt-delivery` A1, 2026-11-27 nhncloud: portal-web mgmt-kr1 롤백 즉시 커밋·되돌리기 실측)
 - 배포 시각 `deployed_at` 은 기록이 처음 `DEPLOYED` 가 된 동기화 관찰 시각이고 재동기화로 바뀌지 않는다. 배포 전후 관측 비교(§6.5 포털 조회)의 기준이다. V4 이전 기록은 마지막 동기화 관찰 시각으로 채워 늦을 수 있다. [확정] (2026-11-27 nhncloud 실측)
 - 이벤트 발신: Argo CD notifications 는 테넌트 Application(라벨 `telos.io/tenant`)만 구독해 배포 완료(동기화 성공 + Healthy)·동기화 실패·Degraded 를 동기화 작업마다 한 번(`operationState.finishedAt`) 클러스터 안 Service 주소로 보낸다. Jenkins 는 trusted 공유 라이브러리(`PortalEvents`)가 Controller 에서 Checkout 뒤와 빌드 끝에 Job 경로만 보내고(빌드 Pod 네임스페이스는 포털이 받지 않는다), 실패해도 빌드 결과를 바꾸지 않는다. 이벤트는 지연을 줄일 뿐이고 정답은 주기 조회다. [확정] (2026-11-27 nhncloud 실측, `make verify-observe` 11)
@@ -988,7 +990,7 @@ policies: ["team-developer"]
 | 구성원 (팀 메뉴) | `iam:Read` | `trn:telos:*:<team>:iam/*` (타입 이름 `iam`, 2026-11-23 결정). 조회 API 는 `trn:telos:mgmt:<team>:iam/members` 로 판정한다 | 구성원 변경 PR (`iam:ManageBinding`, 아직 없음) |
 | 산출물·품질 (앱 상세 탭) | 테넌트에 선택 역할(`package-repository`, `code-quality`)이 켜져 있고 `artifact:Read`·`quality:Read` 허용 (§3.16) | `trn:telos:mgmt:<team>:app/<app>` | 게시 계정 발급 (`artifact:Publish`) |
 | 관측 (앱 상세 탭) | `observe:*` 중 하나 | `trn:telos:<env>:<team>:app/<app>` | 지표 패널·알림 (`observe:ReadMetrics`), 로그 검색 (`observe:ReadLogs`), 트레이스 (`observe:ReadTraces`). 배포 기록 상세의 배포 전후 비교는 `observe:ReadMetrics` + `deploy:Read`. viewer 는 `observe:ReadMetrics` 만 (로그·트레이스에 요청 본문·개인정보가 들 수 있다, 2026-11-26 결정). 조회 대상이 아닌 환경은 탭 비활성과 사유 [제안] |
-| 운영 (최상위, 별도 영역) | `platform:*` | `trn:telos:*:*:platform/*` (타입 이름 `platform`, 2026-11-23 결정) | 테넌트 목록과 대조 실행(프로비저너), 클러스터 등록. 사용자 앱 버튼과 섞지 않는다 |
+| 운영 (최상위, 별도 영역) | `platform:*` | `trn:telos:*:*:platform/*` (타입 이름 `platform`, 2026-11-23 결정) | 테넌트 목록, 팀 등록(`platform:RegisterTenant`), 대조 실행(프로비저너), 클러스터 등록. 사용자 앱 버튼과 섞지 않는다 |
 
 **버튼별 리소스와 환경 범위**
 
@@ -1411,8 +1413,8 @@ sequenceDiagram
 
 - Kyverno 웹훅 대신 내장 ValidatingAdmissionPolicy 로 둔 이유: ConfigMap·Namespace 같은 흔한 리소스에 `failurePolicy: Fail` 웹훅을 걸면 Kyverno 장애가 클러스터 전체 쓰기를 막는다. 내장 정책은 API 서버 안에서 평가한다.
 - 로컬 실행 준비는 `make provisioner-login` 이다. 운영자 세션으로 래핑 secret_id 와 프로비저너 전용 kubeconfig(SA 토큰, 0600)를 `$TELOS_STATE_DIR/provisioner/` 에 만든다.
-- 테넌트·앱 추가에 Git 변경이 필요한 부분은 `tenants/<id>.yaml` 과 테넌트 저장소 `apps/<app>/` 뿐이다. 5-4 에서는 사람이 PR 로 하고, PR 자동 생성은 5-5 포털에서 한다. Jenkins values 에는 테넌트 cloud·폴더·앱 Job 을 손으로 넣지 않는다.
-- 대조 단계 순서: 테넌트(레지스트리, 신원, 비밀값, 대상 클러스터 `TARGET_CLUSTER`, GitOps 저장소, 빌드 네임스페이스 설정), 앱(소스 저장소, CI 파이프라인 `CI_PIPELINE`, 앱 네임스페이스). 새 테넌트 등록 순서는 `tenants/<id>.yaml` push → ApplicationSet 이 빌드 네임스페이스와 `jenkins-casc-<id>` 를 만든다 → `make provision DRY_RUN=false`. 새 환경(재구축 포함)은 `make bootstrap`(끝에 표준 앱 차트를 telos-gitops 이력의 모든 버전으로 게시) → `make provision DRY_RUN=false`(적용 성공 뒤 `values-image.yaml` 의 digest 가 레지스트리에 없는 앱만 첫 main 빌드, 포털 도구 계정 `robot$telos-portal-read`·`telos-portal-ci-run`) 두 명령이다 [확정] (2026-11-25, 라이브 미검증).
+- 테넌트·앱 추가에 Git 변경이 필요한 부분은 `tenants/<id>.yaml` 과 테넌트 저장소 `apps/<app>/` 뿐이다. 5-4 에서는 사람이 PR 로 했다. 앱 연결 PR 은 5-5 포털(§3.11.3 저장소 연결), 테넌트 파일 PR 은 포털 팀 등록(§3.11.3, ADR 0032)이 만든다. Jenkins values 에는 테넌트 cloud·폴더·앱 Job 을 손으로 넣지 않는다.
+- 대조 단계 순서: 테넌트(신원 `IDENTITY`, 레지스트리 `CONTAINER_REGISTRY`, 비밀값 `SECRETS`, 대상 클러스터 `TARGET_CLUSTER`, 빌드 네임스페이스 설정 `BUILD_NAMESPACE`, GitOps 저장소 `GITOPS_REPOSITORY`), 앱(소스 저장소, CI 파이프라인 `CI_PIPELINE`, 앱 네임스페이스). 순서는 `ReconcileTenantUseCase` 가 원본이다(2026-11-28 코드와 맞춤). 새 테넌트 등록 순서는 `tenants/<id>.yaml` 병합(포털 팀 등록 PR 또는 사람) → ApplicationSet 이 빌드 네임스페이스와 `jenkins-casc-<id>` 를 만든다 → `make provision DRY_RUN=false`. 새 환경(재구축 포함)은 `make bootstrap`(끝에 표준 앱 차트를 telos-gitops 이력의 모든 버전으로 게시) → `make provision DRY_RUN=false`(적용 성공 뒤 `values-image.yaml` 의 digest 가 레지스트리에 없는 앱만 첫 main 빌드, 포털 도구 계정 `robot$telos-portal-read`·`telos-portal-ci-run`) 두 명령이다 [확정] (2026-11-25, 라이브 미검증).
 - 오류 코드: `TENANT_NOT_FOUND`, `APP_OWNER_MISMATCH`, `BUILD_NAMESPACE_NOT_READY`, `CI_ENGINE_NOT_READY`(테넌트 JCasC 조각이 아직 없다), `SCM_APP_NOT_INSTALLED`, `SOURCE_REPOSITORY_INVALID`, `BRANCH_NOT_PROTECTED`.
 - 로컬 실증 (2026-11-23, 시험 테넌트 `team-prove`, `make verify-provisioner` PASS 29): 프로비저너만으로 등록(Git 은 사람), 두 번째 실행 변경 0, 빌드·서명·게시·Argo CD 동기화 뒤 `/version` 의 커밋 일치, 다른 테넌트 KV·스토어·이미지 거부와 Jenkins cloud·자격 증명 범위 대조군. 회귀 `make configure` 변경 0, `verify-tenancy` PASS 28, `verify-stage3`·`verify-stage4` PASS 27.
 
@@ -1447,11 +1449,11 @@ sequenceDiagram
 | 관측 | `telos.io/tenant` 라벨로 범위를 좁혀 포털이 조회 (Grafana 개발자 조회는 `developer-viewer` 를 연 팀만, §3.13.8) | 포털 |
 | 캐시 | 테넌트·저장소·신뢰 수준별 쓰기 범위 (§6.3) | 빌드 설정 |
 
-- 테넌트 목록의 원본은 `telos-gitops/tenants/<tenant>.yaml` 이다. 프로비저너와 GitOps 생성 PR 은 이 파일을 읽는다. [제안]
+- 테넌트 목록의 원본은 `telos-gitops/tenants/<tenant>.yaml` 이다. 프로비저너와 GitOps 생성 PR 은 이 파일을 읽는다. 형식은 `telos-gitops/schemas/tenant.schema.json` 이 원본이고 저장소 CI·`make lint`·포털 등록이 같은 스키마로 검사한다. [제안]
 - 빌드 격리 구현: 테넌트마다 Jenkins Kubernetes cloud `build-<tenant>` 를 두고 `usageRestricted` 와 폴더 허용 목록(`kubernetesFolderProperty`)으로 테넌트 폴더가 자기 cloud 만 쓰게 한다. CI 엔진 계정의 Pod 관리 권한은 테넌트 빌드 네임스페이스 차트가 그 네임스페이스에만 준다.
 - 로컬 실증 (2026-11-16, 테넌트 `platform`·`team-sample`, `make verify-tenancy` 23/23): 테넌트 빌드 네임스페이스끼리 양방향 차단, 빌드 밖에서 들어오는 연결과 빌드에서 사설 대역으로 나가는 연결 차단(대조군 열림), 쿼터 초과 거부와 기본 자원값 적용, 테넌트 Job 은 자기 네임스페이스에서만 Agent 생성, 다른 테넌트 cloud 사용은 `Not authorized to use Kubernetes cloud` 로 거부.
 - 5-4 부터 테넌트 추가는 `tenants/<id>.yaml` 하나로 시작한다. Jenkins cloud·폴더는 빌드 네임스페이스 차트가, 나머지 팀·앱 단위 설정은 `make provision` 이 만든다. `make verify-tenancy` 는 `jenkins-casc-<id>` 를 읽어 어긋남을 잡는다. 레지스트리·비밀값·대상 클러스터 격리는 `make verify-provisioner` 가 대조군과 함께 확인한다 (2026-11-23, team-prove).
-- 테넌트 범위는 **단일 조직**이다 [확정] ([ADR 0019](adr/0019-single-organization-tenancy.md)). 위 표(공유 Controller, 공유 빌드 노드, 포털 도구 계정 공유) 수준의 격리로 충분하다고 본다. 여러 조직으로 바꿀 여지를 두기 위해 `tenants/<tenant>.yaml` 에 `scm.org`(테넌트 Git 조직), `ci.controller`(기본 `shared`)를 두고 코드·설정에 단일 조직을 하드코딩하지 않는다. 외부 조직이 들어오면 Controller·빌드 노드·포털 도구 계정·GitHub 설치·Keycloak realm 을 조직 단위로 나누는 안을 다시 본다.
+- 테넌트 범위는 **단일 조직**이다 [확정] ([ADR 0019](adr/0019-single-organization-tenancy.md)). 위 표(공유 Controller, 공유 빌드 노드, 포털 도구 계정 공유) 수준의 격리로 충분하다고 본다. 여러 조직으로 바꿀 여지를 두기 위해 `tenants/<tenant>.yaml` 스키마에 `scm.org`(테넌트 Git 조직), `ci.controller`(기본 `shared`)를 선택 필드로 두고 코드·설정에 단일 조직을 하드코딩하지 않는다. 지금 이 두 필드를 읽는 곳은 없다(2026-11-28 확인). 외부 조직이 들어오면 Controller·빌드 노드·포털 도구 계정·GitHub 설치·Keycloak realm 을 조직 단위로 나누는 안을 다시 본다.
 
 ### 3.16 역할(capability)과 구현체(provider)
 
