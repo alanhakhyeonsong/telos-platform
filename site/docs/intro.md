@@ -64,5 +64,6 @@ flowchart LR
 
 ## 다음 읽을거리
 
+- [시작하기](./getting-started.md): 로그인부터 첫 배포 확인까지
 - [아키텍처 한눈에 보기](./architecture/index.md)
 - [앱 배포하기: 표준 파이프라인](./pipeline/index.md)

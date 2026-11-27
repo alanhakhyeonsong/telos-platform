@@ -4,6 +4,7 @@ import type { SidebarsConfig } from '@docusaurus/plugin-content-docs';
 const sidebars: SidebarsConfig = {
   guide: [
     'intro',
+    'getting-started',
     {
       type: 'category',
       label: '아키텍처',
@@ -29,6 +30,7 @@ const sidebars: SidebarsConfig = {
       link: { type: 'doc', id: 'portal/index' },
       items: ['portal/apps', 'portal/delivery', 'portal/observe', 'portal/team', 'portal/roles'],
     },
+    'troubleshooting',
     {
       type: 'category',
       label: '운영자 가이드',
