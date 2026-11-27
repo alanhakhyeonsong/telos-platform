@@ -12,6 +12,7 @@
 #   9. 관측 저장소 인입 제한(M5): 허용 목록 밖 네임스페이스에서 저장소는 차단, Alloy 는 열림(대조군)
 #  10. 알림 수신: Alertmanager 기본 수신처가 포털이고 웹훅 전송 실패가 없다
 #  11. 배포 이벤트: Argo CD notifications 가 포털로 보냈고 최근 1시간 실패가 없다
+#  12. Telos 전용 대시보드: ConfigMap 4종이 Grafana sidecar 로 Telos 폴더에 올라가 있고, 각 대시보드의 바탕 지표가 있다
 #
 # 두 클러스터에 telos-verify 네임스페이스를 만들고 끝나면 지운다. 그 밖의 리소스는 바꾸지 않는다 (샘플 앱에 GET 요청 1건).
 # 관측(capability observability)이 꺼진 프로필(local)은 확인할 것이 없어 건너뛴다.
@@ -330,6 +331,19 @@ last_failed="$(grep -E "Sending notification about condition .* to '\{telos-port
   | jq -rs 'group_by(.resource) | map(last) | map(select(.msg | startswith("Failed"))) | map(.resource) | join(",")' 2>/dev/null || echo "?")"
 if (( ${sent:-0} >= 1 )); then pass "최근 24시간 포털로 보낸 배포 이벤트 ${sent}건"; else fail "최근 24시간 포털로 보낸 배포 이벤트가 없다 (구독·트리거 확인)"; fi
 if [[ -z "$last_failed" ]]; then pass "Application 마다 마지막 보내기가 실패로 끝나지 않음"; else fail "마지막 보내기가 실패: $last_failed (토큰·NetworkPolicy·경로)"; fi
+
+# ---------------------------------------------------------------- 12. Telos 전용 대시보드
+# 계획 ops-dashboards-argocd-hygiene O1. 원본은 telos-gitops clusters/mgmt-kr1/grafana/dashboards (kustomize configMapGenerator)
+log "== 12. Telos 전용 대시보드"
+dash_dir="/tmp/dashboards/Telos"   # sidecar FOLDER + grafana_folder 주석
+loaded="$(kctl "$TELOS_CTX_MGMT" -n "$OBS_NS" exec deploy/grafana -c grafana-sc-dashboard -- ls "$dash_dir" 2>/dev/null || true)"
+for d in telos-app telos-delivery telos-ci telos-observability; do
+  if grep -qx "$d.json" <<<"$loaded"; then pass "대시보드 $d 가 Grafana 폴더 Telos 에 있다"; else fail "대시보드 $d 가 $dash_dir 에 없다 (ConfigMap 라벨·주석, sidecar 로그 확인)"; fi
+done
+# 대시보드가 비지 않으려면 바탕 지표가 있어야 한다 (앱 RED, Argo CD, Jenkins, Prometheus 자체)
+for m in http_server_requests_seconds_count argocd_app_info default_jenkins_up prometheus_tsdb_head_series; do
+  if (( $(prom_count "$m") >= 1 )); then pass "대시보드 바탕 지표 $m 있음"; else fail "대시보드 바탕 지표 $m 가 없다 (ServiceMonitor·수집 대상 확인)"; fi
+done
 
 log "PASS $passed, FAIL $failed"
 (( failed == 0 ))
