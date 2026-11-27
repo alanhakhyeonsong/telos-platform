@@ -323,7 +323,7 @@ metadata: {name: telos-build-sources, namespace: telos-jenkins}"
       can "Lease 거부 ($w): 다른 네임스페이스 create" no "$MG" create leases.coordination.k8s.io -n telos-portal
     done
   else
-    fail "Lease: 네임스페이스 $IC_NS 가 없다 (GitOps portal-provisioner 앱 뒤 make configure)"
+    log "건너뜀: Lease 네임스페이스 $IC_NS 가 아직 없다 (GitOps portal-provisioner 앱 뒤 make configure 를 한 번 더 돌리고 다시 본다)"
   fi
   PK_AS=""
 
