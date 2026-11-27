@@ -8,6 +8,10 @@
 #   5. 앱 신호: 샘플 앱 요청 하나의 traceId 가 Tempo(트레이스)·Loki(로그)에 있고, 앱 지표가 Prometheus 에 있다
 #   6. 빌드 트레이스: Jenkins 빌드 트레이스가 Tempo 에 있다 (최근 24시간)
 #   7. alpha-kr1 노드 메모리 80% 미만
+#   8. 포털 계측: 포털 응답 X-Trace-Id 가 Tempo 의 portal-api 트레이스(보낸 traceparent 는 무시), 포털 지표·JSON 로그 trace_id
+#   9. 관측 저장소 인입 제한(M5): 허용 목록 밖 네임스페이스에서 저장소는 차단, Alloy 는 열림(대조군)
+#  10. 알림 수신: Alertmanager 기본 수신처가 포털이고 웹훅 전송 실패가 없다
+#  11. 배포 이벤트: Argo CD notifications 가 포털로 보냈고 최근 1시간 실패가 없다
 #
 # 두 클러스터에 telos-verify 네임스페이스를 만들고 끝나면 지운다. 그 밖의 리소스는 바꾸지 않는다 (샘플 앱에 GET 요청 1건).
 # 관측(capability observability)이 꺼진 프로필(local)은 확인할 것이 없어 건너뛴다.
@@ -241,6 +245,91 @@ else
     if (( pct < MEMORY_LIMIT_PCT )); then pass "$node 메모리 ${pct}% (< ${MEMORY_LIMIT_PCT}%)"; else fail "$node 메모리 ${pct}% (증설 결정 필요)"; fi
   done <<<"$mem"
 fi
+
+# ---------------------------------------------------------------- 8. 포털 계측
+# 계획 portal-observe-mgmt-delivery B1, ADR 0023 갱신: 응답 X-Trace-Id 가 Tempo 의 portal-api 트레이스이고, 공개 traceparent 는 받지 않는다
+log "== 8. 포털 계측 (portal-api)"
+readonly PORTAL_URL="https://portal.$TELOS_DOMAIN/api/me"
+readonly FORGED="4bf92f3577b34da6a3ce929d0e0e4736"
+portal_tid="$(curl -s -o /dev/null -D - --max-time 15 -H "traceparent: 00-$FORGED-00f067aa0ba902b7-01" "$PORTAL_URL" \
+  | tr -d '\r' | awk 'tolower($1)=="x-trace-id:"{print $2}' || true)"
+tempo_service() { curl -s "$TEMPO/api/v2/traces/$1" | jq -r '[.trace.resourceSpans[]?.resource.attributes[] | select(.key=="service.name") | .value.stringValue] | unique | join(",")' 2>/dev/null || true; }
+tempo_service_is() { [[ "$(tempo_service "$1")" == "$2" ]]; }
+if [[ "$portal_tid" =~ ^[0-9a-f]{32}$ && "$portal_tid" != "$FORGED" ]]; then
+  pass "포털 응답 X-Trace-Id $portal_tid (보낸 traceparent 를 쓰지 않음)"
+  if wait_for "$SIGNAL_WAIT_SEC" tempo_service_is "$portal_tid" "portal-api"; then
+    pass "같은 traceId 트레이스가 Tempo 에 (service.name portal-api)"
+  else
+    fail "포털 트레이스 $portal_tid 서비스 '$(tempo_service "$portal_tid")'"
+  fi
+else
+  fail "포털 X-Trace-Id '$portal_tid' (형식이 틀리거나 보낸 traceparent 와 같다)"
+fi
+sel='http_server_requests_seconds_count{cluster="'"$TELOS_MGMT_ID"'", namespace="app-platform-portal-api", job="platform/portal-api"}'
+if prom_has "$sel"; then pass "포털 지표(OTLP) $sel"; else fail "포털 지표 없음: $sel"; fi
+if loki_has '{namespace="app-platform-portal-api"} | trace_id!=""'; then
+  pass "포털 JSON 로그에 trace_id (structured metadata)"
+else
+  fail "포털 로그에 trace_id 가 없다 (최근 30분)"
+fi
+
+# ---------------------------------------------------------------- 9. 관측 저장소 인입 제한 (M5)
+# 허용 목록 밖 네임스페이스(telos-verify)의 Pod 는 저장소(Prometheus·Loki·Tempo)에 닿지 못하고, 대조군 Alloy(OTLP)에는 닿는다
+log "== 9. 관측 저장소 인입 제한 (NetworkPolicy observability-backends-ingress)"
+# shellcheck disable=SC2016
+reach='for u in $TARGETS; do if out="$(wget -q -T 5 -O /dev/null "$u" 2>&1)"; then echo "OPEN $u"; elif echo "$out" | grep -q "server returned error"; then echo "OPEN $u"; else echo "BLOCKED $u"; fi; done; echo REACH-DONE'
+targets="http://prometheus-kube-prometheus-prometheus.$OBS_NS.svc:9090/-/ready http://loki.$OBS_NS.svc:3100/ready http://tempo.$OBS_NS.svc:3200/ready http://alloy.$OBS_NS.svc:4318/"
+kctl "$TELOS_CTX_MGMT" delete namespace "$NS" --ignore-not-found --wait=true --timeout=120s >/dev/null 2>&1 || true
+kctl "$TELOS_CTX_MGMT" create namespace "$NS" >/dev/null
+jq -n --arg img "$PROBE_IMAGE" --arg sh "$reach" --arg t "$targets" --arg ns "$NS" '{
+  apiVersion:"v1", kind:"Pod", metadata:{name:"reach-probe", namespace:$ns},
+  spec:{restartPolicy:"Never", automountServiceAccountToken:false,
+    securityContext:{runAsNonRoot:true, runAsUser:65534, seccompProfile:{type:"RuntimeDefault"}},
+    containers:[{name:"probe", image:$img, command:["sh","-c",$sh], env:[{name:"TARGETS",value:$t}],
+      securityContext:{allowPrivilegeEscalation:false, capabilities:{drop:["ALL"]}},
+      resources:{requests:{cpu:"10m",memory:"16Mi"},limits:{memory:"32Mi"}}}]}}' | kctl "$TELOS_CTX_MGMT" apply -f - >/dev/null
+reach_out=""
+if kctl "$TELOS_CTX_MGMT" -n "$NS" wait pod/reach-probe --for=jsonpath='{.status.phase}'=Succeeded --timeout=120s >/dev/null 2>&1; then
+  reach_out="$(kctl "$TELOS_CTX_MGMT" -n "$NS" logs reach-probe 2>/dev/null || true)"
+fi
+if ! grep -qx 'REACH-DONE' <<<"$reach_out"; then
+  fail "도달 시험 Pod 가 끝나지 않음"
+else
+  for b in prometheus loki tempo; do
+    if grep -q "^BLOCKED .*//$b" <<<"$reach_out"; then pass "telos-verify → $b 차단"; else fail "telos-verify → $b 가 열려 있다"; fi
+  done
+  if grep -q '^OPEN .*//alloy' <<<"$reach_out"; then pass "대조군: telos-verify → alloy(OTLP) 열림"; else fail "대조군 alloy 가 막혀 있다 (정책이 너무 넓다)"; fi
+fi
+kctl "$TELOS_CTX_MGMT" delete namespace "$NS" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+
+# ---------------------------------------------------------------- 10. 알림 수신 (포털)
+# 계획 B3: Alertmanager 기본 수신처가 포털이고 웹훅 전송 실패가 없다
+log "== 10. Alertmanager → 포털 알림 수신"
+am_conf="$(curl -s "$AM/api/v2/status" | jq -r '.config.original // ""' 2>/dev/null || true)"
+# 상태 API 는 웹훅 URL 을 <secret> 으로 가린다. 수신처 이름과 기본 라우트로 본다 (주소는 telos-gitops values 원본)
+if grep -qx '  receiver: telos-portal' <<<"$am_conf" && grep -qx -- '- name: telos-portal' <<<"$am_conf" && grep -q 'webhook_configs' <<<"$am_conf"; then
+  pass "Alertmanager 기본 수신처 telos-portal (webhook)"
+else
+  fail "Alertmanager 설정에 포털 수신처가 없다"
+fi
+am_failed="$(prom_value 'sum(increase(alertmanager_notifications_failed_total{integration="webhook"}[1h]))')"
+am_sent="$(prom_value 'sum(increase(alertmanager_notifications_total{integration="webhook"}[24h]))')"
+if [[ -n "$am_failed" ]] && awk -v v="$am_failed" 'BEGIN{exit !(v < 1)}'; then
+  pass "웹훅 전송 실패 없음 (최근 1시간, 최근 24시간 전송 ${am_sent:-0}건)"
+else
+  fail "웹훅 전송 실패 '${am_failed:-값 없음}' (포털 토큰·NetworkPolicy·경로 확인)"
+fi
+
+# ---------------------------------------------------------------- 11. 배포 이벤트 (Argo CD notifications → 포털)
+# 계획 B2: 테넌트 앱 동기화 이벤트를 포털로 보냈고, Application 마다 마지막 보내기가 실패로 끝나지 않았다.
+# 시간 창으로 실패를 세지 않는다: 토큰 Secret 이 생기기 전 첫 보내기 실패(구축 직후 한 번)가 창 안에 남아 거짓 실패가 된다
+log "== 11. Argo CD notifications → 포털 배포 이벤트"
+notif_log="$(kctl "$TELOS_CTX_MGMT" -n telos-argocd logs deploy/argocd-notifications-controller --since=24h 2>/dev/null || true)"
+sent="$(grep -c "Sending notification about condition .* to '{telos-portal }'" <<<"$notif_log" || true)"
+last_failed="$(grep -E "Sending notification about condition .* to '\{telos-portal \}'|Failed to notify recipient \{telos-portal \}" <<<"$notif_log" \
+  | jq -rs 'group_by(.resource) | map(last) | map(select(.msg | startswith("Failed"))) | map(.resource) | join(",")' 2>/dev/null || echo "?")"
+if (( ${sent:-0} >= 1 )); then pass "최근 24시간 포털로 보낸 배포 이벤트 ${sent}건"; else fail "최근 24시간 포털로 보낸 배포 이벤트가 없다 (구독·트리거 확인)"; fi
+if [[ -z "$last_failed" ]]; then pass "Application 마다 마지막 보내기가 실패로 끝나지 않음"; else fail "마지막 보내기가 실패: $last_failed (토큰·NetworkPolicy·경로)"; fi
 
 log "PASS $passed, FAIL $failed"
 (( failed == 0 ))
