@@ -31,3 +31,12 @@
 - 얻는 것: 이름과 라벨만으로 소유 테넌트와 용도를 안다. 테넌트 추가가 `tenants/` 파일 하나로 시작된다.
 - 잃는 것: 기존 `argocd`·`jenkins`·`ci` 네임스페이스를 옮기느라 로컬 클러스터를 다시 만들었다. Argo CD 를 기본이 아닌 네임스페이스에 두므로 CLI 사용 시 네임스페이스를 지정해야 한다.
 - 다시 검토할 조건: 신뢰 수준이 다른 조직이 같은 플랫폼을 쓰게 될 때(테넌트별 Controller·빌드 노드).
+
+## 갱신 (2026-11-27): 테넌트 ID 접두 규칙
+
+앱 네임스페이스 `app-<tenant>-<app>` 은 한 가지로만 읽혀야 한다. 테넌트 ID 하나가 다른 테넌트 ID 에 `-` 를 붙여 시작하면(예: `team` 과 `team-sample`) 팀 `team` 의 앱 `sample-foo` 와 팀 `team-sample` 의 앱 `foo` 가 같은 네임스페이스 `app-team-sample-foo` 가 된다. 포털의 관측·런타임 조회는 인가를 TRN(팀·앱)으로 하고 데이터 범위를 이 네임스페이스로 거르므로, 그 경우 팀 `team` 사용자가 팀 `team-sample` 의 지표·로그를 볼 수 있다(계획 `portal-observe-mgmt-delivery` P4 리뷰).
+
+- 규칙: 어떤 테넌트 ID 도 다른 테넌트 ID + `-` 로 시작하지 않는다. `make lint`(`scripts/tests/test-tenant-ids.py`)가 `telos-gitops/tenants/` 에서 검사한다.
+- 지금 테넌트(`platform`, `team-sample`, `team-prove`)는 규칙을 만족한다.
+- 포털은 이 규칙에 기대되, 트레이스 조회는 resource `service.namespace`(= 테넌트)도 함께 걸러 한 겹 더 막는다.
+- 다시 검토할 조건: 앱 네임스페이스 이름 규칙을 바꿀 때(예: 구분자를 `--` 로).

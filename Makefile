@@ -134,6 +134,7 @@ lint:
 	@cd ansible && ../$(VENV)/bin/ansible-lint -q playbooks roles
 	@$(VENV)/bin/python scripts/tests/test-bootstrap-phases.py
 	@$(VENV)/bin/python scripts/tests/test-stage-map.py
+	@$(VENV)/bin/python scripts/tests/test-tenant-ids.py
 	@echo "lint OK"
 
 chart-publish:
