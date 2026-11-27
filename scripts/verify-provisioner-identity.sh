@@ -99,6 +99,10 @@ ob "거부 (secret_id 발급)" "auth/approle/role/telos-provisioner/secret-id" "
 ob "거부 (자기 JWT 역할, ADR 0033)" "auth/jwt-telos-$M/role/telos-provisioner" "deny"
 if [[ "$PORTAL_ON" == "true" ]]; then
   ob "허용 (클러스터 안 실행의 대상 클러스터 kubeconfig, ADR 0033)" "kv/data/platform/provisioner/clusters/$T" "read"
+  ob "허용 (클러스터 안 실행의 빌드 CA 번들, ADR 0033)" "kv/data/platform/provisioner/ca-bundle" "read"
+  if curl -s -H @"$OBH" "$OB/v1/kv/data/platform/provisioner/ca-bundle" | jq -r '.data.data.pem // ""' \
+      | grep -q -- '-----BEGIN CERTIFICATE-----'; then pass "빌드 CA 번들 KV: PEM 인증서"
+  else fail "빌드 CA 번들 KV: PEM 인증서가 없다 (make configure)"; fi
 fi
 
 kv() { curl -s -H @"$OBH" "$OB/v1/kv/data/platform/provisioner/$1" | jq -r ".data.data.$2 // empty"; }
@@ -312,7 +316,8 @@ metadata: {name: telos-build-sources, namespace: telos-jenkins}"
   can "대조군 거부: portal-api SA 의 tokenreviews create" no "$MG" create tokenreviews.authentication.k8s.io
   can "대조군 거부: portal-api SA 의 빌드 ConfigMap 쓰기" no "$MG" create configmaps -n "$BUILD_NS"
 
-  # Lease 권한 (두 주체). 네임스페이스는 GitOps 가 만들고, 생긴 뒤 make configure 가 RoleBinding 을 둔다
+  # Lease 권한 (두 주체). 네임스페이스와 Role·RoleBinding 은 GitOps 가 둔다(telos-gitops clusters/<mgmt>/portal).
+  # 쓰기 범위 정책은 leases 를 대상으로 하지 않는다. 아래 can-i 는 RBAC 만 보므로 정책 쪽은 Lease 서버 dry-run 으로 함께 본다
   if kctl "$MG" get namespace "$IC_NS" >/dev/null 2>&1; then
     for who in "$LOCAL_USER" "$IC_USER"; do
       PK_AS="$who"; w="${who##*:}"
@@ -321,9 +326,13 @@ metadata: {name: telos-build-sources, namespace: telos-jenkins}"
       can "Lease 거부 ($w): 다른 이름 update" no "$MG" update leases.coordination.k8s.io/telos-verify-other -n "$IC_NS"
       can "Lease 거부 ($w): delete" no "$MG" delete "leases.coordination.k8s.io/$LEASE" -n "$IC_NS"
       can "Lease 거부 ($w): 다른 네임스페이스 create" no "$MG" create leases.coordination.k8s.io -n telos-portal
+      # 만들기 서버 dry-run 은 승인 정책까지 거친다. create 는 이름 제한이 없어 시험 이름으로 본다 (잡혀 있는 Lease 를 건드리지 않는다)
+      if r="$(printf 'apiVersion: coordination.k8s.io/v1\nkind: Lease\nmetadata: {name: telos-verify-lease, namespace: %s}\nspec: {holderIdentity: "local:telos-verify", leaseDurationSeconds: 60}\n' "$IC_NS" \
+          | pk "$MG" create --dry-run=server -f - 2>&1)"; then pass "Lease 허용 ($w): 만들기 서버 dry-run (승인 정책 포함)"
+      else fail "Lease 허용 ($w): 만들기 서버 dry-run (${r:0:200})"; fi
     done
   else
-    log "건너뜀: Lease 네임스페이스 $IC_NS 가 아직 없다 (GitOps portal-provisioner 앱 뒤 make configure 를 한 번 더 돌리고 다시 본다)"
+    log "건너뜀: Lease 네임스페이스 $IC_NS 가 아직 없다 (GitOps 포털 실행 바탕·portal-provisioner 앱 뒤 다시 본다)"
   fi
   PK_AS=""
 
@@ -368,6 +377,7 @@ except Exception:
       jkv() { curl -s -o /dev/null -w '%{http_code}' -H @"$JWH" "$OB/v1/kv/data/$1"; }
       expect "JWT 허용: 대상 클러스터 kubeconfig KV 읽기" 200 "$(jkv "platform/provisioner/clusters/$T")"
       expect "JWT 허용: 도구 계정 KV 읽기" 200 "$(jkv platform/provisioner/container-registry)"
+      expect "JWT 허용: 빌드 CA 번들 KV 읽기" 200 "$(jkv platform/provisioner/ca-bundle)"
       expect "JWT 거부: 포털 KV (범위 밖)" 403 "$(jkv platform/portal/database)"
       expect "JWT 거부: break-glass KV (범위 밖)" 403 "$(jkv platform/ci-engine/break-glass)"
       curl -s -o /dev/null -X POST -H @"$JWH" "$OB/v1/auth/token/revoke-self" || true

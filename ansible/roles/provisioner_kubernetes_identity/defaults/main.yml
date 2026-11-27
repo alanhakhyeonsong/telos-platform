@@ -28,5 +28,3 @@ provisioner_kubernetes_identity_runtime_renew_after_days: 20
 # apps/portal-provisioner)가 만들고, 여기서는 이 SA 를 프로비저너 ClusterRole·쓰기 범위 정책에 넣는다
 provisioner_kubernetes_identity_in_cluster_namespace: app-platform-portal-provisioner
 provisioner_kubernetes_identity_in_cluster_sa: portal-provisioner
-# 적용 잠금 Lease (로컬 실행과 클러스터 안 실행이 같은 이름을 잡는다). 네임스페이스는 위 GitOps 네임스페이스
-provisioner_kubernetes_identity_lease_name: telos-provisioner-apply

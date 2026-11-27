@@ -3,8 +3,10 @@
 # SA 가 아직 없어도 만들 수 있고, 그 사이에는 아무도 이 권한을 쓰지 않는다.
 # - 프로비저너 ClusterRole: 로컬 SA 와 같은 telos-provisioner (권한을 넓히지 않는다. 쓰기 범위 정책도 같다)
 # - TokenReview: 내부 API 호출자(portal-api SA) 확인용. system:auth-delegator 대신 tokenreviews create 하나만 준다
-# - Lease: 적용 잠금. 두 주체(로컬 SA, 클러스터 안 SA)가 같은 이름을 잡는다. 놓기는 update(보유자 비우기)라 delete 는 주지 않는다
-- name: "클러스터 안 프로비저너 ClusterRole·TokenReview·Lease 역할: {{ provisioner_kubernetes_identity_cluster.id }}"
+# - Lease(적용 잠금) 권한은 GitOps 가 Lease 네임스페이스에 둔다(telos-gitops clusters/<mgmt>/portal, Role·RoleBinding telos-provisioner-lease,
+#   두 주체). 쓰기 범위 정책은 leases 를 대상으로 하지 않으므로 Lease 쓰기를 막지 않는다
+# - CA 번들: 로컬 실행의 ca-cert-file(빌드 Pod 에 넣는 PEM)과 같은 파일을 KV 에 둔다
+- name: "클러스터 안 프로비저너 ClusterRole·TokenReview: {{ provisioner_kubernetes_identity_cluster.id }}"
   kubernetes.core.k8s:
     kubeconfig: "{{ telos_kubeconfig }}"
     context: "{{ provisioner_kubernetes_identity_cluster.context }}"
@@ -37,55 +39,20 @@
           - kind: ServiceAccount
             name: "{{ provisioner_kubernetes_identity_in_cluster_sa }}"
             namespace: "{{ provisioner_kubernetes_identity_in_cluster_namespace }}"
-      # create 는 resourceNames 로 좁힐 수 없다. 묶는 곳이 Lease 네임스페이스 하나(RoleBinding)라 그 안에서만 만든다
-      - apiVersion: rbac.authorization.k8s.io/v1
-        kind: ClusterRole
-        metadata:
-          name: telos-provisioner-lease
-          labels: { telos.io/tenant: platform }
-        rules:
-          - { apiGroups: [coordination.k8s.io], resources: [leases], verbs: [create] }
-          - apiGroups: [coordination.k8s.io]
-            resources: [leases]
-            verbs: [get, update, patch]
-            resourceNames: ["{{ provisioner_kubernetes_identity_lease_name }}"]
 
-# Lease 네임스페이스는 GitOps 소유다(앱 네임스페이스 규칙, ADR 0008). Ansible 이 만들면 소유가 섞이므로 있을 때만 묶는다.
-# 새 환경은 A2(GitOps 가 네임스페이스를 만든 뒤) make configure 를 한 번 더 돌린다. 그 전에는 로컬 Lease 를 켜지 않는다(ADR 0033)
-- name: "Lease 네임스페이스 확인: {{ provisioner_kubernetes_identity_cluster.id }}"
-  kubernetes.core.k8s_info:
-    kubeconfig: "{{ telos_kubeconfig }}"
-    context: "{{ provisioner_kubernetes_identity_cluster.context }}"
-    api_version: v1
-    kind: Namespace
-    name: "{{ provisioner_kubernetes_identity_in_cluster_namespace }}"
-  register: provisioner_kubernetes_identity_lease_ns
-
-- name: "Lease 권한 (로컬 SA, 클러스터 안 SA): {{ provisioner_kubernetes_identity_cluster.id }}"
-  kubernetes.core.k8s:
-    kubeconfig: "{{ telos_kubeconfig }}"
-    context: "{{ provisioner_kubernetes_identity_cluster.context }}"
-    state: present
-    definition:
-      apiVersion: rbac.authorization.k8s.io/v1
-      kind: RoleBinding
-      metadata:
-        name: telos-provisioner-lease
-        namespace: "{{ provisioner_kubernetes_identity_in_cluster_namespace }}"
-        labels: { telos.io/tenant: platform }
-      roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: telos-provisioner-lease }
-      subjects:
-        - kind: ServiceAccount
-          name: "{{ provisioner_kubernetes_identity_sa }}"
-          namespace: "{{ provisioner_kubernetes_identity_namespace }}"
-        - kind: ServiceAccount
-          name: "{{ provisioner_kubernetes_identity_in_cluster_sa }}"
-          namespace: "{{ provisioner_kubernetes_identity_in_cluster_namespace }}"
-  when: provisioner_kubernetes_identity_lease_ns.resources | length > 0
-
-- name: "Lease 권한 건너뜀 (네임스페이스 없음): {{ provisioner_kubernetes_identity_cluster.id }}"
-  ansible.builtin.debug:
-    msg: >-
-      {{ provisioner_kubernetes_identity_in_cluster_namespace }} 이 아직 없다 (GitOps portal-provisioner 앱 전).
-      네임스페이스가 생긴 뒤 make configure 를 다시 실행하면 Lease 권한을 묶는다
-  when: provisioner_kubernetes_identity_lease_ns.resources | length == 0
+# 빌드 CA 번들 (ADR 0033). 프로비저너 settings.ca-cert-file 과 같은 PEM 이다(scripts/lib.sh build_ca_file 과 같은 선택:
+# profile-ca 는 프로필 CA, 그 밖은 common-facts 가 만드는 build-ca-bundle.pem). 클러스터 안 프로비저너는 자기 OpenBao 토큰으로 읽는다
+- name: "빌드 CA 번들 KV: {{ provisioner_kubernetes_identity_cluster.id }}"
+  ansible.builtin.include_role:
+    name: secrets_handoff
+    tasks_from: register.yml
+  vars:
+    secrets_handoff_secret:
+      name: provisioner-ca-bundle
+      kvOnly: true
+      kvPath: platform/provisioner/ca-bundle
+      data:
+        pem: >-
+          {{ lookup('ansible.builtin.file', telos_trust_ca_file if telos_cert_issuer == 'profile-ca'
+                    else telos_state_dir ~ '/pki/build-ca-bundle.pem') }}
+  when: telos_capabilities['secrets'].enabled | default(false)
