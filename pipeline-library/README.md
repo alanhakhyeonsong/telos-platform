@@ -123,6 +123,7 @@ flowchart LR
 
 - go·npm·pnpm 은 JUnit 리포터를 표준으로 강제하지 않는다(별도 이미지·의존성이 필요). 앱이 `test-results/` 아래 JUnit XML 을 남기면 수집한다. 테스트 성패는 명령 종료 코드로 판정한다.
 - Node 25 부터 corepack 이 Node 배포본에서 빠졌다. pnpm 은 corepack 이 없으면 `npm install -g corepack` 으로 사용자 영역에 설치한 뒤 `packageManager` 버전을 쓴다(패키지 저장소 접근 필요).
+- build 컨테이너는 4종 모두 비 root 다(UID·GID 1000, `runAsNonRoot`, `allowPrivilegeEscalation: false`). jnlp 가 체크아웃한 작업 공간과 소유자가 같다. golang 이미지는 UID 1000 사용자가 없어 `HOME=/home/jenkins/agent` 를 준다. temurin(`ubuntu`)·node(`node`)는 이미지 사용자의 HOME 을 쓴다.
 - 매개변수 `FORCE_TEST_FAILURE` 는 gradle 만 받는다(샘플 앱의 `telos.failTest` 속성). 다른 type 은 무시한다.
 - 옵션: timestamps, ansiColor, 빌드 30개 보관, 30분 제한.
 - 의존성 미러(`init.gradle`, `settings.xml`, `.npmrc`, `GOPROXY`)와 빌드 캐시는 아직 넣지 않았다(design.md §3.7.1, §6.3, ADR 0015).
