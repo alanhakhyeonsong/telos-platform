@@ -23,6 +23,7 @@ telosPipeline(type: 'gradle', app: 'my-api')
 | `context` | 아니오 | 저장소 안 경로 (기본 `dir`) | 이미지 빌드 컨텍스트이자 `Dockerfile` 위치 |
 | `services` | 아니오 | `['postgres']` | 테스트용 PostgreSQL 18 사이드카 |
 | `buildMemory` | 아니오 | `1Gi` ~ `16Gi` | 큰 빌드만 올립니다. 팀 빌드 쿼터 안이어야 합니다 |
+| `alsoPublish` | 아니오 | 앱 이름 목록 (예: `['my-worker']`) | 같은 이미지를 같은 팀의 다른 앱에도 배포합니다. 그 앱의 배포 정의(`apps/<앱>/app.yaml`)가 있어야 합니다 |
 
 - Jenkinsfile 에 `stage`, `agent`, `credentials` 를 직접 쓰지 않습니다. 쓰더라도 게시 자격 증명에는 닿지 않습니다.
 - 빌드 Pod 에는 Docker 가 없어 **Testcontainers 를 쓸 수 없습니다.** DB 시험이 필요하면 `services: ['postgres']` 를 씁니다. 테스트에는 `TELOS_TEST_POSTGRES_URL`, `TELOS_TEST_POSTGRES_USER` 가 넘어갑니다(127.0.0.1, 비밀번호 없음).

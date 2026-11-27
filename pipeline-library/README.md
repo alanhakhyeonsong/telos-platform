@@ -13,6 +13,7 @@ telosPipeline(type: 'gradle', app: 'sample-app')
 - `context` (선택, 기본 `dir`): 이미지 빌드 컨텍스트이자 `Dockerfile` 위치
 - `services` (선택): 시험 사이드카. `postgres` 는 빌드 Pod 에 PostgreSQL 18 을 붙이고(127.0.0.1, 비밀번호 없음) 시험에 `TELOS_TEST_POSTGRES_URL`·`TELOS_TEST_POSTGRES_USER` 를 넘긴다. 빌드 Pod 에는 Docker 가 없어 Testcontainers 를 못 쓰기 때문이다. 메모리 limit 512Mi 가 더해지므로 빌드 네임스페이스 쿼터에 여유가 있는 테넌트만 쓴다
 - `buildMemory` (선택): build 컨테이너 메모리 limit (`1Gi`~`16Gi`, 기본은 툴체인 값 gradle 2560Mi). 여러 모듈 Gradle 저장소처럼 큰 빌드만 올리고, 빌드 네임스페이스 쿼터(limits.memory) 안이어야 한다. portal-api 는 2560Mi 에서 build-logic 컴파일 중 OOMKilled 였다(2026-11-24)
+- `alsoPublish` (선택, 기본 빈 목록): 같은 이미지(같은 digest)를 함께 게시할 같은 테넌트 앱 이름 목록. 빌드·서명은 한 번이고 게시 단계가 `apps/<앱>/envs/<env>/values-image.yaml` 들을 한 커밋에 쓴다(4절). 이름은 RFC 1123 label(63자), 주 앱·중복은 거부. 테넌트 GitOps 저장소에 `apps/<앱>/app.yaml` 이 없으면 게시 단계가 실패한다. 예: `portal-api` 의 `alsoPublish: ['portal-provisioner']`(계획 provisioner-in-cluster PI-D7). (라이브 미검증)
 - 한 저장소에 앱이 여럿이면 앱마다 Jenkinsfile 을 두고 app.yaml `source.jenkinsfile` 로 경로를 준다 (5-5 D3). 예: `telos-portal` 의 `portal-app/Jenkinsfile`(`type: 'gradle', app: 'portal-api', context: 'portal-app', services: ['postgres']`), `frontend/Jenkinsfile`(`type: 'npm', app: 'portal-web', dir: 'frontend'`). 경로 인자 셋은 (라이브 미검증)
 - Job 은 테넌트 폴더 아래 있어야 한다. 테넌트 = `JOB_NAME` 첫 경로 (`team-sample/sample-app` → `team-sample`), Agent cloud = `build-<tenant>`.
 
@@ -157,6 +158,14 @@ sequenceDiagram
 6. push 가 거부되면 원격을 다시 받아 `reset --hard` 한 뒤 1번부터 반복한다(같은 파일을 두고 경합하므로 rebase 대신 다시 쓴다). 3회 실패하면 단계 실패.
 7. 커밋했으면 작업 공간에 `deploy.json` {env, deployTag, digest, gitopsCommit} 을 쓴다.
 
+`alsoPublish` 가 있으면 (`ALSO_PUBLISH`, 공백 구분):
+
+- 1·2번을 앱마다 따로 한다. 순서 검사는 앱마다 자기 `values-image.yaml` 의 `trace.sourceSha` 로 한다. 포털 롤백이 앱 하나의 파일만 되돌리므로(앱별 기록) 주 앱 기준으로 한꺼번에 판단하면 다른 앱 파일이 뒤로 가거나 앞으로 못 간다.
+- 함께 게시할 앱은 `app.yaml` `environments` 에 `- clusterId: <DEPLOY_ENV>` 가 없으면 생략하고, `app.yaml` 이 없으면 실패한다(이름 오타). 생략한 앱은 로그에 `<앱>: ... 게시 생략` 으로 남는다. 쓸 앱이 하나도 없으면 생략(성공).
+- 배포 태그는 한 번, 쓰는 파일은 고른 앱 전부다. 변경이 이 파일들 밖이면 실패한다. 메시지는 `deploy(<앱1>,<앱2>): ...`, 로그 줄 앞에 앱 이름이 붙는다.
+- `deploy.json` 은 이 Job 의 앱(주 앱) 기록이라(포털 `GITOPS_APPLIED`) 주 앱을 썼을 때만 쓰고, 쓴 앱 목록 `apps` 를 더한다. 함께 게시할 앱만 쓴 커밋은 `deploy.json` 이 없다(그 앱의 배포 기록은 포털이 동기화 리비전의 `trace.sourceSha` 로 맞춘다).
+- `alsoPublish` 가 없으면 로그·커밋·`deploy.json` 이 예전과 바이트 단위로 같다.
+
 ```yaml
 # 게시·승격 단계만 쓴다 (design.md §4.4.1, ADR 0013). 사람이 고치지 않는다.
 image:
@@ -189,10 +198,11 @@ bash -n publish.sh oci-tag.sh
 mise x shellcheck@0.10.0 -- shellcheck publish.sh oci-tag.sh
 ```
 
-`publish.sh` 는 `GITOPS_REPO` 가 `file://` 또는 `/` 로 시작하면 SSH 설정 없이 동작하고, `TELOS_OCI_TAG_CMD` 로 태그 명령을 바꿀 수 있다. 임시 bare 저장소와 두 커밋짜리 소스 저장소로 첫 게시, 같은 SHA 재실행, 오래된 SHA, `autoDeploy: false`, push 경합을 시험한다.
+`publish.sh` 는 `GITOPS_REPO` 가 `file://` 또는 `/` 로 시작하면 SSH 설정 없이 동작하고, `TELOS_OCI_TAG_CMD` 로 태그 명령을 바꿀 수 있다. 임시 bare 저장소와 두 커밋짜리 소스 저장소로 첫 게시, 같은 SHA 재실행, 오래된 SHA, `autoDeploy: false`, push 경합을 시험한다. `ALSO_PUBLISH` 는 두 앱, 두 번째 앱 `autoDeploy: false`, 두 번째 앱 환경 없음, 두 번째 앱 `app.yaml` 없음(실패)을 더한다.
 
 ## 6. 운영 메모
 
 - 게시 단계 실패는 이미지에 영향이 없다. 레지스트리에 이미지가 남아 있으므로 원인(키, known_hosts, 권한)을 고치고 같은 커밋으로 다시 빌드하거나 포털 "배포" 로 반영한다(design.md §5).
 - 롤백은 GitOps 저장소의 게시 커밋을 revert 한다. 새 태그를 만들지 않는다(ADR 0013).
+- `alsoPublish` 게시 커밋은 여러 앱 파일을 함께 바꾸므로 그 커밋을 revert 하면 모든 앱이 같이 돌아간다. 앱 하나만 되돌리려면 포털 롤백(앱별 `values-image.yaml` 되살리기)을 쓰거나 그 파일만 되돌린다.
 - 이미지 digest 는 분기마다 갱신한다(design.md §3.7.1). 갱신은 `docker buildx imagetools inspect <image:tag>` 의 index digest 로 한다.
