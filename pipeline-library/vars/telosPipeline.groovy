@@ -7,6 +7,8 @@
 //   dir: 툴체인 명령(시험·패키지)을 돌릴 하위 경로 (기본 저장소 루트). context: 이미지 빌드 컨텍스트이자 Dockerfile 위치 (기본 dir).
 //   services: 시험 사이드카. postgres 는 TELOS_TEST_POSTGRES_URL 로 시험에 알린다
 //   buildMemory: build 컨테이너 메모리 limit (예: '6Gi'). 큰 빌드만, 빌드 네임스페이스 쿼터 안에서
+//   alsoPublish: 같은 이미지(같은 digest)를 함께 게시할 같은 테넌트 앱 이름 목록 (예: ['portal-provisioner']). 빌드·서명은 한 번이고
+//     publish.sh 가 앱마다 autoDeploy·환경·순서를 따로 검사해 values-image.yaml 들을 한 커밋에 쓴다 (계획 provisioner-in-cluster PI-D7)
 // 단계: Checkout -> Test -> Package -> Image -> Record -> Publish(app.yaml autoDeploy: true 일 때 커밋)
 // 레지스트리 push, 서명·SBOM attestation(OpenBao Transit, cosign 형식), Publish 는 보호 브랜치 빌드만 한다. 판정은 io.telos.Gate (SCM head 기준, ADR 0016). 다른 빌드는 이미지를 만들기만 한다.
 // Agent 는 테넌트 빌드 cloud build-<tenant> 에서 뜬다. tenant 는 Job 경로 첫 폴더다.
@@ -105,6 +107,12 @@ def call(Map cfg = [:]) {
   if (app == null || !(app ==~ /[a-z0-9]([a-z0-9-]*[a-z0-9])?/)) {
     error "telosPipeline: app 은 소문자·숫자·- 로 쓴다 (받음: ${app})"
   }
+  String invalidAlso = invalidAlsoPublish(app, cfg.alsoPublish)
+  if (invalidAlso) {
+    error "telosPipeline: ${invalidAlso}"
+  }
+  // 게시 단계 환경. 함께 게시할 앱이 없으면 넘기지 않는다 (예전 게시와 같게)
+  List<String> alsoPublishEnv = cfg.alsoPublish ? ["ALSO_PUBLISH=${(cfg.alsoPublish as List<String>).join(' ')}"] : []
   // 테넌트 = Job 경로 첫 폴더. 폴더마다 자기 cloud 만 허용되어 있다 (design.md §3.15.2)
   List<String> jobPath = env.JOB_NAME.tokenize('/')
   if (jobPath.size() < 2) {
@@ -296,7 +304,7 @@ def call(Map cfg = [:]) {
                     'REGISTRY_CA_FILE=/home/jenkins/.telos/ca.crt',
                     "GITOPS_SSH_KEY=${keyFile}",
                     'GITOPS_KNOWN_HOSTS=/home/jenkins/.telos/gitops/known_hosts',
-                  ]) {
+                  ] + alsoPublishEnv) {
                     // GITOPS_REPO, GITOPS_BRANCH, DEPLOY_ENV 는 telos-build-sources 에서 jnlp 환경으로 들어온다
                     sh '.telos/publish.sh'
                   }
@@ -334,6 +342,29 @@ String invalidLayout(String workDir, String context, List<String> services) {
   }
   List<String> unknown = services.findAll { !SERVICES.containsKey(it) }
   return unknown ? "services 는 ${SERVICES.keySet()} 중에서 고른다 (받음: ${unknown})" : null
+}
+
+/**
+ * alsoPublish 는 비어 있거나 앱 이름(RFC 1123 label, 63자) 목록. 주 앱·중복 금지. 같은 테넌트 GitOps 저장소의 apps/<이름>/app.yaml 이
+ * 있는지는 게시 단계(publish.sh)가 저장소를 받은 뒤 확인한다(없으면 실패). 틀리면 사유, 맞으면 null
+ */
+@NonCPS
+String invalidAlsoPublish(String app, Object value) {
+  if (value == null) {
+    return null
+  }
+  if (!(value instanceof List)) {
+    return "alsoPublish 는 앱 이름 목록이다 (예: ['portal-provisioner'], 받음: ${value})"
+  }
+  List<String> names = (value as List).collect { it instanceof CharSequence ? it.toString() : null }
+  List bad = names.findAll { it == null || it.length() > 63 || !(it ==~ /[a-z0-9]([a-z0-9-]*[a-z0-9])?/) }
+  if (bad) {
+    return "alsoPublish 의 앱 이름은 소문자·숫자·- 63자 이내다 (받음: ${bad})"
+  }
+  if (names.contains(app) || names.unique(false).size() != names.size()) {
+    return "alsoPublish 에 주 앱(${app})이나 같은 이름을 두 번 넣지 않는다 (받음: ${names})"
+  }
+  return null
 }
 
 /** buildMemory 는 비어 있거나 1Gi~16Gi 범위의 Mi·Gi 값 (YAML 에 들어가므로 형식만 받는다) */
