@@ -2,3 +2,5 @@
 ansible-core==2.22.0
 kubernetes==37.0.2
 ansible-lint==26.11.0
+# make lint 의 테넌트 스키마 검사 (telos-gitops schemas/check-tenants.py). ansible-lint 가 끌어오는 버전과 같게 고정
+jsonschema==4.26.0

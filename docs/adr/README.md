@@ -35,6 +35,7 @@
 | [0029](0029-observability-first-stack.md) | 관측 1차 스택은 Management 에 Prometheus·Loki·Grafana 를 두고, 대상 클러스터는 Alloy 가 ops Gateway 로 보낸다 | 채택 |
 | [0030](0030-observability-second-stack.md) | 관측 2차는 앱 신호를 OTLP 로 같은 클러스터 Alloy 에 받고, Tempo 와 Alertmanager 를 Management 에 더한다 | 채택 |
 | [0031](0031-trn-logical-environment.md) | TRN 의 환경 부분은 논리 환경(mgmt, alpha, beta, prod)이고, CLUSTER_ID 는 물리 식별에만 쓴다 | 채택 |
+| [0032](0032-portal-platform-catalog-pull-requests.md) | 포털은 플랫폼 카탈로그(telos-gitops)에 팀 등록 PR 만 연다. 포털 App 설치, `portal/*` 브랜치, 병합은 사람 | 채택 |
 
 ## 형식
 

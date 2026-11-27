@@ -3,6 +3,8 @@ SHELL := /bin/bash
 SHELLCHECK ?= mise x shellcheck@0.10.0 -- shellcheck
 SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/cluster-hosts.sh scripts/stop.sh scripts/start.sh scripts/openbao-ansible-login.sh scripts/provisioner-login.sh scripts/provision.sh scripts/portal-dev.sh scripts/verify-provisioner-identity.sh scripts/verify-provisioner.sh scripts/verify-portal-identity.sh scripts/verify-observe.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/verify-stage3.sh scripts/verify-stage4.sh scripts/verify-all.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh scripts/chart-publish.sh scripts/ci-first-build.sh scripts/tf.sh scripts/plan-guard.sh scripts/tests/test-plan-guard.sh pipeline-library/resources/io/telos/publish.sh pipeline-library/resources/io/telos/oci-tag.sh
 VENV := .venv
+# 테넌트 원본 검사기는 telos-gitops 에 있다 (schemas/check-tenants.py, ADR 0032). worktree 에서는 TELOS_GITOPS_DIR 로 지정한다
+TELOS_GITOPS_DIR ?= ../telos-gitops
 PROFILE ?= local
 ANSIBLE_PLAYBOOK := cd ansible && ../$(VENV)/bin/ansible-playbook -i localhost,
 # 부트스트랩 재개 단계 (ADR 0026). 비우면 P1 부터
@@ -134,7 +136,7 @@ lint:
 	@cd ansible && ../$(VENV)/bin/ansible-lint -q playbooks roles
 	@$(VENV)/bin/python scripts/tests/test-bootstrap-phases.py
 	@$(VENV)/bin/python scripts/tests/test-stage-map.py
-	@$(VENV)/bin/python scripts/tests/test-tenant-ids.py
+	@$(VENV)/bin/python $(TELOS_GITOPS_DIR)/schemas/check-tenants.py
 	@echo "lint OK"
 
 chart-publish:

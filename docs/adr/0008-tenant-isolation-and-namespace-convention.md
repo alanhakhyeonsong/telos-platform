@@ -36,7 +36,7 @@
 
 앱 네임스페이스 `app-<tenant>-<app>` 은 한 가지로만 읽혀야 한다. 테넌트 ID 하나가 다른 테넌트 ID 에 `-` 를 붙여 시작하면(예: `team` 과 `team-sample`) 팀 `team` 의 앱 `sample-foo` 와 팀 `team-sample` 의 앱 `foo` 가 같은 네임스페이스 `app-team-sample-foo` 가 된다. 포털의 관측·런타임 조회는 인가를 TRN(팀·앱)으로 하고 데이터 범위를 이 네임스페이스로 거르므로, 그 경우 팀 `team` 사용자가 팀 `team-sample` 의 지표·로그를 볼 수 있다(계획 `portal-observe-mgmt-delivery` P4 리뷰).
 
-- 규칙: 어떤 테넌트 ID 도 다른 테넌트 ID + `-` 로 시작하지 않는다. `make lint`(`scripts/tests/test-tenant-ids.py`)가 `telos-gitops/tenants/` 에서 검사한다.
+- 규칙: 어떤 테넌트 ID 도 다른 테넌트 ID + `-` 로 시작하지 않는다. `telos-gitops/schemas/check-tenants.py`(2026-11-28 `scripts/tests/test-tenant-ids.py` 에서 옮김, ADR 0032)가 `tenants/` 에서 검사하고, `make lint` 와 telos-gitops PR CI 가 같은 스크립트를 부른다. 포털 팀 등록도 이 규칙으로 거부한다.
 - 지금 테넌트(`platform`, `team-sample`, `team-prove`)는 규칙을 만족한다.
 - 포털은 이 규칙에 기대되, 트레이스 조회는 resource `service.namespace`(= 테넌트)도 함께 걸러 한 겹 더 막는다.
 - 다시 검토할 조건: 앱 네임스페이스 이름 규칙을 바꿀 때(예: 구분자를 `--` 로).
