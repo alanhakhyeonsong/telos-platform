@@ -1,4 +1,4 @@
-# 포털 권한 시험 사용자 (5-5 P3, 프로필에 test-users.yaml 이 있을 때. nhncloud 는 sample-dev 만). main.yml 의 기반 설정 블록 안에서 portal.yml 다음에 부른다.
+# 포털 권한 시험 사용자 (5-5 P3, 프로필에 test-users.yaml 이 있을 때. nhncloud 도 같은 사용자). main.yml 의 기반 설정 블록 안에서 portal.yml 다음에 부른다.
 # 사용자는 비밀번호가 없을 때만 만든다(이후 실행은 비밀번호를 건드리지 않는다). 팀 그룹은 있는 것만 소속을 맞춘다
 - name: 시험 사용자 존재 확인
   ansible.builtin.uri:
