@@ -100,8 +100,9 @@ ob "거부 (자기 JWT 역할, ADR 0033)" "auth/jwt-telos-$M/role/telos-provisio
 if [[ "$PORTAL_ON" == "true" ]]; then
   ob "허용 (클러스터 안 실행의 대상 클러스터 kubeconfig, ADR 0033)" "kv/data/platform/provisioner/clusters/$T" "read"
   ob "허용 (클러스터 안 실행의 빌드 CA 번들, ADR 0033)" "kv/data/platform/provisioner/ca-bundle" "read"
-  if curl -s -H @"$OBH" "$OB/v1/kv/data/platform/provisioner/ca-bundle" | jq -r '.data.data.pem // ""' \
-      | grep -q -- '-----BEGIN CERTIFICATE-----'; then pass "빌드 CA 번들 KV: PEM 인증서"
+  # PEM 이 수백 KB 라 jq | grep -q 로 이으면 grep 이 먼저 끝나 jq 가 SIGPIPE 를 받고 pipefail 로 거짓 실패한다. 개수로 센다
+  ca_certs="$(curl -s -H @"$OBH" "$OB/v1/kv/data/platform/provisioner/ca-bundle" | jq -r '.data.data.pem // ""' | grep -c -- '-----BEGIN CERTIFICATE-----' || true)"
+  if [[ "${ca_certs:-0}" -gt 0 ]]; then pass "빌드 CA 번들 KV: PEM 인증서 ${ca_certs}개"
   else fail "빌드 CA 번들 KV: PEM 인증서가 없다 (make configure)"; fi
 fi
 
