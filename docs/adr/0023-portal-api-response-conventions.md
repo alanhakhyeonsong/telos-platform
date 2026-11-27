@@ -46,5 +46,7 @@
 
 - portal-api 가 OTel 을 켠 실행(Management 배포)에서는 `traceId`·`X-Trace-Id`·로그 MDC `traceId` 가 그 요청의 서버 스팬 트레이스 ID 다. 같은 값으로 Loki 로그(`trace_id`)와 Tempo 트레이스를 찾는다.
 - OTel 이 꺼진 실행(local 개발, 시험)은 지금처럼 서버가 만든 값을 쓴다. 필터는 지우지 않고 "현재 스팬의 트레이스 ID, 없으면 새 값" 으로 바꾼다. 서버 관측 필터 뒤, 보안 필터 앞에서 돈다(401·403 에도 같은 값).
-- 들어오는 전파 헤더(`traceparent`)는 공개 경로에서 받지 않는다. 받으면 사용자가 트레이스 ID 를 정할 수 있어 "들어오는 값은 쓰지 않는다" 원칙(로그 위조 방지)이 깨진다. 막는 위치(Boot 전파 설정, 또는 Gateway 에서 헤더 제거)는 구현 때 실측으로 정한다. 클러스터 안 기계 호출(`/hooks`)도 같다.
+- 들어오는 전파 헤더(`traceparent`)는 공개 경로에서 받지 않는다. 받으면 사용자가 트레이스 ID 를 정할 수 있어 "들어오는 값은 쓰지 않는다" 원칙(로그 위조 방지)이 깨진다. 막는 위치는 portal-api 의 첫 필터 `PropagationHeaderFilter`(HIGHEST_PRECEDENCE, 서버 관측 필터보다 앞)다. W3C `traceparent`·`tracestate`·`baggage` 와 B3 헤더를 요청에서 가린다. 클러스터 안 기계 호출(`/hooks`)도 같다. 나가는 호출(도구 API)에는 W3C 전파를 그대로 보낸다(2026-11-27 구현).
+  - Boot 전파 설정(`management.tracing.propagation.consume`)은 고르지 않았다. 나가는 쪽 설정과 함께 묶여 있고, 빈 목록이 기본값으로 돌아가는지 버전마다 확인해야 한다. Gateway 헤더 제거는 포털 밖 설정이라 포털 시험으로 지킬 수 없다.
+  - 실측: 내보내기가 켜진 조건에서 가림 필터를 빼면 `X-Trace-Id` 가 보낸 `traceparent` 의 트레이스 ID 와 같아졌다(`TraceIdTracingTest` 대조군, lessons-log 2026-11-27).
 - 감사 기록 `audit_event.request_id` 는 같은 값을 쓴다.
