@@ -1,0 +1,91 @@
+# 클러스터 안 프로비저너 신원 (ADR 0033, design.md §3.14.1). cluster.yml 이 Management 에서 쓰기 범위 정책 뒤에 부른다.
+# 워크로드·네임스페이스·SA(app-platform-portal-provisioner/portal-provisioner)는 GitOps 가 만든다. 바인딩은 SA 이름만 가리키므로
+# SA 가 아직 없어도 만들 수 있고, 그 사이에는 아무도 이 권한을 쓰지 않는다.
+# - 프로비저너 ClusterRole: 로컬 SA 와 같은 telos-provisioner (권한을 넓히지 않는다. 쓰기 범위 정책도 같다)
+# - TokenReview: 내부 API 호출자(portal-api SA) 확인용. system:auth-delegator 대신 tokenreviews create 하나만 준다
+# - Lease: 적용 잠금. 두 주체(로컬 SA, 클러스터 안 SA)가 같은 이름을 잡는다. 놓기는 update(보유자 비우기)라 delete 는 주지 않는다
+- name: "클러스터 안 프로비저너 ClusterRole·TokenReview·Lease 역할: {{ provisioner_kubernetes_identity_cluster.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ provisioner_kubernetes_identity_cluster.context }}"
+    state: present
+    definition:
+      - apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRoleBinding
+        metadata:
+          name: telos-provisioner-in-cluster
+          labels: { telos.io/tenant: platform }
+        roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: telos-provisioner }
+        subjects:
+          - kind: ServiceAccount
+            name: "{{ provisioner_kubernetes_identity_in_cluster_sa }}"
+            namespace: "{{ provisioner_kubernetes_identity_in_cluster_namespace }}"
+      - apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRole
+        metadata:
+          name: telos-provisioner-tokenreview
+          labels: { telos.io/tenant: platform }
+        rules:
+          - { apiGroups: [authentication.k8s.io], resources: [tokenreviews], verbs: [create] }
+      - apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRoleBinding
+        metadata:
+          name: telos-provisioner-tokenreview
+          labels: { telos.io/tenant: platform }
+        roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: telos-provisioner-tokenreview }
+        subjects:
+          - kind: ServiceAccount
+            name: "{{ provisioner_kubernetes_identity_in_cluster_sa }}"
+            namespace: "{{ provisioner_kubernetes_identity_in_cluster_namespace }}"
+      # create 는 resourceNames 로 좁힐 수 없다. 묶는 곳이 Lease 네임스페이스 하나(RoleBinding)라 그 안에서만 만든다
+      - apiVersion: rbac.authorization.k8s.io/v1
+        kind: ClusterRole
+        metadata:
+          name: telos-provisioner-lease
+          labels: { telos.io/tenant: platform }
+        rules:
+          - { apiGroups: [coordination.k8s.io], resources: [leases], verbs: [create] }
+          - apiGroups: [coordination.k8s.io]
+            resources: [leases]
+            verbs: [get, update, patch]
+            resourceNames: ["{{ provisioner_kubernetes_identity_lease_name }}"]
+
+# Lease 네임스페이스는 GitOps 소유다(앱 네임스페이스 규칙, ADR 0008). Ansible 이 만들면 소유가 섞이므로 있을 때만 묶는다.
+# 새 환경은 A2(GitOps 가 네임스페이스를 만든 뒤) make configure 를 한 번 더 돌린다. 그 전에는 로컬 Lease 를 켜지 않는다(ADR 0033)
+- name: "Lease 네임스페이스 확인: {{ provisioner_kubernetes_identity_cluster.id }}"
+  kubernetes.core.k8s_info:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ provisioner_kubernetes_identity_cluster.context }}"
+    api_version: v1
+    kind: Namespace
+    name: "{{ provisioner_kubernetes_identity_in_cluster_namespace }}"
+  register: provisioner_kubernetes_identity_lease_ns
+
+- name: "Lease 권한 (로컬 SA, 클러스터 안 SA): {{ provisioner_kubernetes_identity_cluster.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ provisioner_kubernetes_identity_cluster.context }}"
+    state: present
+    definition:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: telos-provisioner-lease
+        namespace: "{{ provisioner_kubernetes_identity_in_cluster_namespace }}"
+        labels: { telos.io/tenant: platform }
+      roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: telos-provisioner-lease }
+      subjects:
+        - kind: ServiceAccount
+          name: "{{ provisioner_kubernetes_identity_sa }}"
+          namespace: "{{ provisioner_kubernetes_identity_namespace }}"
+        - kind: ServiceAccount
+          name: "{{ provisioner_kubernetes_identity_in_cluster_sa }}"
+          namespace: "{{ provisioner_kubernetes_identity_in_cluster_namespace }}"
+  when: provisioner_kubernetes_identity_lease_ns.resources | length > 0
+
+- name: "Lease 권한 건너뜀 (네임스페이스 없음): {{ provisioner_kubernetes_identity_cluster.id }}"
+  ansible.builtin.debug:
+    msg: >-
+      {{ provisioner_kubernetes_identity_in_cluster_namespace }} 이 아직 없다 (GitOps portal-provisioner 앱 전).
+      네임스페이스가 생긴 뒤 make configure 를 다시 실행하면 Lease 권한을 묶는다
+  when: provisioner_kubernetes_identity_lease_ns.resources | length == 0

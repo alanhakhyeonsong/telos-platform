@@ -3,7 +3,9 @@
 # 같은 이름 eso-telos-<cluster>-platform 이 Management 에서는 플랫폼 소비자, 대상 클러스터에서는 테넌트 platform 이다.
 # 테넌트 인증서 동기화(N6 계약 D2)의 Management eso-cert-push 와 대상 eso-gateway 역할·정책도 막는다 (테넌트 이름 gateway 는 예약)
 # deny 목록은 Ansible 이 인벤토리에서 만든다
+# 클러스터 안 실행(ADR 0033)은 JWT 토큰을 갱신한다
 path "auth/token/lookup-self" { capabilities = ["read"] }
+path "auth/token/renew-self" { capabilities = ["update"] }
 path "auth/token/revoke-self" { capabilities = ["update"] }
 
 # 도구 계정 자격 증명 (Ansible 이 넣는다)

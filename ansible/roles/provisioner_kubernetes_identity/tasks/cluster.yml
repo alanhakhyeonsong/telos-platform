@@ -13,6 +13,11 @@
     provisioner_kubernetes_identity_is_mgmt: "{{ provisioner_kubernetes_identity_cluster.role == 'management' }}"
     provisioner_kubernetes_identity_user: >-
       system:serviceaccount:{{ provisioner_kubernetes_identity_namespace }}:{{ provisioner_kubernetes_identity_sa }}
+    # 클러스터 안 프로비저너 (ADR 0033): 포털이 켜진 프로필의 Management 에만 둔다. 대상 클러스터는 KV 의 kubeconfig(위 SA 토큰)로 쓴다
+    provisioner_kubernetes_identity_in_cluster: >-
+      {{ provisioner_kubernetes_identity_cluster.role == 'management' and (telos_portal.enabled | default(false)) }}
+    provisioner_kubernetes_identity_in_cluster_user: >-
+      system:serviceaccount:{{ provisioner_kubernetes_identity_in_cluster_namespace }}:{{ provisioner_kubernetes_identity_in_cluster_sa }}
     provisioner_kubernetes_identity_write: [get, list, watch, create, update, patch]
     # 대상 클러스터 테넌트 인증서를 Management 에서 받는다 (acme-dnsplus). local(profile-ca)은 지금처럼 Certificate 를 만든다
     provisioner_kubernetes_identity_tls_external: >-
@@ -94,9 +99,14 @@
             resourceRules: >-
               {{ provisioner_kubernetes_identity_mgmt_match if provisioner_kubernetes_identity_is_mgmt
                  else provisioner_kubernetes_identity_target_match }}
+          # 정책 대상은 username 으로 고른다. 여기 없는 주체에는 정책이 아예 걸리지 않으므로(fail-open), 프로비저너 ClusterRole 을
+          # 받는 주체는 모두 여기 있어야 한다. 클러스터 안 SA 의 바인딩은 이 작업 뒤에 만든다 (ADR 0033)
           matchConditions:
             - name: provisioner-only
-              expression: "request.userInfo.username == '{{ provisioner_kubernetes_identity_user }}'"
+              expression: >-
+                request.userInfo.username in {{ ([provisioner_kubernetes_identity_user]
+                  + ([provisioner_kubernetes_identity_in_cluster_user] if provisioner_kubernetes_identity_in_cluster | bool else []))
+                  | to_json }}
           variables: "{{ provisioner_kubernetes_identity_common_vars }}"
           validations: >-
             {{ provisioner_kubernetes_identity_common_validations
@@ -304,6 +314,21 @@
           그 테넌트 pull 키만, {{ provisioner_kubernetes_identity_gateway_namespace }} 에서는(acme-dnsplus)
           {{ provisioner_kubernetes_identity_gateway_name }}-<tenant>-tls 와 스토어 {{ provisioner_kubernetes_identity_gateway_store }},
           키 clusters/{{ provisioner_kubernetes_identity_cluster.id }}/tls/{{ provisioner_kubernetes_identity_gateway_name }}-<tenant> 만
+
+# 클러스터 안 프로비저너 신원 (ADR 0033). 쓰기 범위 정책에 이 SA 를 넣은 뒤에 바인딩한다
+- name: "클러스터 안 프로비저너 신원: {{ provisioner_kubernetes_identity_cluster.id }}"
+  ansible.builtin.include_tasks: in-cluster.yml
+  when: provisioner_kubernetes_identity_in_cluster | bool
+
+# 클러스터 안 프로비저너가 대상 클러스터에 쓰는 kubeconfig (ADR 0033, PI-D3). 로컬 실행과 같은 SA(위 telos-provisioner)의 기한 있는 토큰이다.
+# 프로비저너는 자기 OpenBao 토큰(정책 telos-provisioner, kv/platform/provisioner/* 읽기)으로 직접 읽는다. ESO 로 꺼내지 않는다
+- name: "클러스터 안 프로비저너의 대상 클러스터 kubeconfig: {{ provisioner_kubernetes_identity_cluster.id }}"
+  ansible.builtin.include_tasks: sa-kubeconfig-kv.yml
+  vars:
+    provisioner_kubernetes_identity_kv_sa: "{{ provisioner_kubernetes_identity_sa }}"
+    provisioner_kubernetes_identity_kv_name: "provisioner-{{ provisioner_kubernetes_identity_cluster.id }}"
+    provisioner_kubernetes_identity_kv_path: "platform/provisioner/clusters/{{ provisioner_kubernetes_identity_cluster.id }}"
+  when: not provisioner_kubernetes_identity_is_mgmt and (telos_portal.enabled | default(false))
 
 # 포털 런타임 조회 신원 (5-5). 대상 클러스터에만 둔다
 - name: "포털 런타임 조회 신원: {{ provisioner_kubernetes_identity_cluster.id }}"
