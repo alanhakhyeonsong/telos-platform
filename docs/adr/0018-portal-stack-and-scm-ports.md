@@ -20,7 +20,7 @@ Spring Boot 3.5 는 2026-06-30 에 OSS 지원이 끝났다(상용 지원만 2032
 | 저장소 | `telos-portal` 하나에 BE 와 FE 를 둔다(모노레포). BE Gradle 은 루트, FE 는 `frontend/`(Vite). API 계약(OpenAPI)에서 FE 타입을 만든다. CI 는 경로별로 나눈다 (2026-11-23 결정) |
 | 배포 형태 | BE 와 FE 를 별도 이미지로 배포한다. `portal-api`(Spring Boot jar), `portal-web`(정적 파일, nginx 계열 비루트). 배포 단위도 이미지마다 따로 둔다(values·digest·Application·롤백이 각각). 브라우저는 `portal-api` 의 BFF 세션(HttpOnly 쿠키)으로 API 에 닿고 토큰을 갖지 않는다 (2026-11-23 결정, 이전에는 5-5 로 미뤄 둔 항목, design.md §3.11.5) |
 | 레이어·이름 규칙 | `adapter → application → domain`, domain 은 프레임워크 import 금지, `*InPort`·`*OutPort`·`*UseCase`, 어댑터 패키지 `<기술>In`·`<기술>Out`. ArchUnit 으로 빌드 단계 강제 |
-| 도구 클라이언트 | 공통 모듈로 두고 레이어 규칙에서 뺀다. 업무 모듈 OutPort 어댑터가 쓴다 |
+| 도구 클라이언트 | 공통 모듈로 두고 레이어 규칙에서 뺀다. 도메인 모듈 OutPort 어댑터가 쓴다 |
 | Git 작업 | `GitRepositoryOutPort` = JGit (clone, commit, push, revert) |
 | SCM 벤더 API | `ScmVendorOutPort` = GitHub, GitLab, Gitea 어댑터 (PR·MR, 웹훅 서명 검증, 읽기 자격 증명 발급, 저장소 생성·연결 확인) |
 | 도구 API | 역할마다 OutPort: `CiEngineOutPort`, `GitOpsCdOutPort`, `ContainerRegistryOutPort`, `SecretsOutPort`, `IdentityOutPort`. 도구 계정 선택도 Port 뒤에 둔다 |
