@@ -1,0 +1,4 @@
+# gitleaks 오탐 예외. 실제 비밀값이 아닌 시험용 더미값만 둔다.
+# scripts/tests/test_dnsplus_sync.py 의 APPKEY 는 단위 시험용 고정 문자열이다.
+f6eaba087c83d50a79e2d7485d7f5e3b0977348e:scripts/tests/test_dnsplus_sync.py:generic-api-key:22
+scripts/tests/test_dnsplus_sync.py:generic-api-key:22
