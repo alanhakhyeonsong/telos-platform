@@ -109,6 +109,10 @@ def call(Map cfg = [:]) {
   if (app == null || !(app ==~ /[a-z0-9]([a-z0-9-]*[a-z0-9])?/)) {
     error "telosPipeline: app 은 소문자·숫자·- 로 쓴다 (받음: ${app})"
   }
+  String jobMismatch = appJobMismatch(app, io.telos.Gate.inspect().job as String)
+  if (jobMismatch) {
+    error "telosPipeline: ${jobMismatch}"
+  }
   String invalidAlso = invalidAlsoPublish(app, cfg.alsoPublish)
   if (invalidAlso) {
     error "telosPipeline: ${invalidAlso}"
@@ -391,6 +395,26 @@ String invalidLayout(String workDir, String context, List<String> services) {
  * alsoPublish 는 비어 있거나 앱 이름(RFC 1123 label, 63자) 목록. 주 앱·중복 금지. 같은 테넌트 GitOps 저장소의 apps/<이름>/app.yaml 이
  * 있는지는 게시 단계(publish.sh)가 저장소를 받은 뒤 확인한다(없으면 실패). 틀리면 사유, 맞으면 null
  */
+// Jenkinsfile 의 app 이 이 Job 의 앱(경로 <tenant>/<app>/<branch> 의 두 번째)과 다르면 문구, 같으면 null.
+// 다르면 이 Job 이 다른 앱 이름으로 이미지·서명·GitOps values 를 게시한다(2026-11-28 W4: team-prove/prove-connect 가
+// telos-prove-app 의 app: 'prove-app' 으로 prove-app 을 게시하고 자기 values-image.yaml 은 생기지 않았다).
+// Job 경로는 env.JOB_NAME 이 아니라 Gate.inspect() 의 소유 빌드 job 이다 (withEnv 로 바꿀 수 없다). 경로가 세 단계가
+// 아니면(테넌트 폴더 아래 multibranch 가 아니면) 판정하지 않는다: 그런 Job 은 Gate 가 게시를 거부한다.
+@NonCPS
+String appJobMismatch(String app, String jobFullName) {
+  List<String> parts = (jobFullName ?: '').tokenize('/')
+  if (parts.size() != 3) {
+    return null
+  }
+  String jobApp = parts[1]
+  if (jobApp == app) {
+    return null
+  }
+  return "Jenkinsfile 의 app(${app}) 이 이 Job 의 앱(${parts[0]}/${jobApp})과 다르다. " +
+    "이대로면 ${app} 의 이미지와 배포 값에 게시한다. 이 저장소가 ${jobApp} 의 소스면 Jenkinsfile 을 telosPipeline(app: '${jobApp}', ...) 으로 고치고, " +
+    "${app} 의 소스라면 ${jobApp} 앱을 이 저장소가 아니라 전용 저장소(또는 같은 저장소의 다른 Jenkinsfile 경로, app.yaml source.jenkinsfile)로 연결한다"
+}
+
 @NonCPS
 String invalidAlsoPublish(String app, Object value) {
   if (value == null) {
