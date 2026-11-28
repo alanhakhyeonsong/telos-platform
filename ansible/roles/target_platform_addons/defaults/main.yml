@@ -1,7 +1,101 @@
 # 이미지 서명·SBOM 검증 정책은 프로비저너가 테넌트마다 만든다 (5-4 P7 A안). 동작(Deny·Audit)은 telos-portal 설정
 # telos.provisioner.settings.image-verify-action·sbom-verify-action (기본 Deny, design.md §3.8). 문제가 생기면 지우기 전에 Audit 로 내린다
 target_platform_addons_kyverno_chart_version: 3.9.2
+# 차트 버전은 여기 한 곳에 둔다. 설치와 되돌리기(helm-reconcile.yml)가 같은 값을 쓴다 (다르면 되돌리기가 이전 버전으로 upgrade 한다)
+target_platform_addons_cert_manager_chart_version: v1.21.3
+target_platform_addons_envoy_gateway_chart_version: v1.10.0
+target_platform_addons_external_secrets_chart_version: 2.14.0
 # 관측 수집 (ADR 0029). kube-state-metrics·node-exporter 는 kube-prometheus-stack 93.1.1 하위 차트와 같은 버전
 target_platform_addons_alloy_chart_version: 1.15.0
 target_platform_addons_kube_state_metrics_chart_version: 9.0.0
 target_platform_addons_node_exporter_chart_version: 5.0.0
+
+# ---------------------------------------------------------------- 애드온 드리프트 점검 (계획 infra-solver-backup-drift D, design.md §6.4)
+# 대상 클러스터 CronJob 이 managedFields 로 "허용 목록 밖 관리자가 바꾼 필드" 와 "configure 때 있던 오브젝트의 삭제" 를 찾는다.
+# 경보는 mgmt Prometheus TelosAddonDrift (kube-state-metrics CronJob 지표), 상세는 Loki ({namespace="telos-drift"}).
+target_platform_addons_drift_enabled: true
+target_platform_addons_drift_namespace: telos-drift
+target_platform_addons_drift_schedule: "*/15 * * * *"
+# python:3.14.2-slim (2026-11-28 조회, 표준 라이브러리만 쓴다)
+target_platform_addons_drift_image: "python:3.14.2-slim@sha256:1a3c6dbfd2173971abba880c3cc2ec4643690901f6ad6742d0827bae6cefc925"
+# 점검할 애드온 네임스페이스. 관측 수집기 네임스페이스는 관측이 켜진 대상만 더한다 (drift.yml)
+target_platform_addons_drift_base_namespaces:
+  - telos-cert-manager
+  - telos-envoy-gateway
+  - telos-gateway
+  - telos-external-secrets
+  - telos-kyverno
+  - telos-drift
+# 네임스페이스 안 리소스 종류. Secret 은 넣지 않는다 (값을 읽게 된다)
+target_platform_addons_drift_namespaced:
+  - { path: /api/v1, resource: services }
+  - { path: /api/v1, resource: serviceaccounts }
+  - { path: /api/v1, resource: configmaps }
+  - { path: /apis/apps/v1, resource: deployments }
+  - { path: /apis/apps/v1, resource: daemonsets }
+  - { path: /apis/apps/v1, resource: statefulsets }
+  - { path: /apis/batch/v1, resource: cronjobs }
+  - { path: /apis/rbac.authorization.k8s.io/v1, resource: roles }
+  - { path: /apis/rbac.authorization.k8s.io/v1, resource: rolebindings }
+  - { path: /apis/networking.k8s.io/v1, resource: networkpolicies }
+  - { path: /apis/policy/v1, resource: poddisruptionbudgets }
+  - { path: /apis/gateway.networking.k8s.io/v1, resource: gateways }
+  - { path: /apis/gateway.envoyproxy.io/v1alpha1, resource: envoyproxies }
+  - { path: /apis/gateway.envoyproxy.io/v1alpha1, resource: clienttrafficpolicies }
+  - { path: /apis/external-secrets.io/v1, resource: externalsecrets }
+# 클러스터 범위 리소스 종류. 애드온 것만 본다: helm 릴리스 네임스페이스가 위 목록, 아래 이름 목록, 아래 CRD 그룹
+target_platform_addons_drift_cluster_scoped:
+  - { path: /api/v1, resource: namespaces }
+  - { path: /apis/rbac.authorization.k8s.io/v1, resource: clusterroles }
+  - { path: /apis/rbac.authorization.k8s.io/v1, resource: clusterrolebindings }
+  - { path: /apis/admissionregistration.k8s.io/v1, resource: validatingwebhookconfigurations }
+  - { path: /apis/admissionregistration.k8s.io/v1, resource: mutatingwebhookconfigurations }
+  - { path: /apis/admissionregistration.k8s.io/v1, resource: validatingadmissionpolicies }
+  - { path: /apis/admissionregistration.k8s.io/v1, resource: validatingadmissionpolicybindings }
+  - { path: /apis/apiextensions.k8s.io/v1, resource: customresourcedefinitions }
+  - { path: /apis/gateway.networking.k8s.io/v1, resource: gatewayclasses }
+  - { path: /apis/external-secrets.io/v1, resource: clustersecretstores }
+# helm 밖에서 Ansible 이 직접 적용하는 클러스터 범위 오브젝트 (cluster.yml, observability.yml). 네임스페이스는 drift.yml 이 채운다
+target_platform_addons_drift_cluster_names:
+  validatingadmissionpolicies: [telos-tenant-image-source]
+  validatingadmissionpolicybindings: [telos-tenant-image-source]
+  gatewayclasses: [telos]
+  clustersecretstores: [openbao-kyverno, openbao-gateway, openbao-observability]
+# helm 릴리스 표시가 없는 CRD (Gateway API·Envoy Gateway CRD 는 렌더링해 server-side apply 한다)
+target_platform_addons_drift_crd_groups: [gateway.networking.k8s.io, gateway.envoyproxy.io]
+# 드리프트로 보지 않는 관리자. Ansible(helm, server-side apply 이름, k8s 모듈 기본 이름 OpenAPI-Generator), 프로비저너(테넌트 리스너 등),
+# 애드온 컨트롤러와 Kubernetes 구성요소. kubectl-* (edit, patch, apply, scale, label, set, rollout) 는 넣지 않는다.
+# W4 대조군에서 `make drift-check MODE=report` 로 실제 이름을 보고 맞춘다 (라이브 미검증)
+target_platform_addons_drift_allowed_managers:
+  - helm
+  - telos-ansible
+  - telos-bootstrap
+  - OpenAPI-Generator
+  - before-first-apply
+  - telos-provisioner*
+  - kube-controller-manager
+  - kube-scheduler
+  - kube-apiserver
+  - kubelet
+  - cert-manager-*
+  - cainjector
+  - envoy-gateway
+  - external-secrets
+  - kyverno*
+  - kube-state-metrics
+# 특정 오브젝트·관리자 조합을 드리프트로 보지 않을 때 (resource, namespace, name, manager. 생략하면 *). 쓰면 이유를 주석으로 남긴다.
+# fields(필드 경로 패턴 목록)가 있으면 그 관리자가 가진 필드가 모두 패턴에 맞을 때만 무시한다
+target_platform_addons_drift_ignore:
+  # kubectl rollout restart 는 재시작 시각 주석만 쓴다. 설정 변경이 아니고 manifest 밖 필드라 reconcile 로도 지워지지 않는다
+  - manager: kubectl-rollout
+    fields: ["spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt"]
+# 목록(inventory)에 넣는 오브젝트의 설치 주체. 이 관리자가 하나도 없는 오브젝트(프로비저너·컨트롤러만 쓴 것)는 목록에서 뺀다
+target_platform_addons_drift_installer_managers: [helm, telos-ansible, telos-bootstrap, OpenAPI-Generator, before-first-apply]
+# 점검·목록에서 뺄 오브젝트 (컨트롤러가 네임스페이스마다 만드는 것)
+target_platform_addons_drift_exclude:
+  - { resource: configmaps, name: kube-root-ca.crt }
+  - { resource: serviceaccounts, name: default }
+  - { resource: configmaps, name: telos-addon-drift-inventory }   # 목록 자신 (첫 재실행 changed=0)
+# `make configure ADDON_RECONCILE=true`: helm 애드온을 values 가 같아도 다시 upgrade 해 수동 변경을 되돌린다 (helm three-way merge).
+# 평소에는 끈다 (values·버전이 같으면 helm 모듈이 upgrade 를 건너뛴다)
+target_platform_addons_reconcile: false

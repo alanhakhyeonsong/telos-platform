@@ -1137,7 +1137,7 @@ policies: ["team-developer"]
 | 5-1 ~ 5-3 | 기한 있는 관리자 정책 토큰 `telos-bootstrap` (로컬 0600 보관) | Keycloak OIDC auth 활성화, `telos-operators` 로그인 확인 |
 | 5-3 이후 | 운영자는 OIDC 로그인(`operate`). Ansible 기반 설정은 AppRole `telos-ansible` 로 하고, secret_id 는 운영자가 실행 직전에 발급한다(TTL 15분, 1회 사용) [확정] ([ADR 0020](adr/0020-ansible-openbao-approle.md)) | `telos-bootstrap` 토큰 revoke. root 가 필요하면 `generate-root` 로 재생성(break-glass) |
 
-- nhncloud 프로필은 5-3 이후 전환을 아직 하지 않았다 [미결정]. `scripts/openbao-ansible-login.sh` 가 local 전용이라(Makefile `OPENBAO_LOGIN`) `make bootstrap`·`make configure` 가 계속 `telos-bootstrap` 토큰을 쓴다. 2026-11-28 확인 때 남은 TTL 은 약 28일이었다. 로그인 스크립트를 nhncloud 에서도 돌게 하고, AppRole 로 재실행했을 때 `changed=0` 인지 확인한 뒤 폐기한다. 그 전에 폐기하면 configure 가 막힌다.
+- nhncloud 프로필도 같은 전환을 한다 [확정] (2026-11-28, 계획 `infra-solver-backup-drift` A, 라이브 미검증). 로그인 스크립트는 모든 프로필에서 돈다(Makefile `OPENBAO_LOGIN`). 기반 설정 토큰이 유효한 동안은 그것을 쓰고, 폐기·만료 뒤에는 운영자 세션으로 AppRole 을 쓴다. 재설치(`make bootstrap` 이 OpenBao 를 새로 초기화)는 새 기반 설정 토큰을 만들므로, 재설치 뒤 운영자가 `TELOS_OPENBAO_AUTH=approle make configure` 를 두 번 돌려 `changed=0` 을 본 다음 `make openbao-bootstrap-revoke CONFIRM=yes` 로 폐기한다(AppRole 로그인을 먼저 확인하고, 폐기 뒤 조회 403 을 본다). 폐기 뒤 운영자 스크립트(`verify-stage3` 등)는 `lib.sh openbao_token_header` 로 운영자 세션의 AppRole 토큰을 받는다. `make provision` 의 무입력 발급(ADR 0028)은 사라지고 운영자 세션이 필요하다(일상 대조는 클러스터 안 프로비저너, ADR 0033). 폐기한 클러스터에서 `make bootstrap` 단계 재개는 시작 검사가 막는다: AppRole 토큰(30분, 최대 1시간)과 래핑 secret_id(15분)가 단계 부트스트랩 전체보다 짧다. 도구 설정은 `make configure`, 처음부터는 정리 뒤 재설치(새 기반 설정 토큰)다. 폐기 전에 unseal 키 조각의 보관 위치를 확인한다: 폐기 뒤 복구 경로는 운영자 OIDC 와 generate-root 뿐이다. 로그인 스크립트는 OpenBao 가 초기화·unseal 전이면 건너뛴다(부트스트랩이 처리).
 
 - Kubernetes secrets engine을 쓰면 §3.3.3의 Argo CD 토큰 수동 회전을 OpenBao 발급·만료로 바꿀 수 있다. (라이브 미검증)
 
@@ -1296,7 +1296,7 @@ sequenceDiagram
 | 파라미터 | 판정과 체크아웃 대상에 파라미터를 쓰지 않는다. 라이브러리는 `checkout scm` 만, 포털은 job 지정만 한다 (E5) | |
 | 수명 | 게시 단계 안에서만 유효. GitHub App 설치 토큰 1시간 | 실패·중단 뒤 잔존 없음, 중단 시 Agent Pod 회수 |
 
-**예외 처리 [확정]** (E1~E8)
+**예외 처리 [확정]** (E1~E9)
 
 | # | 경우 | 결정 |
 |---|---|---|
@@ -1308,6 +1308,7 @@ sequenceDiagram
 | E6 | Controller 권한 크기 | 단일 Controller 유지. 사용자 코드 → Controller 경로는 샌드박스가 막는다(실측). 남는 위험(라이브러리 결함, Replay, 스크립트 콘솔)은 라이브러리 PR 리뷰와 E3 로 줄인다. 테넌트 범위가 여러 조직이면 다시 검토 |
 | E7 | cosign 서명 경로 | **Controller 대행 서명** [확정] (2026-11-17 실측). trusted 라이브러리(`PublishCredentials.sign`)가 cosign simplesigning 페이로드를 만들고 Controller 신원으로 Transit `sign` 을 호출한다. Controller 는 키 읽기·내보내기가 거부된다(403, 실측). 첨부는 `cosign-attach.sh`(레지스트리 API). child token 안은 쓰지 않는다 |
 | E8 | 전달, 실패·중단 | 0600 임시 파일로 전달하고 단계 끝에 지운다. 게시 컨테이너는 플랫폼 스크립트만 실행한다(`withEnv` 값은 그 컨테이너 모든 프로세스가 읽음, 실측). 로그 마스킹은 `mask-passwords` 플러그인에 `Secret` 객체로 넘긴다. 값은 trusted 라이브러리의 NonCPS OpenBao 클라이언트가 받아 `Secret` 으로만 보관하고, `getContext(hudson.FilePath)` 원격 쓰기로 0600 파일을 만든다. `withEnv`·`writeFile`·문자열 인자는 빌드 기록에 값이 남으므로 쓰지 않는다. `hashicorp-vault-plugin` 은 쓰지 않는다(스토어 자격 증명이 모든 빌드에 열림) [확정] (2026-11-17 실측, [reviews/publish-credential-gate.md](reviews/publish-credential-gate.md) §4.1) |
+| E9 | 라이브러리 메서드 직접 호출 | trusted 라이브러리 메서드는 사용자 Jenkinsfile 이 직접 부를 수 있다(private 포함, 검토 문서 A3·A4). 그래서 OpenBao 호출은 `PublishCredentials.vault()` 하나를 지나고, 경로를 그 빌드의 테넌트·job(Gate 의 job 경로)으로 판정한다: 자기 테넌트 `ci-push`·`gitops ci`·`transit/sign/cosign-<자기 테넌트>`, 공유 포털 이벤트 토큰, 미러 토큰은 `TELOS_MIRROR_TARGETS` 에 있는 플랫폼 Job 만. OpenBao 토큰을 돌려주는 메서드는 두지 않고, HTTP 호출은 OpenBao 주소로만 간다 [확정] (2026-11-28 코드 리뷰 반영, 검토 문서 A13, 라이브 미검증) |
 
 ### 3.14 플랫폼 도구 수명과 내부 설정 소유
 
@@ -1861,6 +1862,7 @@ trace:
 | 호스트 이름 | 사용자 앱 `<app>.<tenant>.apps.<도메인>`, 플랫폼 `<도구>.ops.<도메인>`, 포털 `portal.<도메인>`, Keycloak `sso.<도메인>`. Kyverno 가 `HTTPRoute.hostnames` 를 테넌트 도메인으로 제한해 다른 테넌트 이름을 가로채지 못하게 한다 |
 | 구현체 고유 정책 | 속도 제한, 앞단 인증, 재시도 같은 구현체 정책은 플랫폼 디렉토리 한 곳에만 두고 테넌트 라우트에는 넣지 않는다 |
 | TLS | cert-manager 가 Gateway 리스너 인증서를 발급한다(Gateway API 연동 옵션). 발급자는 프로필별 (로컬 자체 CA, `nhncloud` 는 ACME(Let's Encrypt) + DNS Plus DNS-01 솔버, ADR 0025). 차트의 발급자 이름·종류는 values 로 뺀다. (라이브 미검증) |
+| DNS-01 솔버 이미지 [확정] | 2026-11-28 (계획 `infra-solver-backup-drift` S-D1·S-D2). 플랫폼 테넌트의 빌드 전용 앱(`telos-gitops-platform/apps/cert-manager-webhook-dnsplus`, 환경 없음)으로 Telos 파이프라인이 빌드·게시·서명·SBOM 한다. 부트스트랩은 인증서가 나오기 전(Harbor 가 뜨기 전)에 솔버를 받아야 하므로, 보호 브랜치 빌드의 Mirror 단계가 같은 digest 를 서명·attestation 째 GHCR 비공개 저장소로 복사하고(digest 불일치면 실패, 대상은 Jenkins Controller 환경 `TELOS_MIRROR_TARGETS`, 플랫폼 테넌트만), 배포 values 는 GHCR digest 를 운영자가 커밋한다. 솔버에는 어드미션 서명 검증을 걸지 않는다: 재구축하면 Transit 키가 바뀌고 부트스트랩 구성요소가 검증에 막히면 재구축이 멈춘다. 서명은 출처 확인(`cosign verify`)용이며 Management 백업 복구로 Transit 키가 보존되면 다시 판단한다. 운영자 Mac 수동 빌드는 최초 1회 비상 절차다 (라이브 미검증) |
 | 도메인 | 로컬 `telos.internal`, `nhncloud` 는 `telos-srep.cloud` (DNS Plus 위임 2026-11-24, 와일드카드 레코드 실측 2026-11-25). 와일드카드 `*.ops`·`*.apps` 와 앵커 A 레코드는 `profiles/nhncloud/dns.toml` |
 
 프로필별 LoadBalancer:
@@ -1914,7 +1916,32 @@ selfHeal은 클러스터에 직접 적용한 변경을 몇 분 안에 조용히 
 
 - **알림과 기록**: Argo CD notifications로 sync 상태 변경을 채널과 로그에 보낸다. `argocd_app_info` 메트릭으로 일정 시간 이상 `Synced`가 아닌 앱을 알린다.
 - **고아 리소스**: 모든 AppProject에 `orphanedResources.warn: true`.
-- **범위 밖**: Argo CD가 관리하지 않는 부트스트랩 애드온은 드리프트를 볼 수 없다. 이런 구성요소 목록을 따로 두고 버전을 고정해 정기 점검한다.
+- **범위 밖이던 대상 클러스터 애드온** [확정] (2026-11-28, [ADR 0034](adr/0034-target-addon-drift-detection.md), 라이브 미검증): Argo CD가 관리하지 않는 대상 클러스터 애드온(cert-manager, Envoy Gateway·Gateway, ESO, Kyverno, 관측 수집기, §3.3.2 1안)은 대상 클러스터 CronJob `telos-drift/telos-addon-drift`(15분)가 **managedFields** 로 점검한다.
+  - changed: 허용 목록 밖 관리자(kubectl-edit, kubectl-patch, kubectl-client-side-apply, kubectl scale 등)가 쓴 필드가 있다. status 하위 리소스 갱신은 보지 않는다. 출력은 오브젝트·관리자·필드 이름뿐이고 값은 없다.
+  - missing: 마지막 `make configure` 가 기록한 오브젝트 목록(ConfigMap `telos-addon-drift-inventory`)에서 사라진 것.
+  - 범위: 애드온 네임스페이스의 오브젝트, 클러스터 범위는 helm 릴리스 네임스페이스가 애드온 네임스페이스인 것, Ansible 이 직접 적용한 이름 목록, Gateway API·Envoy Gateway CRD. Secret 은 보지 않는다(권한도 없다).
+  - 읽기 전용(get·list). 서버측 dry-run(`kubectl diff --server-side`)은 쓰기 권한이 필요해 쓰지 않는다. 기준선을 helm 릴리스 Secret 에서 읽지 않는다(Secret 값 접근).
+  - 알림: Job 실패 → kube-state-metrics → mgmt Prometheus `TelosAddonDrift`(마지막 성공이 20분보다 오래됨: 드리프트가 남아 있는 동안 계속 울리고, 점검 오류·정지도 같은 경보), CronJob 지표가 없으면 `TelosAddonDriftCheckMissing`. 상세는 Loki `{namespace="telos-drift"}`.
+  - 복구는 사람이 원인을 본 뒤 `make configure ADDON_RECONCILE=true` 로 한다. helm 모듈은 values·버전이 같으면 upgrade 를 건너뛰므로 이 플래그가 같은 차트·values 로 helm upgrade 를 다시 실행한다(three-way merge 로 manifest 필드를 되돌림). 직접 적용 오브젝트는 평소 configure 가 되돌린다. 값이 이미 같은 필드와 manifest 밖 필드는 관리자 기록이 남으므로 ADR 0034 Runbook 으로 그 항목 하나만 지운다. `kubectl rollout restart` 의 `restartedAt` 주석만 가진 기록은 무시한다. 자동 복구는 하지 않는다.
+  - 한계: 사람이 `helm` 명령이나 허용된 관리자 이름(예: `--field-manager telos-ansible`)으로 바꾼 것은 잡지 못한다. 드리프트 점검은 통제가 아니라 기록이다. 운영자 Mac 에서 같은 판정은 `make drift-check`(MODE=report 로 관리자 이름 확인).
+- **인프라 자원(Terraform)** [확정] (2026-11-28, 계획 `infra-solver-backup-drift` T, 라이브 미검증): `nhncloud` 의 NKS·노드그룹·FIP·keypair 는 Terraform state 가 기준이다. state 는 운영자 Mac 로컬(ADR 0024)이라 무인 정기 점검은 하지 않고, 운영자가 `make tf-drift PROFILE=nhncloud` 로 본다(읽기 전용 plan, ENV 를 비우면 두 env). 점검 시점은 콘솔 작업 뒤, `tf-apply` 전, 재설치 전후, 그리고 주 1회다.
+  - 판정: plan JSON 의 `resource_drift`(Terraform 밖에서 바뀐 것), `resource_changes`(apply 하면 할 일), `checks`(노드 수 `node_count_drift`)를 합쳐 분류한다(`scripts/tf-drift-report.sh`). 바뀐 속성 이름만 출력하고 값은 출력하지 않는다(state 에 kubeconfig 가 있다). 종료 코드 0 할 일 없음, 1 처리할 차이, 2 점검 오류.
+  - 보호: `tf-apply` 직전 state 를 `<state 디렉토리>/history/` 에 시각별로 복사한다(0600, 최근 20개). 로컬 backend 의 `.backup` 은 한 세대뿐이다. plan-guard 는 삭제·재생성에 더해 **Terraform 밖에서 지워진 자원을 다시 만드는 create** 도 막는다(FIP 는 주소가 바뀐다). 의도했으면 `ALLOW_DESTROY=1`.
+  - 처리(Runbook). 원칙은 "실제 값이 맞으면 코드를 고치고, 코드가 맞으면 apply 로 되돌린다". 어느 쪽인지 원인(누가 콘솔에서 왜 바꿨나)을 먼저 본다. 자동 복구는 하지 않는다.
+
+    | 분류 | 예 | 처리 |
+    |---|---|---|
+    | 외부 변경·기록만 | 콘솔 업그레이드(`labels.kube_tag`), 애드온, 노드 수(ignore_changes 필드) | apply 할 일 없음(종료 코드 0). 버전은 tfvars `kube_tag` 를 실제 값으로 맞춰 기록하고, `make tf-apply` 로 state 를 갱신한다(자원 변경 없음). 노드 수는 아래 check 실패로 본다 |
+    | 외부 변경·되돌림 (update) | 코드가 소유한 속성을 콘솔에서 바꿈 | 코드가 맞으면 `make tf-apply` 로 되돌린다. 바뀐 값이 맞으면 코드·tfvars 를 고치고 `make tf-drift` 가 0 인지 본다 |
+    | 외부 변경·되돌림 (재생성) | NKS labels(API 공개, user script, 노드 이미지)처럼 ForceNew 속성 | plan-guard 가 막는다. 재생성은 클러스터 재구축이므로 기본은 코드를 실제 값에 맞추는 것이다. 되돌려야 하면 재구축(§3.17.7, Management 는 R4)으로 계획해서 한다 |
+    | 외부 삭제 | FIP·노드그룹·클러스터를 콘솔에서 지움 | FIP: `ALLOW_DESTROY=1 make tf-apply` 로 새로 만들고 새 주소를 `make dns-apply` 와 Gateway `loadBalancerIP`(telos-gitops)에 반영한다. 노드그룹: 다시 만든 뒤 `make bootstrap`(노드 라벨·테인트). 클러스터: 재구축(§3.17.7, Management 는 R4) |
+    | 코드 미적용 | tfvars·모듈을 고쳤는데 apply 안 함 | `make tf-plan` 으로 검토하고 `make tf-apply` |
+    | check 실패 | 실제 노드 수가 `node_counts` 와 다름, 노드그룹 `*_FAILED` | 콘솔에서 상태를 본 뒤 `node_counts` 를 실제 값에 맞추거나 Resize 를 다시 건다(한 apply 에 한 항목) |
+    | state 유실·손상 | Mac 교체, 파일 삭제, apply 중단 | `history/` 의 가장 최근 사본을 `terraform.tfstate` 로 복원하고 `make tf-drift` 로 차이를 본다. 사본 뒤에 만든 자원과 사본이 없을 때는 FIP·keypair·노드그룹을 `import` 블록으로 다시 들인다. NKS 클러스터는 import 하면 labels 결함으로 재생성 plan 이 나오므로(ADR 0024) state 없이 Terraform 으로 다루지 않는다: 그 클러스터는 다음 재구축 때 새로 만든다 |
+    | 잠금 남음 | apply 중 강제 종료 | 다른 terraform 프로세스가 없는지 확인한 뒤 `terraform -chdir=terraform/envs/nhncloud/<ENV> force-unlock <잠금 ID>` |
+
+  - 범위 밖: Terraform 밖에서 새로 만든 자원(state 에 없는 `telos-` 자원), CCM 이 만드는 LB, DNS Plus 레코드(`make dns-plan` 이 같은 역할)는 이 점검이 보지 않는다. state 원격화(Object Storage 버저닝, 잠금)는 §8.2 "Terraform 원격 백엔드" 결정을 따른다.
+- **범위 밖**: 그 밖에 Argo CD가 관리하지 않는 부트스트랩 구성요소(Management 부트스트랩 Secret, 노드 라벨·테인트)는 드리프트를 볼 수 없다. 이런 구성요소 목록을 따로 두고 버전을 고정해 정기 점검한다.
 
 ### 6.5 관측성
 
@@ -2109,7 +2136,7 @@ kubectl --context telos-<profile>-alpha -n app-<tenant>-<app> get pods \
 1. **초기화**: `bao operator init` 으로 unseal 키와 root 토큰을 받는다. 로컬 프로필은 `$HOME/.telos/local/openbao/` (0700, 파일 0600)에 둔다. 대상 환경은 unseal 키를 여러 보관자에게 나누고 root 토큰과 다른 곳에 둔다. 화면·로그·셸 기록에 남기지 않는다.
 2. **관리자 정책 토큰 발급**: root 로 정책 `telos-bootstrap`(인증 마운트·엔진·플랫폼 정책 관리)과 그 정책의 기한 있는 토큰을 만든다. 이후 Ansible 기반 설정은 이 토큰만 쓴다.
 3. **root 폐기**: `bao token revoke` 로 root 토큰을 폐기하고 로컬 사본을 지운다.
-4. **Keycloak 이후 전환 (5-3)**: OIDC auth 마운트를 켜고 `telos-viewers`·`telos-operators` 그룹에 정책을 묶는다. AppRole `telos-ansible` 을 만들고 secret_id 발급 권한만 `telos-operators` 에 준다(ADR 0020). 운영자 OIDC 로그인과 AppRole 로 Ansible 재실행(`changed=0`)을 확인한 뒤 `telos-bootstrap` 토큰을 폐기한다. 구현(2026-11-18): `make configure` 앞에서 `scripts/openbao-ansible-login.sh` 가 운영자 OpenBao 세션(OIDC, 8시간, `$TELOS_STATE_DIR/openbao/operator-token` 0600)을 확인하고 없으면 `bao login -method=oidc` 로 브라우저 로그인을 띄운다. 그 세션으로 `auth/approle/role/telos-ansible/secret-id` 를 응답 래핑(15분)으로 발급해 파일로 넘기고, Ansible 이 풀어 로그인한 뒤 실행 끝에 토큰을 폐기한다. `TELOS_OPENBAO_AUTH=approle` 은 bootstrap 토큰이 남아 있어도 AppRole 로 돈다(전환 확인용). 실측: viewer 는 secret_id 발급 403, operator 는 200, 둘 다 KV 비밀값·정책 읽기 403, 그룹 없는 사용자는 로그인 거부. AppRole 경로 configure 2회 연속 `changed=0`. 로컬 프로필은 2026-11-18 `telos-bootstrap` 토큰을 폐기했다(root 도 없음).
+4. **Keycloak 이후 전환 (5-3)**: OIDC auth 마운트를 켜고 `telos-viewers`·`telos-operators` 그룹에 정책을 묶는다. AppRole `telos-ansible` 을 만들고 secret_id 발급 권한만 `telos-operators` 에 준다(ADR 0020). 운영자 OIDC 로그인과 AppRole 로 Ansible 재실행(`changed=0`)을 확인한 뒤 `telos-bootstrap` 토큰을 폐기한다. 구현(2026-11-18): `make configure` 앞에서 `scripts/openbao-ansible-login.sh` 가 운영자 OpenBao 세션(OIDC, 8시간, `$TELOS_STATE_DIR/openbao/operator-token` 0600)을 확인하고 없으면 `bao login -method=oidc` 로 브라우저 로그인을 띄운다. 그 세션으로 `auth/approle/role/telos-ansible/secret-id` 를 응답 래핑(15분)으로 발급해 파일로 넘기고, Ansible 이 풀어 로그인한 뒤 실행 끝에 토큰을 폐기한다. `TELOS_OPENBAO_AUTH=approle` 은 bootstrap 토큰이 남아 있어도 AppRole 로 돈다(전환 확인용). 실측: viewer 는 secret_id 발급 403, operator 는 200, 둘 다 KV 비밀값·정책 읽기 403, 그룹 없는 사용자는 로그인 거부. AppRole 경로 configure 2회 연속 `changed=0`. 로컬 프로필은 2026-11-18 `telos-bootstrap` 토큰을 폐기했다(root 도 없음). nhncloud 는 재설치마다 같은 절차를 `make openbao-bootstrap-revoke CONFIRM=yes` 로 한다(§3.13.7, 2026-11-28).
 5. **root 가 다시 필요할 때**: `bao operator generate-root` 로 unseal 키 보관자 정족수를 모아 재생성한다. break-glass(R2)처럼 기록을 먼저 열고, 작업 후 즉시 폐기한다.
 
 ---

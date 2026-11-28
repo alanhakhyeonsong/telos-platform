@@ -71,4 +71,4 @@ make verify-all PROFILE=nhncloud       # 검증 스크립트 9종(관측 포함)
 
 관측 2차 (2026-11-26, ADR 0030): 앱 신호 OTLP 수집(두 클러스터 Alloy, 범위 라벨은 수집기가 정함), Tempo, Alertmanager(수신처는 포털 웹훅 전까지 없음)와 Telos 알림 규칙 12개, 샘플 앱·Jenkins 계측. 무개입 재구축 3회차에서 Argo CD 33/33, `make verify-all` PASS 326 / FAIL 0 (`make verify-observe` 32 포함).
 
-필요한 자격 증명(`$HOME/.telos/nhncloud/`, 0600): `uak.env`, `instance.env`, `dnsplus.env`, `ghcr-pull.env`. Terraform 은 삭제·재생성 plan 을 거부한다 (재생성이 꼭 필요하면 `ALLOW_DESTROY=1`).
+필요한 자격 증명(`$HOME/.telos/nhncloud/`, 0600): `uak.env`, `instance.env`, `dnsplus.env`, `ghcr-pull.env`. 솔버 이미지 미러(파이프라인 Mirror 단계)를 쓰려면 `ghcr-mirror.env`(`GHCR_USER`, `GHCR_MIRROR_TOKEN`: classic PAT `write:packages`)도 둔다. 없으면 `make configure` 가 안내만 하고 넘어간다. Terraform 은 삭제·재생성 plan 을 거부한다 (재생성이 꼭 필요하면 `ALLOW_DESTROY=1`).

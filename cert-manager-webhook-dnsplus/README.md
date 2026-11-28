@@ -53,10 +53,34 @@ set -a; . "$HOME/.telos/nhncloud/dnsplus.env"; set +a
 TEST_ZONE_NAME=telos-srep.cloud. go test -tags conformance -run TestConformance -v .
 ```
 
-## 이미지 빌드·push (첫 이미지, 운영자 Mac)
+## 이미지 빌드 (Telos 파이프라인)
 
-Harbor·Jenkins 가 뜨기 전 첫 이미지는 운영자 Mac 에서 만든다. 이후 Telos 파이프라인 빌드·서명으로 옮긴다 (ADR 0025).
-NKS 노드가 amd64 라 `--platform linux/amd64` 로 빌드한다. 기반 이미지는 Dockerfile 에 태그와 digest 로 고정되어 있다.
+이미지는 Telos 파이프라인이 만든다 (ADR 0025 "빌드" 행, 계획 `infra-solver-backup-drift` S). 출처가 파이프라인 하나이고 서명·SBOM 이 붙는다.
+
+```mermaid
+flowchart LR
+    J["Jenkins platform/cert-manager-webhook-dnsplus<br/>(main 빌드)"] -->|"push, 서명, SBOM"| H["Harbor<br/>platform/cert-manager-webhook-dnsplus"]
+    H -->|"Mirror 단계<br/>digest 그대로 (.sig, .att 포함)"| G["GHCR<br/>telos-cert-manager-webhook-dnsplus"]
+    O["운영자"] -->|"digest 커밋"| V["telos-gitops<br/>clusters/mgmt-kr1/cert-manager-webhook-dnsplus/values.yaml"]
+    G -->|"ghcr-pull"| P["솔버 Pod"]
+```
+
+- Jenkinsfile 은 이 디렉토리의 `Jenkinsfile` 이다: `telosPipeline(type: 'go', app: 'cert-manager-webhook-dnsplus', dir: 'cert-manager-webhook-dnsplus', mirror: true)`.
+- Job 은 플랫폼 테넌트의 **빌드 전용 앱**이다 (`telos-gitops-platform/apps/cert-manager-webhook-dnsplus/app.yaml`, `environments: []`, `autoDeploy: false`). 프로비저너가 Jenkins Job 과 이 저장소 읽기 deploy key 를 만들고, ApplicationSet 은 Application 을 만들지 않는다. 솔버는 APIService 와 kube-system RoleBinding 이 있어 표준 앱 차트로 배포할 수 없다.
+- 빌드는 자동으로 돌지 않는다. 솔버를 바꾸면 포털이나 Jenkins 에서 `main` 빌드를 건다. 빌드는 amd64·arm64 두 아키텍처다.
+- 보호 브랜치 빌드의 Mirror 단계가 Harbor 에 게시·서명한 digest 를 GHCR 로 그대로 복사한다 (`pipeline-library/resources/io/telos/oci-mirror.sh`). 대상 저장소는 Jenkins Controller 환경 `TELOS_MIRROR_TARGETS`(telos-gitops Jenkins values)에서만 정하고, 쓰기 토큰은 OpenBao `kv/platform/container-registry/ghcr-mirror` 다(Ansible 이 `$HOME/.telos/nhncloud/ghcr-mirror.env` 에서 넣는다). 빌드 기록의 `mirror.json` 에 digest 가 있다.
+- 배포는 GHCR digest 를 쓴다. 부트스트랩은 인증서가 나오기 전, 즉 Harbor 가 뜨기 전에 솔버를 받아야 하기 때문이다. 새 digest 는 운영자가 `telos-gitops/clusters/mgmt-kr1/cert-manager-webhook-dnsplus/values.yaml` 의 `image.digest` 에 커밋한다 (봇은 플랫폼 저장소에 쓰지 않는다). 태그로 배포하지 않는다.
+- 어드미션 서명 검증은 솔버에 걸지 않는다 (재구축하면 OpenBao Transit 키가 바뀌고, 부트스트랩 구성요소가 검증에 막히면 재구축 전체가 멈춘다). 서명은 출처 확인용이다:
+
+```bash
+# 플랫폼 공개키는 OpenBao transit/keys/cosign-platform 의 최신 버전 (운영자 읽기)
+cosign verify --key cosign-platform.pub --insecure-ignore-tlog \
+  ghcr.io/alanhakhyeonsong/telos-cert-manager-webhook-dnsplus@<digest>
+```
+
+### 비상 절차: 최초 1회 수동 빌드 (운영자 Mac)
+
+Harbor·Jenkins 가 한 번도 뜬 적 없는 새 환경이고 GHCR 에 쓸 수 있는 digest 도 없을 때만 쓴다. 서명·SBOM 이 없으므로 파이프라인이 돌면 바로 파이프라인 digest 로 바꾼다. 2026-11-25 첫 이미지(`0.1.0`)가 이 방법이었다.
 
 ```bash
 cd telos-platform/cert-manager-webhook-dnsplus
@@ -73,5 +97,5 @@ docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{json .Manifest.Di
 ```
 
 - 패키지는 비공개로 둔다. 클러스터는 읽기 전용 pull Secret `ghcr-pull` (솔버 네임스페이스) 로 받는다.
-- 위 digest 를 `telos-gitops/clusters/mgmt-kr1/cert-manager-webhook-dnsplus/values.yaml` 의 `image.digest` 에 넣는다. 태그로 배포하지 않는다. 자리표시(`sha256:<to-be-filled>`)가 남아 있으면 차트가 렌더링을 거부한다.
-- 코드를 바꾸면 `VERSION`, 차트 `appVersion` 을 함께 올리고 digest 를 바꾼다.
+- 자리표시(`sha256:<to-be-filled>`)가 남아 있으면 차트가 렌더링을 거부한다.
+- 코드를 바꾸면 차트 `appVersion` 을 함께 올린다.

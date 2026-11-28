@@ -108,6 +108,19 @@
     wait: true
     timeout: 5m
 
+- name: "Kubernetes 상태 지표 되돌리기 (ADDON_RECONCILE): {{ target.id }}"
+  ansible.builtin.include_tasks: helm-reconcile.yml
+  vars:
+    target_platform_addons_release:
+      name: kube-state-metrics
+      chart: kube-state-metrics
+      version: "{{ target_platform_addons_kube_state_metrics_chart_version }}"
+      namespace: telos-observability
+      repo: https://prometheus-community.github.io/helm-charts
+      values:
+        - "{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/kube-state-metrics/values.yaml"
+  when: target_platform_addons_reconcile | bool
+
 - name: "노드 지표(node-exporter): {{ target.id }}"
   kubernetes.core.helm:
     kubeconfig: "{{ telos_kubeconfig }}"
@@ -121,6 +134,19 @@
     wait: true
     timeout: 5m
 
+- name: "노드 지표 되돌리기 (ADDON_RECONCILE): {{ target.id }}"
+  ansible.builtin.include_tasks: helm-reconcile.yml
+  vars:
+    target_platform_addons_release:
+      name: node-exporter
+      chart: prometheus-node-exporter
+      version: "{{ target_platform_addons_node_exporter_chart_version }}"
+      namespace: telos-observability
+      repo: https://prometheus-community.github.io/helm-charts
+      values:
+        - "{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/node-exporter/values.yaml"
+  when: target_platform_addons_reconcile | bool
+
 - name: "Alloy: {{ target.id }}"
   kubernetes.core.helm:
     kubeconfig: "{{ telos_kubeconfig }}"
@@ -133,3 +159,16 @@
     values_files: ["{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/alloy/values.yaml"]
     wait: true
     timeout: 5m
+
+- name: "Alloy 되돌리기 (ADDON_RECONCILE): {{ target.id }}"
+  ansible.builtin.include_tasks: helm-reconcile.yml
+  vars:
+    target_platform_addons_release:
+      name: alloy
+      chart: alloy
+      version: "{{ target_platform_addons_alloy_chart_version }}"
+      namespace: telos-observability
+      repo: https://grafana.github.io/helm-charts
+      values:
+        - "{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/alloy/values.yaml"
+  when: target_platform_addons_reconcile | bool

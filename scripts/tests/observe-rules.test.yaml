@@ -82,3 +82,79 @@ tests:
       - eval_time: 15m
         alertname: TelosTargetClusterTelemetryMissing
         exp_alerts: []
+
+
+  # 애드온 드리프트 (계획 infra-solver-backup-drift D, ADR 0034). 첫 점검(10초) 성공 뒤 15분 점검부터 계속 실패:
+  # 마지막 성공에서 20분(1200초)이 지난 20분 10초부터 참, 1분 뒤 발화. 그 사이(15~20분)에는 울리지 않는다
+  - interval: 1m
+    input_series:
+      - series: 'kube_cronjob_created{cluster="alpha-kr1", namespace="telos-drift", cronjob="telos-addon-drift", job="kube-state-metrics"}'
+        values: '0x40'
+      - series: 'kube_cronjob_status_last_successful_time{cluster="alpha-kr1", namespace="telos-drift", cronjob="telos-addon-drift", job="kube-state-metrics"}'
+        values: '10x40'
+    alert_rule_test:
+      - eval_time: 19m
+        alertname: TelosAddonDrift
+        exp_alerts: []
+      - eval_time: 23m
+        alertname: TelosAddonDrift
+        exp_alerts:
+          - exp_labels: { severity: warning, telos_scope: platform, cluster: alpha-kr1, namespace: telos-drift, cronjob: telos-addon-drift, job: kube-state-metrics }
+            exp_annotations:
+              summary: 'alpha-kr1 플랫폼 애드온 드리프트 또는 점검 실패·정지 (최근 20분 성공 없음, Loki {namespace="telos-drift"} 확인)'
+      # 드리프트가 남아 있으면 다음 점검이 도는 동안(30분)에도 계속 울린다 (꺼졌다 켜지지 않는다)
+      - eval_time: 31m
+        alertname: TelosAddonDrift
+        exp_alerts:
+          - exp_labels: { severity: warning, telos_scope: platform, cluster: alpha-kr1, namespace: telos-drift, cronjob: telos-addon-drift, job: kube-state-metrics }
+            exp_annotations:
+              summary: 'alpha-kr1 플랫폼 애드온 드리프트 또는 점검 실패·정지 (최근 20분 성공 없음, Loki {namespace="telos-drift"} 확인)'
+
+  # 대조군: 15분마다 성공 (성공 시각 10, 905, 1805, 2705). 울리지 않는다
+  - interval: 1m
+    input_series:
+      - series: 'kube_cronjob_created{cluster="alpha-kr1", namespace="telos-drift", cronjob="telos-addon-drift", job="kube-state-metrics"}'
+        values: '0x50'
+      - series: 'kube_cronjob_status_last_successful_time{cluster="alpha-kr1", namespace="telos-drift", cronjob="telos-addon-drift", job="kube-state-metrics"}'
+        values: '10x15 905x15 1805x15 2705x5'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: TelosAddonDrift
+        exp_alerts: []
+
+  # 한 번도 성공하지 못함 (성공 시각 계열 없음): 생성 20분 뒤 울린다
+  - interval: 1m
+    input_series:
+      - series: 'kube_cronjob_created{cluster="alpha-kr1", namespace="telos-drift", cronjob="telos-addon-drift", job="kube-state-metrics"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: TelosAddonDrift
+        exp_alerts: []
+      - eval_time: 23m
+        alertname: TelosAddonDrift
+        exp_alerts:
+          - exp_labels: { severity: warning, telos_scope: platform, cluster: alpha-kr1, namespace: telos-drift, cronjob: telos-addon-drift, job: kube-state-metrics }
+            exp_annotations:
+              summary: 'alpha-kr1 플랫폼 애드온 드리프트 또는 점검 실패·정지 (최근 20분 성공 없음, Loki {namespace="telos-drift"} 확인)'
+
+  # 점검 CronJob 지표가 없음: 30분 뒤 울린다. 대조군: 지표가 있으면 울리지 않는다
+  - interval: 1m
+    input_series:
+      - series: 'up{cluster="alpha-kr1", job="kubelet"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: TelosAddonDriftCheckMissing
+        exp_alerts:
+          - exp_labels: { severity: warning, telos_scope: platform, cluster: alpha-kr1, namespace: telos-drift, cronjob: telos-addon-drift }
+            exp_annotations:
+              summary: 'alpha-kr1 애드온 드리프트 점검 CronJob 지표가 30분 넘게 없음 (make configure 로 다시 만든다)'
+  - interval: 1m
+    input_series:
+      - series: 'kube_cronjob_created{cluster="alpha-kr1", namespace="telos-drift", cronjob="telos-addon-drift", job="kube-state-metrics"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: TelosAddonDriftCheckMissing
+        exp_alerts: []

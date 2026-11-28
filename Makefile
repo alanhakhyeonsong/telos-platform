@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 # mise 로 설치한 shellcheck 는 전역 버전이 없을 수 있어 버전을 명시해 실행한다
 SHELLCHECK ?= mise x shellcheck@0.10.0 -- shellcheck
-SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/cluster-hosts.sh scripts/stop.sh scripts/start.sh scripts/openbao-ansible-login.sh scripts/provisioner-login.sh scripts/provision.sh scripts/portal-dev.sh scripts/verify-provisioner-identity.sh scripts/verify-provisioner.sh scripts/verify-portal-identity.sh scripts/verify-observe.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/verify-stage3.sh scripts/verify-stage4.sh scripts/verify-all.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh scripts/chart-publish.sh scripts/ci-first-build.sh scripts/tf.sh scripts/plan-guard.sh scripts/tests/test-plan-guard.sh pipeline-library/resources/io/telos/publish.sh pipeline-library/resources/io/telos/oci-tag.sh
+SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/cluster-hosts.sh scripts/stop.sh scripts/start.sh scripts/openbao-ansible-login.sh scripts/provisioner-login.sh scripts/provision.sh scripts/portal-dev.sh scripts/verify-provisioner-identity.sh scripts/verify-provisioner.sh scripts/verify-portal-identity.sh scripts/verify-observe.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/verify-stage3.sh scripts/verify-stage4.sh scripts/verify-all.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh scripts/chart-publish.sh scripts/ci-first-build.sh scripts/tf.sh scripts/plan-guard.sh scripts/tf-drift-report.sh scripts/tests/test-plan-guard.sh pipeline-library/resources/io/telos/publish.sh pipeline-library/resources/io/telos/oci-tag.sh pipeline-library/resources/io/telos/oci-mirror.sh pipeline-library/resources/io/telos/cosign-attach.sh scripts/tests/test-oci-mirror.sh scripts/drift-check.sh scripts/openbao-bootstrap-revoke.sh
 VENV := .venv
 # 테넌트 원본 검사기는 telos-gitops 에 있다 (schemas/check-tenants.py, ADR 0032). worktree 에서는 TELOS_GITOPS_DIR 로 지정한다
 TELOS_GITOPS_DIR ?= ../telos-gitops
@@ -9,11 +9,12 @@ PROFILE ?= local
 ANSIBLE_PLAYBOOK := cd ansible && ../$(VENV)/bin/ansible-playbook -i localhost,
 # 부트스트랩 재개 단계 (ADR 0026). 비우면 P1 부터
 PHASE_FROM ?=
-# Ansible 의 OpenBao AppRole 신원 준비 (ADR 0020). scripts/openbao-ansible-login.sh 는 lib.sh 를 써서 local 프로필 전용이다.
-# 다른 프로필은 건너뛰고 telos-bootstrap 토큰(Runbook R5)으로 돈다. 첫 부트스트랩은 OpenBao 초기화 전이라 스크립트가 바로 끝난다
-OPENBAO_LOGIN = if [ "$(PROFILE)" = local ]; then scripts/openbao-ansible-login.sh; else echo "[telos] $(PROFILE): OpenBao AppRole 로그인 스크립트는 local 전용이라 건너뜁니다 (telos-bootstrap 토큰 사용)"; fi
+# Ansible 의 OpenBao AppRole 신원 준비 (ADR 0020, Runbook R5). 모든 프로필에서 부른다 (2026-11-28, 계획 infra-solver-backup-drift A).
+# 기반 설정 토큰(telos-bootstrap)이 유효하면 그것을 쓰고 아무것도 하지 않는다. 폐기(make openbao-bootstrap-revoke)·만료 뒤에는
+# 운영자 세션(없으면 브라우저 OIDC)으로 AppRole secret_id 를 발급한다. 첫 부트스트랩은 OpenBao 초기화 전이라 스크립트가 바로 끝난다
+OPENBAO_LOGIN = scripts/openbao-ansible-login.sh
 
-.PHONY: dns-plan dns-apply tf-init tf-plan tf-apply tf-test help tools gitops-deploy-key provisioner-login provision portal-dev verify-provisioner-identity verify-provisioner verify-portal-identity verify-observe preflight cluster stop start bootstrap configure chart-publish up status verify-stage1 verify-stage2 verify-tenancy verify-stage3 verify-stage4 verify-all down lint
+.PHONY: dns-plan dns-apply tf-init tf-plan tf-apply tf-drift tf-test help tools gitops-deploy-key provisioner-login provision portal-dev verify-provisioner-identity verify-provisioner verify-portal-identity verify-observe drift-check openbao-bootstrap-revoke preflight cluster stop start bootstrap configure chart-publish up status verify-stage1 verify-stage2 verify-tenancy verify-stage3 verify-stage4 verify-all down lint
 
 help:
 	@echo "make tools              Ansible 실행 환경 (.venv, 컬렉션) 설치"
@@ -25,6 +26,8 @@ help:
 	@echo "make bootstrap          단계별 부트스트랩 (Ansible, ADR 0026): P0 바탕·Argo CD, P1~P7 도구 배포·기반 설정, 루트 Application"
 	@echo "make bootstrap PHASE_FROM=P4  앞 단계는 확인만 하고 P4 부터 다시 실행 (단계 이름은 ansible/bootstrap-phases.yml)"
 	@echo "make configure          도구 기반 설정만 다시 맞춤 (Ansible, ADR 0007. 새 환경은 bootstrap 이 이미 실행한다)"
+	@echo "                        ADDON_RECONCILE=true 면 대상 클러스터 helm 애드온을 다시 upgrade 해 수동 변경을 되돌린다"
+	@echo "make drift-check        대상 클러스터 플랫폼 애드온 드리프트 (MODE=report 면 관리자 이름별 개수)"
 	@echo "make chart-publish      표준 앱 차트를 OCI 로 게시 (telos-gitops 커밋 기준, ADR 0014. ALL=true 면 이력의 모든 버전, bootstrap 이 끝에 실행)"
 	@echo "make up                 cluster + bootstrap(도구 기반 설정, 차트 전체 버전 게시 포함)"
 	@echo "make status             노드 역할·테인트, 자원 사용량"
@@ -46,6 +49,7 @@ help:
 	@echo "make tf-init            Terraform init (PROFILE=nhncloud ENV=mgmt-kr1|alpha-kr1, state 는 \$$HOME/.telos/nhncloud/terraform/<ENV>/)"
 	@echo "make tf-plan            Terraform plan + plan-guard (삭제·재생성, telos- 밖 이름이면 실패. 읽기 전용)"
 	@echo "make tf-apply CONFIRM=yes  Terraform apply (guard 를 통과한 plan 만. 자원을 만든다)"
+	@echo "make tf-drift           Terraform state·코드·실제 인프라 차이 분류 (읽기 전용, ENV 없으면 두 env 모두, 처리할 차이 있으면 종료 코드 1)"
 	@echo "make tf-test            Terraform fmt -check, validate, mock 테스트 (자격 증명 불필요)"
 	@echo "make down CONFIRM=yes   로컬 프로필 리소스 삭제"
 	@echo "make lint               셸·Ansible 정적 검사, 부트스트랩 단계 목록 대조"
@@ -75,12 +79,13 @@ start:
 
 bootstrap:
 	@test -x $(VENV)/bin/ansible-playbook || { echo "make tools 를 먼저 실행하세요"; exit 1; }
-	@source profiles/$(PROFILE)/env.sh && $(OPENBAO_LOGIN) && $(ANSIBLE_PLAYBOOK) playbooks/bootstrap.yml $(if $(PHASE_FROM),-e telos_phase_from=$(PHASE_FROM)) \
+	@source profiles/$(PROFILE)/env.sh && TELOS_OPENBAO_LOGIN_FOR=bootstrap $(OPENBAO_LOGIN) && $(ANSIBLE_PLAYBOOK) playbooks/bootstrap.yml $(if $(PHASE_FROM),-e telos_phase_from=$(PHASE_FROM)) \
 	  && "$(CURDIR)/scripts/chart-publish.sh" telos-app --all
 
 configure:
 	@test -x $(VENV)/bin/ansible-playbook || { echo "make tools 를 먼저 실행하세요"; exit 1; }
-	@source profiles/$(PROFILE)/env.sh && $(OPENBAO_LOGIN) && $(ANSIBLE_PLAYBOOK) playbooks/configure.yml
+	@source profiles/$(PROFILE)/env.sh && $(OPENBAO_LOGIN) && $(ANSIBLE_PLAYBOOK) playbooks/configure.yml \
+	  $(if $(filter true,$(ADDON_RECONCILE)),-e target_platform_addons_reconcile=true)
 
 up: cluster bootstrap
 
@@ -123,6 +128,14 @@ verify-provisioner:
 verify-observe:
 	@source profiles/$(PROFILE)/env.sh && scripts/verify-observe.sh
 
+# 기반 설정 토큰 폐기 (Runbook R5 4번). AppRole 로 configure 두 번째 실행이 changed=0 인 것을 본 뒤 CONFIRM=yes
+openbao-bootstrap-revoke:
+	@source profiles/$(PROFILE)/env.sh && CONFIRM="$(CONFIRM)" scripts/openbao-bootstrap-revoke.sh
+
+# 대상 클러스터 애드온 드리프트 (계획 infra-solver-backup-drift D). MODE=report 면 관리자 이름별 개수
+drift-check:
+	@source profiles/$(PROFILE)/env.sh && scripts/drift-check.sh $(or $(MODE),check)
+
 verify-all:
 	@source profiles/$(PROFILE)/env.sh && VERIFY_ONLY="$(VERIFY_ONLY)" scripts/verify-all.sh
 
@@ -136,6 +149,7 @@ lint:
 	@cd ansible && ../$(VENV)/bin/ansible-lint -q playbooks roles
 	@$(VENV)/bin/python scripts/tests/test-bootstrap-phases.py
 	@$(VENV)/bin/python scripts/tests/test-stage-map.py
+	@set -o pipefail; $(VENV)/bin/python -I -m unittest discover -s scripts/tests -p 'test_addon_drift.py' 2>&1 | tail -1
 	@$(VENV)/bin/python $(TELOS_GITOPS_DIR)/schemas/check-tenants.py
 	@echo "lint OK"
 
@@ -160,6 +174,10 @@ tf-plan:
 tf-apply:
 	@if [ "$(CONFIRM)" != "yes" ]; then echo "make tf-apply PROFILE=nhncloud ENV=<mgmt-kr1|alpha-kr1> CONFIRM=yes 로 실행하세요."; exit 1; fi
 	@CONFIRM=$(CONFIRM) scripts/tf.sh apply $(PROFILE) "$(ENV)"
+
+# 읽기 전용 드리프트 점검 (design.md §6.4 "인프라 자원(Terraform)"). ENV 를 비우면 두 env 를 모두 보고 가장 나쁜 종료 코드로 끝난다
+tf-drift:
+	@rc=0; for e in $(or $(ENV),mgmt-kr1 alpha-kr1); do c=0; scripts/tf.sh drift $(PROFILE) "$$e" || c=$$?; [ $$c -gt $$rc ] && rc=$$c; done; exit $$rc
 
 # 자격 증명 없이 도는 정적 검사 (mock provider). .terraform 이 없으면 init -backend=false 를 한다 (tf-init 한 env 의 backend 설정은 건드리지 않는다)
 tf-test:

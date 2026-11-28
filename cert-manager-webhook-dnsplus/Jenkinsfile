@@ -1,0 +1,7 @@
+// DNS-01 솔버 (ADR 0025). 플랫폼 테넌트의 빌드 전용 앱 platform/cert-manager-webhook-dnsplus 다
+// (telos-gitops-platform apps/cert-manager-webhook-dnsplus/app.yaml: environments 없음, autoDeploy false).
+// 보호 브랜치 빌드는 Harbor 에 게시·서명·SBOM 한 뒤 같은 digest 를 GHCR 로 복사한다(mirror). 부트스트랩은 인증서가 나오기 전,
+// 즉 Harbor 가 뜨기 전에 솔버를 받아야 하므로 배포 values(telos-gitops clusters/<Management>/cert-manager-webhook-dnsplus)는 GHCR digest 를 쓴다.
+// digest 갱신은 운영자가 그 values 에 커밋한다 (계획 infra-solver-backup-drift S)
+@Library('telos') _
+telosPipeline(type: 'go', app: 'cert-manager-webhook-dnsplus', dir: 'cert-manager-webhook-dnsplus', mirror: true)

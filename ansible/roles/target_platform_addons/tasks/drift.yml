@@ -1,0 +1,235 @@
+# ---------------------------------------------------------------- 애드온 드리프트 점검 (계획 infra-solver-backup-drift D, design.md §6.4)
+# CronJob 이 managedFields 로 허용 목록 밖 관리자가 바꾼 필드와, configure 때 있던 오브젝트의 삭제를 찾는다 (files/addon-drift.py).
+# 읽기 전용(get·list)이고 Secret 권한이 없다. 결과는 Pod 로그(JSON 한 줄씩) → Alloy → mgmt Loki, Job 실패 → kube-state-metrics →
+# mgmt Prometheus TelosAddonDrift. 복구는 사람이 `make configure ADDON_RECONCILE=true` 로 한다 (자동 복구 없음: 누가 왜 바꿨는지 먼저 본다)
+- name: "드리프트 점검 설정: {{ target.id }}"
+  ansible.builtin.set_fact:
+    target_platform_addons_drift_namespaces: >-
+      {{ target_platform_addons_drift_base_namespaces
+         + (['telos-observability'] if ('observability' in telos_enabled_capabilities
+            and (telos_capabilities['secrets'].enabled | default(false))
+            and (telos_gitops_dir ~ '/clusters/' ~ target.id ~ '/platform/alloy') is directory) else []) }}
+
+- name: "드리프트 점검 설정 JSON: {{ target.id }}"
+  ansible.builtin.set_fact:
+    target_platform_addons_drift_config:
+      cluster: "{{ target.id }}"
+      namespaces: "{{ target_platform_addons_drift_namespaces }}"
+      namespaced: "{{ target_platform_addons_drift_namespaced }}"
+      clusterScoped: "{{ target_platform_addons_drift_cluster_scoped }}"
+      clusterNames: "{{ target_platform_addons_drift_cluster_names | combine({'namespaces': target_platform_addons_drift_namespaces}) }}"
+      crdGroups: "{{ target_platform_addons_drift_crd_groups }}"
+      allowedManagers: "{{ target_platform_addons_drift_allowed_managers }}"
+      ignore: "{{ target_platform_addons_drift_ignore }}"
+      exclude: "{{ target_platform_addons_drift_exclude }}"
+      installerManagers: "{{ target_platform_addons_drift_installer_managers }}"
+    # API 그룹별 리소스 (RBAC 규칙). /api/v1 은 core 그룹("")
+    target_platform_addons_drift_rules: >-
+      {%- set out = {'namespaced': [], 'cluster': []} -%}
+      {%- for kind, items in [('namespaced', target_platform_addons_drift_namespaced), ('cluster', target_platform_addons_drift_cluster_scoped)] -%}
+      {%- set groups = {} -%}
+      {%- for r in items -%}
+      {%- set g = r.path.split('/')[2] if r.path.startswith('/apis/') else '' -%}
+      {%- set _ = groups.update({g: groups.get(g, []) + [r.resource]}) -%}
+      {%- endfor -%}
+      {%- for g, resources in groups.items() -%}
+      {%- set _ = out[kind].append({'apiGroups': [g], 'resources': resources, 'verbs': ['get', 'list']}) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: "드리프트 점검 네임스페이스: {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: "{{ target_platform_addons_drift_namespace }}"
+        labels:
+          telos.io/tenant: platform
+          telos.io/purpose: platform-tool
+          telos.io/capability: observability
+          pod-security.kubernetes.io/enforce: restricted
+
+- name: "드리프트 점검 스크립트·설정: {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: telos-addon-drift
+        namespace: "{{ target_platform_addons_drift_namespace }}"
+      data:
+        addon-drift.py: "{{ lookup('ansible.builtin.file', role_path ~ '/files/addon-drift.py') }}"
+        config.json: "{{ target_platform_addons_drift_config | to_json }}"
+
+- name: "드리프트 점검 ServiceAccount: {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ServiceAccount
+      metadata:
+        name: telos-addon-drift
+        namespace: "{{ target_platform_addons_drift_namespace }}"
+
+# 네임스페이스 안 리소스는 애드온 네임스페이스에만 RoleBinding 으로 준다 (클러스터 전체 ConfigMap 을 읽지 않게)
+- name: "드리프트 점검 권한 (읽기 전용): {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata:
+        name: "telos-addon-drift-{{ item }}"
+      rules: "{{ target_platform_addons_drift_rules[item] }}"
+  loop: [namespaced, cluster]
+
+- name: "드리프트 점검 권한 바인딩 (클러스터 범위): {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRoleBinding
+      metadata:
+        name: telos-addon-drift-cluster
+      roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: telos-addon-drift-cluster }
+      subjects:
+        - { kind: ServiceAccount, name: telos-addon-drift, namespace: "{{ target_platform_addons_drift_namespace }}" }
+
+- name: "드리프트 점검 권한 바인딩 (애드온 네임스페이스): {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: RoleBinding
+      metadata:
+        name: telos-addon-drift
+        namespace: "{{ item }}"
+      roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: telos-addon-drift-namespaced }
+      subjects:
+        - { kind: ServiceAccount, name: telos-addon-drift, namespace: "{{ target_platform_addons_drift_namespace }}" }
+  loop: "{{ target_platform_addons_drift_namespaces }}"
+
+# 들어오는 연결은 없다. 나가는 연결은 DNS 와 API 서버(443, 6443)만. API 서버 주소는 프로필마다 달라 포트로만 연다
+- name: "드리프트 점검 NetworkPolicy: {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: networking.k8s.io/v1
+      kind: NetworkPolicy
+      metadata:
+        name: telos-addon-drift
+        namespace: "{{ target_platform_addons_drift_namespace }}"
+      spec:
+        podSelector: {}
+        policyTypes: [Ingress, Egress]
+        egress:
+          - to:
+              - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: kube-system } }
+                podSelector: { matchLabels: { k8s-app: kube-dns } }
+            ports:
+              - { protocol: UDP, port: 53 }
+              - { protocol: TCP, port: 53 }
+          - ports:
+              - { protocol: TCP, port: 443 }
+              - { protocol: TCP, port: 6443 }
+
+- name: "드리프트 점검 CronJob: {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: batch/v1
+      kind: CronJob
+      metadata:
+        name: telos-addon-drift
+        namespace: "{{ target_platform_addons_drift_namespace }}"
+      spec:
+        schedule: "{{ target_platform_addons_drift_schedule }}"
+        concurrencyPolicy: Forbid
+        successfulJobsHistoryLimit: 1
+        failedJobsHistoryLimit: 1
+        jobTemplate:
+          spec:
+            backoffLimit: 0
+            activeDeadlineSeconds: 300
+            ttlSecondsAfterFinished: 3600
+            template:
+              metadata:
+                labels: { app.kubernetes.io/name: telos-addon-drift }
+              spec:
+                serviceAccountName: telos-addon-drift
+                restartPolicy: Never
+                securityContext:
+                  runAsNonRoot: true
+                  runAsUser: 65534
+                  runAsGroup: 65534
+                  seccompProfile: { type: RuntimeDefault }
+                containers:
+                  - name: check
+                    image: "{{ target_platform_addons_drift_image }}"
+                    command: [python3, /opt/drift/addon-drift.py, check, --config, /opt/drift/config.json,
+                              --inventory, /opt/drift-inventory/inventory.json]
+                    env:
+                      - { name: PYTHONDONTWRITEBYTECODE, value: "1" }
+                    securityContext:
+                      allowPrivilegeEscalation: false
+                      readOnlyRootFilesystem: true
+                      capabilities: { drop: [ALL] }
+                    resources:
+                      requests: { cpu: 20m, memory: 64Mi }
+                      limits: { memory: 192Mi }
+                    volumeMounts:
+                      - { name: script, mountPath: /opt/drift, readOnly: true }
+                      - { name: inventory, mountPath: /opt/drift-inventory, readOnly: true }
+                volumes:
+                  - { name: script, configMap: { name: telos-addon-drift } }
+                  - { name: inventory, configMap: { name: telos-addon-drift-inventory, optional: true } }
+
+# configure 끝의 오브젝트 목록. 같은 판정 코드를 운영자 kubeconfig 로 돌린다. 이 목록에서 빠진 오브젝트가 missing 이다
+- name: "드리프트 점검 설정 파일 (목록 작성용): {{ target.id }}"
+  ansible.builtin.copy:
+    dest: "{{ telos_state_dir }}/addon-drift-config-{{ target.id }}.json"
+    content: "{{ target_platform_addons_drift_config | to_json }}"
+    mode: "0644"
+
+- name: "애드온 오브젝트 목록: {{ target.id }}"
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", "{{ role_path }}/files/addon-drift.py", inventory,
+           --config, "{{ telos_state_dir }}/addon-drift-config-{{ target.id }}.json", --kubectl-context, "{{ target.context }}"]
+  environment:
+    KUBECONFIG: "{{ telos_kubeconfig }}"
+  register: target_platform_addons_drift_inventory
+  changed_when: false
+
+- name: "애드온 오브젝트 목록 ConfigMap: {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: telos-addon-drift-inventory
+        namespace: "{{ target_platform_addons_drift_namespace }}"
+      data:
+        inventory.json: "{{ target_platform_addons_drift_inventory.stdout }}"

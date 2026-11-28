@@ -25,10 +25,12 @@ registry_login() {
   BASE="https://$HOST/v2/$REPO"
 
   WORK="$(mktemp -d)"
-  trap 'rm -rf "$WORK"' EXIT
+  # REGISTRY_CLEANUP_EXTRA: 앞서 만든 다른 작업 디렉토리 (oci-mirror.sh 처럼 두 번 로그인할 때 앞 디렉토리도 지운다)
+  trap 'rm -rf "$WORK" ${REGISTRY_CLEANUP_EXTRA:+"$REGISTRY_CLEANUP_EXTRA"}' EXIT
   umask 077
 
-  CURL_OPTS=(--silent --show-error --max-time 60)
+  # -q 는 첫 인자여야 한다: 작업 공간·HOME 의 .curlrc 를 읽지 않는다 (사용자가 trace 옵션으로 인증 헤더를 남기지 못하게)
+  CURL_OPTS=(-q --silent --show-error --max-time 60)
   if [ -n "${REGISTRY_CA_FILE:-}" ] && [ -r "$REGISTRY_CA_FILE" ]; then
     CURL_OPTS+=(--cacert "$REGISTRY_CA_FILE")
   fi
@@ -82,8 +84,9 @@ registry_put_blob() {
   [ -n "$location" ] || die "업로드 위치(Location)가 없다"
   case "$location" in /*) location="https://$HOST$location" ;; esac
   case "$location" in *\?*) sep='&' ;; *) sep='?' ;; esac
-  code="$(curl "${CURL_OPTS[@]}" -K "$WORK/auth.cfg" -X PUT -H 'Content-Type: application/octet-stream' \
-    --data-binary "@$file" -o "$WORK/blob.body" -w '%{http_code}' "${location}${sep}digest=${digest}")" || die "블롭 PUT 실패"
+  # -T 는 파일을 메모리에 올리지 않고 흘려 보낸다. 큰 레이어는 기본 60초를 넘을 수 있어 블롭만 REGISTRY_BLOB_MAX_TIME (기본 600초)
+  code="$(curl "${CURL_OPTS[@]}" --max-time "${REGISTRY_BLOB_MAX_TIME:-600}" -K "$WORK/auth.cfg" -X PUT -H 'Content-Type: application/octet-stream' \
+    -T "$file" -o "$WORK/blob.body" -w '%{http_code}' "${location}${sep}digest=${digest}")" || die "블롭 PUT 실패"
   [ "$code" = "201" ] || die "블롭 PUT HTTP $code: $(head -c 300 "$WORK/blob.body")"
 }
 

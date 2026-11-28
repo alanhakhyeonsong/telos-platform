@@ -66,6 +66,8 @@ make provision          # 프로비저너 대조 (TARGET=all 기본, DRY_RUN=tru
 make verify-provisioner # 프로비저너 완료 기준 (새 테넌트 team-prove 등록·빌드·배포·테넌트 간 거부, 약 15분)
 make verify-all PROFILE=nhncloud # 검증 스크립트 전체와 PASS/FAIL 요약 (약 1시간, VERIFY_ONLY="stage1 tenancy" 로 일부만)
 make verify-observe PROFILE=nhncloud # 관측 2차 완료 기준 (ADR 0030, 약 5분. 관측이 꺼진 local 은 건너뛴다)
+make drift-check PROFILE=nhncloud    # 대상 클러스터 애드온 드리프트 (ADR 0034, 읽기 전용. MODE=report 면 관리자 이름별 개수)
+make configure ADDON_RECONCILE=true  # 대상 클러스터 helm 애드온을 같은 values 로 다시 upgrade 해 수동 변경을 되돌린다
 make portal-dev         # 포털 BFF 로컬 개발 실행 (5-5, 127.0.0.1:18080, Ctrl-C 로 끝낸다. PROVISIONER=true 면 대조 실행, WEB=true 면 FE 도 띄운다)
 make verify-portal-identity # 포털 머신 신원·도구 계정 권한 대조군 (5-5, configure 뒤, Jenkins 시험 빌드 1회)
 make lint               # 커밋 전 필수: bash -n, shellcheck, ansible-lint, 부트스트랩 단계 목록 대조
@@ -77,16 +79,18 @@ make down CONFIRM=yes
 ```bash
 source profiles/nhncloud/env.sh                         # KUBECONFIG=$HOME/.telos/nhncloud/kubeconfig, NHN 자격 증명
 make tf-plan  PROFILE=nhncloud ENV=mgmt-kr1             # 저장 plan + plan-guard (삭제·재생성, telos- 밖 이름 거부)
-make tf-apply PROFILE=nhncloud ENV=mgmt-kr1 CONFIRM=yes # 재생성이 꼭 필요할 때만 ALLOW_DESTROY=1
+make tf-apply PROFILE=nhncloud ENV=mgmt-kr1 CONFIRM=yes # 재생성이 꼭 필요할 때만 ALLOW_DESTROY=1 (적용 전 state 사본을 history/ 에 남긴다)
+make tf-drift PROFILE=nhncloud                          # Terraform 드리프트 분류 (읽기 전용, 처리는 design.md §6.4 Runbook)
 scripts/nks-kubeconfig.sh mgmt-kr1                      # kubeconfig 와 API 사설 주소 수집 (클러스터마다)
 make dns-plan PROFILE=nhncloud                          # DNS Plus 레코드 차이 (변경 있으면 종료 코드 2)
 make dns-apply PROFILE=nhncloud                         # yes 입력 뒤 반영
-make bootstrap PROFILE=nhncloud                         # 단계별 (ADR 0026). OpenBao AppRole 로그인 스크립트는 local 전용이라 건너뛴다
+make bootstrap PROFILE=nhncloud                         # 단계별 (ADR 0026). 기반 설정 토큰이 유효하면 그것, 폐기 뒤에는 운영자 세션 → AppRole
+make openbao-bootstrap-revoke PROFILE=nhncloud CONFIRM=yes  # 재설치 뒤: AppRole configure 두 번째 changed=0 확인 후 기반 설정 토큰 폐기 (R5)
 ```
 
 - 노드 역할 라벨·테인트와 기본 StorageClass 는 bootstrap 의 `cluster_baseline` 이 인벤토리 `nodeRoles`·`storageClass` 로 건다. NKS 노드를 교체·증설한 뒤에는 `make bootstrap` 을 다시 실행한다.
 - NKS labels(API 공개 여부, user script, 이미지)는 바꾸면 클러스터·노드그룹이 다시 만들어진다. keypair 는 RSA 만 받는다.
-- 인증서는 Let's Encrypt + DNS Plus DNS-01 솔버(`cert-manager-webhook-dnsplus/`, ADR 0025)다. 솔버 이미지는 GHCR 비공개 digest 로 배포한다.
+- 인증서는 Let's Encrypt + DNS Plus DNS-01 솔버(`cert-manager-webhook-dnsplus/`, ADR 0025)다. 솔버 이미지는 플랫폼 테넌트 빌드 전용 앱(`platform/cert-manager-webhook-dnsplus`)이 빌드·서명하고 Mirror 단계가 GHCR 비공개로 복사한다. 배포는 GHCR digest 이고 운영자가 `telos-gitops` values 에 커밋한다. 미러 토큰은 `$HOME/.telos/nhncloud/ghcr-mirror.env`(`GHCR_USER`, `GHCR_MIRROR_TOKEN`) 이다.
 
 - 버전은 고정한다: `mise.toml`(kubectl 1.35, helm 3.19.5, terraform), `ansible/requirements.txt`, `ansible/requirements.yml`, k3d 정의의 k3s 이미지.
 - helm 은 Argo CD 내부 Helm 과 같은 v3 를 쓴다. helm 설정·캐시는 `env.sh` 가 프로필 상태 디렉토리로 격리한다.

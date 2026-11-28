@@ -75,7 +75,14 @@ while read -r t a <&3; do
   repo="$(sed -nE 's#^git@github\.com:([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\.git$#\1#p' <<<"$url")"
   [[ -n "$repo" ]] || { warn "$t/$a: 테넌트 GitOps 저장소를 모릅니다 (tenants/$t.yaml gitopsRepo). 건너뜀"; continue; }
   env=""
-  for c in $(gh_file "$repo" "apps/$a/app.yaml" | yq -r '.environments[].clusterId' 2>/dev/null || true); do
+  app_yaml="$(gh_file "$repo" "apps/$a/app.yaml")"
+  [[ -n "$app_yaml" ]] || { warn "$t/$a: apps/$a/app.yaml 을 읽지 못했습니다 (gh 인증, 앱 이름). 건너뜀"; continue; }
+  # 빌드 전용 앱(environments 가 키로 있고 빈 목록, 예: platform/cert-manager-webhook-dnsplus)은 배포가 없어 첫 빌드 대상이 아니다.
+  # 이미지는 Mirror 단계가 레지스트리 밖에 두고 운영자가 필요할 때 빌드한다 (계획 infra-solver-backup-drift S)
+  if [[ "$(yq -r '(.environments | tag == "!!seq") and (.environments | length == 0)' <<<"$app_yaml" 2>/dev/null || true)" == "true" ]]; then
+    log "$t/$a: 빌드 전용 앱(environments 없음). 첫 빌드 대상이 아니다. 건너뜀"; skipped=$((skipped + 1)); continue
+  fi
+  for c in $(yq -r '.environments[].clusterId' <<<"$app_yaml" 2>/dev/null || true); do
     if [[ "$known" == *" $c "* ]]; then env="$c"; break; fi
   done
   [[ -n "$env" ]] || { warn "$t/$a: app.yaml 에 이 프로필 배포 환경이 없습니다. 건너뜀"; continue; }

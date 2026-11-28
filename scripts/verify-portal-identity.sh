@@ -25,7 +25,6 @@ readonly CTX_TARGET
 readonly PORTAL_YAML="$ROOT_DIR/profiles/$TELOS_PROFILE/portal.yaml"
 readonly PSQL="${TELOS_PSQL:-/opt/homebrew/opt/libpq/bin/psql}"
 
-[[ -s "$OPERATOR_TOKEN" || -s "$BOOTSTRAP_TOKEN" ]] || die "OpenBao 운영자 세션·기반 설정 토큰이 모두 없습니다. make configure 를 먼저 실행하세요"
 
 passed=0
 failed=0
@@ -62,7 +61,11 @@ for t in "$OPERATOR_TOKEN" "$BOOTSTRAP_TOKEN"; do
   printf 'X-Vault-Token: %s\n' "$(tr -d '\n' < "$t")" > "$WORK/op.hdr"
   if [[ "$(code -H @"$WORK/op.hdr" "$OB/v1/auth/token/lookup-self")" == "200" ]]; then issuer="$t"; break; fi
 done
-[[ -n "$issuer" ]] || die "유효한 OpenBao 발급 신원이 없습니다 (운영자 세션 만료, 기반 설정 토큰 무효). make configure 를 다시 실행하세요"
+if [[ -z "$issuer" ]]; then
+  # 기반 설정 토큰을 폐기한 뒤(Runbook R5)에는 운영자 세션이 유일한 발급 신원이다. 만료됐으면 OIDC 로그인을 띄운다
+  openbao_operator_session "$OB" "$OPERATOR_TOKEN"
+  issuer="$OPERATOR_TOKEN"
+fi
 log "secret_id 발급 신원: $(basename "$issuer")"
 printf 'X-Vault-Token: %s\nX-Vault-Wrap-TTL: 5m\n' "$(tr -d '\n' < "$issuer")" > "$WORK/op.hdr"
 curl -s -X POST -H @"$WORK/op.hdr" "$OB/v1/auth/approle/role/telos-portal/secret-id" > "$WORK/wrap.json" || true

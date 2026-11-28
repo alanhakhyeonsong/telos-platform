@@ -4,6 +4,8 @@
 #
 # 실패 조건 (terraform show -json 으로 판정, jq 사용)
 #   1. 삭제 또는 재생성(delete 를 포함한 actions)이 있다. 의도한 삭제라면 ALLOW_DESTROY=1 로 우회한다.
+#      Terraform 밖에서 지워진 자원을 다시 만드는 create 도 같이 본다(resource_drift 가 삭제). FIP 는 주소가 바뀌어
+#      DNS 앵커와 Gateway Service 가 함께 깨지고, 클러스터는 빈 클러스터가 된다. 의도했다면 ALLOW_DESTROY=1.
 #   2. 변경 대상 자원의 이름이 telos- 접두사가 아니다 (ADR 0024: 팀 자원과 섞이지 않게). 우회 수단 없음.
 #      - 이름 필드가 있는 자원은 name, FIP 는 name 이 없어 description 앞부분(telos-<이름>)을 본다.
 #      - 노드그룹, Resize, 보안그룹 규칙은 부모(클러스터, 보안그룹)에 매달린 자원이라 이름 판정에서 뺀다.
@@ -27,8 +29,13 @@ jq_common='
 '
 
 danger="$(jq -r "$jq_common"'
-  changed[] | select(.change.actions | index("delete"))
-  | "\(.change.actions | join("/"))\t\(.address)\treplace_paths=\(.change.replace_paths // [] | tostring)"' <<<"$plan_json")"
+  ([.resource_drift // [] | .[] | select(.change.after == null) | .address]) as $gone
+  | changed[]
+  | if (.change.actions | index("delete")) then
+      "\(.change.actions | join("/"))\t\(.address)\treplace_paths=\(.change.replace_paths // [] | tostring)"
+    elif ((.change.actions | index("create")) and (.address as $a | $gone | index($a))) then
+      "외부 삭제 뒤 재생성\t\(.address)\t새 자원(FIP 는 새 주소)"
+    else empty end' <<<"$plan_json")"
 
 foreign="$(jq -r --arg prefix "$prefix" --argjson allowed "$allowed_types" --argjson child "$child_types" "$jq_common"'
   changed[]

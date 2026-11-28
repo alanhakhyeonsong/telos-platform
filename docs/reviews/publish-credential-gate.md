@@ -66,6 +66,7 @@ static boolean allowed(List<String> protectedBranches) {
 | A10 | `new File('/var/jenkins_home/config.xml')` | 거부 | Controller 파일 직접 읽기 불가 |
 | A8a | 사용자가 지정한 동적 라이브러리에서 `rawBuild` 접근 | 거부 | 동적 라이브러리는 샌드박스로 돈다 |
 | A8b | `library('telosgate@feature-x')` 로 다른 버전 로드 | 거부 (`Version override not permitted`) | `allowVersionOverride: false` 가 동작한다 |
+| A13 | 다른 테넌트 **main** 빌드가 `io.telos.PublishCredentials` 의 private 메서드(`read`, 예전 `login`)를 직접 호출해 남의 경로를 읽기 | 미실측 (2026-11-28 코드 리뷰 지적) | A3·A4 와 Groovy 의 private 미강제로 보아 읽혔을 것이다. 판정이 보호 브랜치(Gate)만 보고 테넌트·경로를 보지 않았다. 2026-11-28 조치: OpenBao 호출을 `vault()` 하나로 모으고 경로를 그 빌드의 테넌트·job 으로 판정(`authorize`), 토큰을 돌려주는 메서드를 없앰, `http()` 는 OpenBao 주소의 로그인·폐기·판정 통과 경로만(Gate 포함, 인증 없는 `sys/generate-root`·`sys/rekey` 호출 차단). 수용: 포털 빌드 이벤트 토큰 `platform/portal/webhook/ci-engine` 은 모든 테넌트 보호 브랜치 빌드가 읽는 공유 토큰이다(영향은 포털 재조회뿐). W4 에서 대조군(자기 테넌트 경로 허용)과 함께 실측한다 |
 
 ### 3.2 자격 증명 스토어 노출 (E1 관련)
 

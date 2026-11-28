@@ -170,6 +170,83 @@ pf_close_all() {
   PF_PIDS=()
 }
 
+# OpenBao 가 초기화됐고 봉인이 풀렸는가 (sys/seal-status 는 인증 없이 읽힌다). 인자: OpenBao 주소
+openbao_ready() {
+  local st
+  st="$(curl -s "$1/v1/sys/seal-status" | jq -r '"\(.initialized) \(.sealed)"' 2>/dev/null || true)"
+  [[ "$st" == "true false" ]]
+}
+
+# 운영자 OpenBao 세션(OIDC, 8시간)을 확보한다. 토큰 파일이 유효하면 그대로, 아니면 브라우저 OIDC 로그인을 띄운다.
+# 사용: openbao_operator_session <OpenBao 주소> <토큰 파일(0600)>. 실패하면 멈춘다
+readonly OPENBAO_CLI_VERSION="2.7.2"   # 서버와 같은 버전 (mise)
+openbao_operator_session() {
+  local ob="$1" file="$2" hdr tmp
+  hdr="$(mktemp "$(dirname "$file")/hdr.XXXXXX")"
+  if [[ -s "$file" ]]; then
+    (umask 077; printf 'X-Vault-Token: %s\n' "$(tr -d '\n' < "$file")" > "$hdr")
+    if [[ "$(curl -s -o /dev/null -w '%{http_code}' -H @"$hdr" "$ob/v1/auth/token/lookup-self" || true)" == "200" ]]; then
+      rm -f "$hdr"; log "OpenBao: 운영자 세션 재사용"; return 0
+    fi
+  fi
+  rm -f "$hdr"
+  log "OpenBao: 운영자 OIDC 로그인 (브라우저가 열린다. Keycloak 운영자 계정, 그룹 telos-operators)"
+  tmp="$(mktemp "$(dirname "$file")/op.XXXXXX")"
+  if ! VAULT_ADDR="$ob" mise x "openbao@$OPENBAO_CLI_VERSION" -- bao login -method=oidc -path=oidc -no-store -token-only role=operator > "$tmp"; then
+    rm -f "$tmp"; die "OpenBao OIDC 로그인 실패"
+  fi
+  chmod 600 "$tmp" && mv "$tmp" "$file"
+}
+
+# 운영자 Mac 스크립트가 OpenBao KV 를 읽을 토큰 헤더 파일을 만든다 (ADR 0020, Runbook R5).
+#   기반 설정 토큰(telos-bootstrap)이 유효하면 그것. 폐기한 뒤(R5 4번)에는 운영자 세션으로 AppRole telos-ansible secret_id 를
+#   래핑 발급(scripts/openbao-ansible-login.sh, 세션이 없으면 브라우저 OIDC 로그인)해 로그인한 짧은 토큰을 쓴다.
+# 사용: openbao_token_header <OpenBao 주소(pf_open 결과)> <헤더 파일 경로> [approle]
+#   세 번째 인자 approle 이면 기반 설정 토큰이 있어도 AppRole 로 받는다 (폐기 전 확인용, scripts/openbao-bootstrap-revoke.sh)
+#   헤더 파일은 0600 "X-Vault-Token: ..." 한 줄. AppRole 토큰이면 OPENBAO_TOKEN_REVOKE=1 이고, 끝날 때 openbao_token_revoke 로 폐기한다
+OPENBAO_TOKEN_REVOKE=0
+openbao_token_header() {
+  local ob="$1" hdr="$2" force="${3:-}" dir="$TELOS_STATE_DIR/openbao" secret token tmp
+  if [[ "$force" != "approle" && -s "$dir/bootstrap-token" ]]; then
+    (umask 077; printf 'X-Vault-Token: %s\n' "$(tr -d '\n' < "$dir/bootstrap-token")" > "$hdr")
+    if [[ "$(curl -s -o /dev/null -w '%{http_code}' -H @"$hdr" "$ob/v1/auth/token/lookup-self" || true)" == "200" ]]; then
+      return 0
+    fi
+  fi
+  log "OpenBao: 기반 설정 토큰이 없거나 폐기됐다. 운영자 세션으로 AppRole telos-ansible 토큰을 받는다"
+  # 래핑 파일은 Ansible 이 쓰는 이름과 다르게 둔다 (make configure 와 동시에 돌아도 서로 가져가지 않게)
+  local wrapfile
+  wrapfile="$(mktemp "$dir/verify-wrap.XXXXXX")"
+  TELOS_OPENBAO_AUTH=approle TELOS_OPENBAO_WRAP_FILE="$wrapfile" "$ROOT_DIR/scripts/openbao-ansible-login.sh" \
+    || { rm -f "$wrapfile"; die "AppRole secret_id 발급 실패"; }
+  [[ -s "$wrapfile" ]] || { rm -f "$wrapfile"; die "AppRole secret_id 래핑 파일이 없습니다"; }
+  tmp="$(mktemp "$dir/unwrap.XXXXXX")"
+  (umask 077; printf 'X-Vault-Token: %s\n' "$(tr -d '\n' < "$wrapfile")" > "$tmp")
+  rm -f "$wrapfile"
+  secret="$(curl -s -X POST -H @"$tmp" "$ob/v1/sys/wrapping/unwrap" | jq -r '.data.secret_id // empty' || true)"
+  rm -f "$tmp"
+  [[ -n "$secret" ]] || die "AppRole secret_id 풀기 실패"
+  # secret_id 는 프로세스 인자에 두지 않는다: 셸 내장 printf 로 0600 파일에 쓰고 curl 이 파일에서 읽는다 (secret_id 는 base64·UUID 문자만)
+  [[ "$secret" =~ ^[A-Za-z0-9-]+$ ]] || die "AppRole secret_id 형식이 예상과 다릅니다"
+  tmp="$(mktemp "$dir/login.XXXXXX")"
+  (umask 077; printf '{"role_id":"telos-ansible","secret_id":"%s"}' "$secret" > "$tmp")
+  unset secret
+  token="$(curl -s -X POST --data @"$tmp" "$ob/v1/auth/approle/login" | jq -r '.auth.client_token // empty' || true)"
+  rm -f "$tmp"
+  [[ -n "$token" ]] || die "AppRole telos-ansible 로그인 실패"
+  (umask 077; printf 'X-Vault-Token: %s\n' "$token" > "$hdr")
+  unset token
+  OPENBAO_TOKEN_REVOKE=1
+}
+# openbao_token_header 가 AppRole 토큰을 만들었으면 폐기한다 (trap 정리 함수에서 부른다)
+openbao_token_revoke() {
+  local ob="$1" hdr="$2"
+  if [[ "$OPENBAO_TOKEN_REVOKE" == "1" && -s "$hdr" ]]; then
+    curl -s -o /dev/null -X POST -H @"$hdr" "$ob/v1/auth/token/revoke-self" || true
+    OPENBAO_TOKEN_REVOKE=0
+  fi
+}
+
 # portal-app 은 JDK 25 로 빌드·실행한다 (5-5, 가상 스레드). TELOS_JAVA_HOME > macOS java_home -v 25 > PATH 의 java 순서.
 # java 실행 파일 경로를 출력한다. 25 미만이면 멈춘다
 java25_bin() {

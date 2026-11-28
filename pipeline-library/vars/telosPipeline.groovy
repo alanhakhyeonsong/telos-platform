@@ -9,7 +9,9 @@
 //   buildMemory: build 컨테이너 메모리 limit (예: '6Gi'). 큰 빌드만, 빌드 네임스페이스 쿼터 안에서
 //   alsoPublish: 같은 이미지(같은 digest)를 함께 게시할 같은 테넌트 앱 이름 목록 (예: ['portal-provisioner']). 빌드·서명은 한 번이고
 //     publish.sh 가 앱마다 autoDeploy·환경·순서를 따로 검사해 values-image.yaml 들을 한 커밋에 쓴다 (계획 provisioner-in-cluster PI-D7)
-// 단계: Checkout -> Test -> Package -> Image -> Record -> Publish(app.yaml autoDeploy: true 일 때 커밋)
+//   mirror: true 면 서명·SBOM 을 붙인 digest 를 클러스터 밖 레지스트리(GHCR)로 그대로 복사한다. 플랫폼 테넌트이고 Controller 환경
+//     TELOS_MIRROR_TARGETS 에 앱이 있을 때만 된다 (부트스트랩 이미지, 계획 infra-solver-backup-drift S, ADR 0025)
+// 단계: Checkout -> Test -> Package -> Image -> Record -> Mirror(mirror: true) -> Publish(app.yaml autoDeploy: true 일 때 커밋)
 // 레지스트리 push, 서명·SBOM attestation(OpenBao Transit, cosign 형식), Publish 는 보호 브랜치 빌드만 한다. 판정은 io.telos.Gate (SCM head 기준, ADR 0016). 다른 빌드는 이미지를 만들기만 한다.
 // Agent 는 테넌트 빌드 cloud build-<tenant> 에서 뜬다. tenant 는 Job 경로 첫 폴더다.
 
@@ -111,6 +113,10 @@ def call(Map cfg = [:]) {
   if (invalidAlso) {
     error "telosPipeline: ${invalidAlso}"
   }
+  if (cfg.mirror != null && !(cfg.mirror instanceof Boolean)) {
+    error "telosPipeline: mirror 는 true 또는 false 다 (받음: ${cfg.mirror})"
+  }
+  boolean mirror = cfg.mirror == true
   // 게시 단계 환경. 함께 게시할 앱이 없으면 넘기지 않는다 (예전 게시와 같게)
   List<String> alsoPublishEnv = cfg.alsoPublish ? ["ALSO_PUBLISH=${(cfg.alsoPublish as List<String>).join(' ')}"] : []
   // 테넌트 = Job 경로 첫 폴더. 폴더마다 자기 cloud 만 허용되어 있다 (design.md §3.15.2)
@@ -276,6 +282,43 @@ def call(Map cfg = [:]) {
             archiveArtifacts artifacts: 'image.json', fingerprint: true
             currentBuild.description = "${env.IMAGE_TAG} -> ${env.IMAGE_DIGEST.take(19)}${pushed ? '' : ' (not pushed)'}"
             echo "TELOS_IMAGE ${env.IMAGE_REPO}:${env.IMAGE_TAG}@${env.IMAGE_DIGEST} SOURCE_SHA ${env.SOURCE_SHA}"
+          }
+        }
+      }
+      // 미러 (계획 infra-solver-backup-drift S, ADR 0025). 보호 브랜치 빌드만. 원본은 서명한 저장소(PublishCredentials.repository)와
+      // BuildKit 메타데이터의 digest 이고, 대상은 Controller 환경에서만 정한다. 서명·attestation 이 없으면 oci-mirror.sh 가 실패한다
+      stage('Mirror') {
+        when { expression { mirror && io.telos.Gate.allowed() } }
+        steps {
+          container('jnlp') {
+            script {
+              String target = io.telos.PublishCredentials.mirrorTarget(app)
+              String source = io.telos.PublishCredentials.repository(app)
+              writeFile file: '.telos/registry-common.sh', text: libraryResource('io/telos/registry-common.sh')
+              writeFile file: '.telos/oci-mirror.sh', text: libraryResource('io/telos/oci-mirror.sh')
+              sh 'chmod 0755 .telos/oci-mirror.sh'
+              Map reg = io.telos.PublishCredentials.mirrorRegistry(app)
+              def ws = getContext(hudson.FilePath)
+              String authFile = io.telos.PublishCredentials.writeFile(ws, 'mirror/config.json', reg.config)
+              try {
+                wrap([$class: 'MaskPasswordsBuildWrapper', varPasswordPairs: [[password: reg.srcPassword], [password: reg.srcAuth],
+                                                                               [password: reg.dstPassword], [password: reg.dstAuth]]]) {
+                  // 스크립트 동작을 바꾸는 변수는 여기서 고정한다 (Jenkinsfile 이 바깥 withEnv 로 서명 요구를 끄거나 curl 설정을 바꾸지 못하게)
+                  withEnv(["MIRROR_SOURCE=${source}", "MIRROR_TARGET=${target}", "MIRROR_DIGEST=${env.IMAGE_DIGEST}",
+                           "MIRROR_TAG=${env.IMAGE_TAG}", "REGISTRY_AUTH_FILE=${authFile}", 'SRC_CA_FILE=/home/jenkins/.telos/ca.crt',
+                           'DST_CA_FILE=', 'MIRROR_REQUIRE_SIGNATURE=true', 'REGISTRY_BLOB_MAX_TIME=600', 'REGISTRY_CLEANUP_EXTRA=',
+                           'CURL_HOME=/nonexistent']) {
+                    sh '.telos/oci-mirror.sh "$MIRROR_SOURCE" "$MIRROR_DIGEST" "$MIRROR_TARGET" "$MIRROR_TAG"'
+                  }
+                }
+              } finally {
+                io.telos.PublishCredentials.cleanup(ws)
+              }
+              writeJSON file: 'mirror.json', pretty: 2, json: [image: target, tag: env.IMAGE_TAG, digest: env.IMAGE_DIGEST,
+                                                                source: source, signed: true, sbom: 'cyclonedx']
+              archiveArtifacts artifacts: 'mirror.json', fingerprint: true
+              currentBuild.description = "${currentBuild.description} | mirror ${target}"
+            }
           }
         }
       }

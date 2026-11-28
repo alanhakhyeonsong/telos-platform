@@ -14,6 +14,7 @@ telosPipeline(type: 'gradle', app: 'sample-app')
 - `services` (선택): 시험 사이드카. `postgres` 는 빌드 Pod 에 PostgreSQL 18 을 붙이고(127.0.0.1, 비밀번호 없음) 시험에 `TELOS_TEST_POSTGRES_URL`·`TELOS_TEST_POSTGRES_USER` 를 넘긴다. 빌드 Pod 에는 Docker 가 없어 Testcontainers 를 못 쓰기 때문이다. 메모리 limit 512Mi 가 더해지므로 빌드 네임스페이스 쿼터에 여유가 있는 테넌트만 쓴다
 - `buildMemory` (선택): build 컨테이너 메모리 limit (`1Gi`~`16Gi`, 기본은 툴체인 값 gradle 2560Mi). 여러 모듈 Gradle 저장소처럼 큰 빌드만 올리고, 빌드 네임스페이스 쿼터(limits.memory) 안이어야 한다. portal-api 는 2560Mi 에서 build-logic 컴파일 중 OOMKilled 였다(2026-11-24)
 - `alsoPublish` (선택, 기본 빈 목록): 같은 이미지(같은 digest)를 함께 게시할 같은 테넌트 앱 이름 목록. 빌드·서명은 한 번이고 게시 단계가 `apps/<앱>/envs/<env>/values-image.yaml` 들을 한 커밋에 쓴다(4절). 이름은 RFC 1123 label(63자), 주 앱·중복은 거부. 테넌트 GitOps 저장소에 `apps/<앱>/app.yaml` 이 없으면 게시 단계가 실패한다. 예: `portal-api` 의 `alsoPublish: ['portal-provisioner']`(계획 provisioner-in-cluster PI-D7). (라이브 미검증)
+- `mirror` (선택, 기본 `false`): `true` 면 보호 브랜치 빌드가 서명·SBOM 을 붙인 digest 를 클러스터 밖 레지스트리(GHCR)로 그대로 복사한다(Mirror 단계, 3절). 플랫폼 테넌트 빌드이고 Jenkins Controller 환경 `TELOS_MIRROR_TARGETS` 에 앱이 있어야 한다. 대상 저장소는 Jenkinsfile 이 아니라 그 환경에서 정한다. 예: DNS-01 솔버 `telos-platform/cert-manager-webhook-dnsplus/Jenkinsfile` (계획 infra-solver-backup-drift S, ADR 0025). (라이브 미검증)
 - 한 저장소에 앱이 여럿이면 앱마다 Jenkinsfile 을 두고 app.yaml `source.jenkinsfile` 로 경로를 준다 (5-5 D3). 예: `telos-portal` 의 `portal-app/Jenkinsfile`(`type: 'gradle', app: 'portal-api', context: 'portal-app', services: ['postgres']`), `frontend/Jenkinsfile`(`type: 'npm', app: 'portal-web', dir: 'frontend'`). 경로 인자 셋은 (라이브 미검증)
 - Job 은 테넌트 폴더 아래 있어야 한다. 테넌트 = `JOB_NAME` 첫 경로 (`team-sample/sample-app` → `team-sample`), Agent cloud = `build-<tenant>`.
 
@@ -90,7 +91,9 @@ flowchart LR
     P --> I["Image (buildkit, amd64+arm64, 보호 브랜치만 push)"]
     I --> R["Record (image.json)"]
     R --> W{"Gate: 보호 브랜치 빌드?"}
-    W -->|"예"| PUB["Publish (jnlp, publish.sh)"]
+    W -->|"예, mirror: true"| M["Mirror (jnlp, oci-mirror.sh)"]
+    M --> PUB["Publish (jnlp, publish.sh)"]
+    W -->|"예"| PUB
     W -->|"아니오"| E["끝"]
 ```
 
@@ -101,6 +104,7 @@ flowchart LR
 | Package | build | 아래 표 |
 | Image | buildkit | `${REGISTRY_HOST}/${REGISTRY_PROJECT}/<app>:<IMAGE_TAG>` 멀티 플랫폼 빌드, `image-metadata.json`. 레지스트리 push 는 보호 브랜치 빌드만 (아래 판정) |
 | Record | build | `image.json` {image, tag, digest, sourceSha, buildId, buildTime, pushed} 보관, 설명 `<빌드 태그> -> <digest 앞 19자>` (push 안 했으면 ` (not pushed)`) |
+| Mirror | jnlp | `mirror: true` 이고 보호 브랜치 빌드만. `oci-mirror.sh` 가 서명한 저장소(`<신뢰 레지스트리>/<테넌트>/<app>`)의 digest 를 인덱스·하위 매니페스트·블롭·`.sig`·`.att`·빌드 태그까지 받은 바이트 그대로 대상으로 복사하고, 대상 digest 가 원본과 다르거나 서명·attestation 이 없으면 실패한다. 자격 증명은 `PublishCredentials.mirrorRegistry`(원본 ci-push, 대상 OpenBao `kv/platform/container-registry/ghcr-mirror`)가 0600 파일로 넘긴다. `mirror.json` 보관, 설명에 ` \| mirror <대상>` 추가 |
 | Publish | jnlp | 보호 브랜치 빌드만 (아래 판정). `publish.sh` 실행, 커밋했으면 `deploy.json` 보관, 설명에 ` \| <배포 태그>` 추가 |
 
 판정 (`src/io/telos/Gate.groovy`, design.md §3.13.10, ADR 0016):
@@ -194,9 +198,11 @@ trace:
 
 ```bash
 cd pipeline-library/resources/io/telos
-bash -n publish.sh oci-tag.sh
-mise x shellcheck@0.10.0 -- shellcheck publish.sh oci-tag.sh
+bash -n publish.sh oci-tag.sh oci-mirror.sh
+mise x shellcheck@0.10.0 -- shellcheck -x publish.sh oci-tag.sh oci-mirror.sh cosign-attach.sh
 ```
+
+`oci-mirror.sh` 는 `telos-platform/scripts/tests/test-oci-mirror.sh` 가 로컬 Docker 로 시험한다(TLS registry 두 개, 두 아키텍처 인덱스와 `cosign-attach.sh` 로 만든 서명·attestation, 멱등, 서명 없는 digest 거부와 대조군).
 
 `publish.sh` 는 `GITOPS_REPO` 가 `file://` 또는 `/` 로 시작하면 SSH 설정 없이 동작하고, `TELOS_OCI_TAG_CMD` 로 태그 명령을 바꿀 수 있다. 임시 bare 저장소와 두 커밋짜리 소스 저장소로 첫 게시, 같은 SHA 재실행, 오래된 SHA, `autoDeploy: false`, push 경합을 시험한다. `ALSO_PUBLISH` 는 두 앱, 두 번째 앱 `autoDeploy: false`, 두 번째 앱 환경 없음, 두 번째 앱 `app.yaml` 없음(실패)을 더한다.
 

@@ -47,16 +47,29 @@
     name: cert-manager
     chart_ref: cert-manager
     chart_repo_url: https://charts.jetstack.io
-    chart_version: v1.21.3
+    chart_version: "{{ target_platform_addons_cert_manager_chart_version }}"
     release_namespace: telos-cert-manager
     values_files: ["{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/cert-manager/values.yaml"]
     wait: true
     timeout: 10m
 
+- name: "Cert-manager 되돌리기 (ADDON_RECONCILE): {{ target.id }}"
+  ansible.builtin.include_tasks: helm-reconcile.yml
+  vars:
+    target_platform_addons_release:
+      name: cert-manager
+      chart: cert-manager
+      version: "{{ target_platform_addons_cert_manager_chart_version }}"
+      namespace: telos-cert-manager
+      repo: https://charts.jetstack.io
+      values:
+        - "{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/cert-manager/values.yaml"
+  when: target_platform_addons_reconcile | bool
+
 # CRD 묶음은 Helm 릴리스 기록(Secret) 상한 1 MiB 를 넘는다. 렌더링해서 server-side apply 로 적용한다 (mgmt 도 Argo CD SSA)
 - name: "Gateway API·Envoy Gateway CRD 렌더링: {{ target.id }}"
   ansible.builtin.command:
-    argv: [helm, template, gateway-crds, oci://docker.io/envoyproxy/gateway-crds-helm, --version, v1.10.0,
+    argv: [helm, template, gateway-crds, oci://docker.io/envoyproxy/gateway-crds-helm, --version, "{{ target_platform_addons_envoy_gateway_chart_version }}",
            -n, telos-envoy-gateway, -f, "{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/gateway-crds/values.yaml"]
   register: target_platform_addons_crds
   changed_when: false
@@ -79,12 +92,25 @@
     context: "{{ target.context }}"
     name: envoy-gateway
     chart_ref: oci://docker.io/envoyproxy/gateway-helm
-    chart_version: v1.10.0
+    chart_version: "{{ target_platform_addons_envoy_gateway_chart_version }}"
     release_namespace: telos-envoy-gateway
     skip_crds: true
     values_files: ["{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/envoy-gateway/values.yaml"]
     wait: true
     timeout: 10m
+
+- name: "Envoy Gateway 되돌리기 (ADDON_RECONCILE): {{ target.id }}"
+  ansible.builtin.include_tasks: helm-reconcile.yml
+  vars:
+    target_platform_addons_release:
+      name: envoy-gateway
+      chart: oci://docker.io/envoyproxy/gateway-helm
+      version: "{{ target_platform_addons_envoy_gateway_chart_version }}"
+      namespace: telos-envoy-gateway
+      skip_crds: true
+      values:
+        - "{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/envoy-gateway/values.yaml"
+  when: target_platform_addons_reconcile | bool
 
 # 로컬 차트는 helm 모듈이 버전으로 비교하지 못해 매번 upgrade 한다. 렌더링해서 적용한다 (멱등)
 # 테넌트 리스너(tenant-<t>)와 인증서는 프로비저너가 public Gateway 에 server-side apply 한다 (5-4 P7 A안).
@@ -144,12 +170,27 @@
     name: external-secrets
     chart_ref: external-secrets
     chart_repo_url: https://charts.external-secrets.io
-    chart_version: 2.14.0
+    chart_version: "{{ target_platform_addons_external_secrets_chart_version }}"
     release_namespace: telos-external-secrets
     values_files: ["{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/external-secrets/values.yaml"]
     wait: true
     timeout: 10m
   when: telos_capabilities['secrets'].enabled | default(false)
+
+- name: "External Secrets Operator 되돌리기 (ADDON_RECONCILE): {{ target.id }}"
+  ansible.builtin.include_tasks: helm-reconcile.yml
+  vars:
+    target_platform_addons_release:
+      name: external-secrets
+      chart: external-secrets
+      version: "{{ target_platform_addons_external_secrets_chart_version }}"
+      namespace: telos-external-secrets
+      repo: https://charts.external-secrets.io
+      values:
+        - "{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/external-secrets/values.yaml"
+  when:
+    - target_platform_addons_reconcile | bool
+    - telos_capabilities['secrets'].enabled | default(false)
 
 # 테넌트마다 스토어 하나. 그 테넌트 앱 네임스페이스(플랫폼이 붙인 라벨)만 쓸 수 있고, OpenBao 역할도 그 테넌트 경로만 읽는다.
 # 테넌트 앱이 다른 테넌트의 비밀값을 ExternalSecret 으로 꺼내지 못하게 한다
@@ -292,6 +333,20 @@
     wait: true
     timeout: 10m
 
+- name: "Kyverno 되돌리기 (ADDON_RECONCILE): {{ target.id }}"
+  ansible.builtin.include_tasks: helm-reconcile.yml
+  vars:
+    target_platform_addons_release:
+      name: kyverno
+      chart: kyverno
+      version: "{{ target_platform_addons_kyverno_chart_version }}"
+      namespace: telos-kyverno
+      repo: https://kyverno.github.io/kyverno
+      values:
+        - "{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/kyverno/values.yaml"
+        - "{{ telos_state_dir }}/kyverno-ca-values-{{ target.id }}.yaml"
+  when: target_platform_addons_reconcile | bool
+
 # 테넌트 오브젝트(ClusterSecretStore openbao-<t>, telos-kyverno/registry-pull-<t>, 서명 검증 telos-verify-<t>,
 # SBOM 검증 telos-sbom-<t>, Gateway 리스너·인증서)는 프로비저너가 만든다 (5-4 P7 A안, design.md §3.14.1).
 # 검증 동작(Deny·Audit)은 프로비저너 설정 imageVerifyAction·sbomVerifyAction 이다 (defaults 주석)
@@ -302,3 +357,7 @@
     - "'observability' in telos_enabled_capabilities"
     - telos_capabilities['secrets'].enabled | default(false)
     - (telos_gitops_dir ~ '/clusters/' ~ target.id ~ '/platform/alloy') is directory
+
+- name: "애드온 드리프트 점검: {{ target.id }}"
+  ansible.builtin.include_tasks: drift.yml
+  when: target_platform_addons_drift_enabled | bool

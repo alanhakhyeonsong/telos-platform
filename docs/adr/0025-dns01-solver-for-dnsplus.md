@@ -22,7 +22,7 @@
 | 비밀값 | appkey 원본은 OpenBao KV, ESO 가 솔버 네임스페이스에만 Secret 을 만든다. 5단계 이전에는 부트스트랩이 같은 이름·키로 만든다 |
 | 네트워크·권한 | 솔버 Pod egress 는 DNS 와 DNS Plus API 만 (NetworkPolicy). Secret 읽기는 솔버 ServiceAccount 만 |
 | 사고 대응 | appkey 노출이 의심되면 팀에 먼저 알리고 재발급을 신청한다 (재발급은 고객 지원 문의이며 같은 appkey 를 쓰는 다른 작업도 바뀐다) |
-| 빌드 | 솔버 이미지는 Telos 파이프라인으로 빌드·서명하고 digest 로 배포한다 |
+| 빌드 | 솔버 이미지는 Telos 파이프라인으로 빌드·서명하고 digest 로 배포한다. 이행 (2026-11-28, 계획 `infra-solver-backup-drift` S): 플랫폼 테넌트 빌드 전용 앱으로 Harbor 에 게시·서명·SBOM 한 뒤 Mirror 단계가 같은 digest 를 GHCR 로 복사하고, 배포는 GHCR digest 다(부트스트랩이 Harbor 보다 먼저 받는다). 어드미션 서명 검증은 걸지 않는다. 상세는 design.md §6.1.1 "DNS-01 솔버 이미지" (라이브 미검증) |
 
 ## 검토한 대안
 

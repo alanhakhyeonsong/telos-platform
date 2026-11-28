@@ -8,7 +8,7 @@
 #   5. 앱 신호: 샘플 앱 요청 하나의 traceId 가 Tempo(트레이스)·Loki(로그)에 있고, 앱 지표가 Prometheus 에 있다
 #   6. 빌드 트레이스: Jenkins 빌드 트레이스가 Tempo 에 있다 (최근 24시간)
 #   7. alpha-kr1 노드 메모리 80% 미만
-#   8. 포털 계측: 포털 응답 X-Trace-Id 가 Tempo 의 portal-api 트레이스(보낸 traceparent 는 무시), 포털 지표·JSON 로그 trace_id
+#   8. 포털 계측: 포털 응답 X-Trace-Id 가 Tempo 의 portal-api 트레이스(보낸 traceparent 는 무시), 포털 지표, 같은 요청의 JSON 로그 trace_id
 #   9. 관측 저장소 인입 제한(M5): 허용 목록 밖 네임스페이스에서 저장소는 차단, Alloy 는 열림(대조군)
 #  10. 알림 수신: Alertmanager 기본 수신처가 포털이고 웹훅 전송 실패가 없다
 #  11. 배포 이벤트: Argo CD notifications 가 포털로 보냈고 최근 1시간 실패가 없다
@@ -268,10 +268,13 @@ else
 fi
 sel='http_server_requests_seconds_count{cluster="'"$TELOS_MGMT_ID"'", namespace="app-platform-portal-api", job="platform/portal-api"}'
 if prom_has "$sel"; then pass "포털 지표(OTLP) $sel"; else fail "포털 지표 없음: $sel"; fi
-if loki_has '{namespace="app-platform-portal-api"} | trace_id!=""'; then
-  pass "포털 JSON 로그에 trace_id (structured metadata)"
+# 같은 요청(/api/me 401)의 로그 한 줄: portal-api 가 보안 거부를 INFO 로 남긴다(ApiSecurityProblems). 시간 창이 아니라 요청 하나로 판정한다
+# (포털을 아무도 쓰지 않는 시간대에도 같은 결과, 계획 infra-solver-backup-drift V)
+if [[ "$portal_tid" =~ ^[0-9a-f]{32}$ && "$portal_tid" != "$FORGED" ]] \
+   && wait_for "$SIGNAL_WAIT_SEC" loki_has "{namespace=\"app-platform-portal-api\"} | trace_id=\"$portal_tid\""; then
+  pass "같은 traceId 포털 JSON 로그가 Loki 에 (structured metadata trace_id)"
 else
-  fail "포털 로그에 trace_id 가 없다 (최근 30분)"
+  fail "포털 로그에 trace_id=${portal_tid:-없음} 이 없다 (portal-api 보안 거부 INFO 로그, Alloy traceId → trace_id)"
 fi
 
 # ---------------------------------------------------------------- 9. 관측 저장소 인입 제한 (M5)

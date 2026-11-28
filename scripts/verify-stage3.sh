@@ -38,6 +38,7 @@ fail() { log "FAIL $*"; failed=$((failed + 1)); }
 
 workdir="$(mktemp -d "$TELOS_STATE_DIR/verify3.XXXXXX")"
 cleanup() {
+  openbao_token_revoke "${OB_URL:-}" "$workdir/ob.hdr"
   pf_close_all
   rm -rf "$workdir"
   kctl "$TELOS_CTX_ALPHA" delete namespace "$NS_VERIFY" --ignore-not-found --wait=false >/dev/null 2>&1 || true
@@ -48,8 +49,6 @@ trap cleanup EXIT
 for f in "harbor-admin" "jenkins-admin"; do
   [[ -f "$TELOS_STATE_DIR/secrets/$f" ]] || die "비밀값 파일이 없습니다: secrets/$f (make configure)"
 done
-readonly OB_TOKEN_FILE="$TELOS_STATE_DIR/openbao/bootstrap-token"
-[[ -s "$OB_TOKEN_FILE" ]] || die "OpenBao 기반 설정 토큰이 없습니다: $OB_TOKEN_FILE (make configure)"
 
 # 비밀번호는 0600 curl 설정 파일로 넘겨 프로세스 목록·로그에 남지 않게 한다. local 은 주소를 /etc/hosts 없이 엣지로 보낸다
 curl_conf() { # 파일 사용자 비밀번호
@@ -60,11 +59,10 @@ curl_conf() { # 파일 사용자 비밀번호
   } > "$1")
 }
 # 테넌트 robot 은 프로비저너가 만들고 자격 증명은 OpenBao KV tenants/<t>/container-registry/<robot> 에만 있다 (5-4, design.md §3.14.1).
-# 기반 설정 토큰(kv 읽기)으로 읽어 작업 디렉토리(0700)의 {username, secret} 파일로 둔다. 값은 출력하지 않는다
+# 기반 설정 토큰, 폐기한 뒤에는 운영자 세션으로 받은 AppRole 토큰(lib.sh openbao_token_header, R5)으로 읽어
+# 작업 디렉토리(0700)의 {username, secret} 파일로 둔다. 값은 출력하지 않는다
 pf_open OB_URL "$TELOS_CTX_MGMT" telos-openbao svc/openbao 8200
-(umask 077; printf 'X-Vault-Token: %s\n' "$(tr -d '\n' < "$OB_TOKEN_FILE")" > "$workdir/ob.hdr")
-[[ "$(curl -s -o /dev/null -w '%{http_code}' -H @"$workdir/ob.hdr" "$OB_URL/v1/auth/token/lookup-self" || true)" == "200" ]] \
-  || die "OpenBao 기반 설정 토큰이 만료됐습니다 (make configure 가 다시 발급한다)"
+openbao_token_header "$OB_URL" "$workdir/ob.hdr"
 kv_data() { curl -s -H @"$workdir/ob.hdr" "$OB_URL/v1/kv/data/$1" | jq -c '.data.data // empty' 2>/dev/null || true; }
 load_robots() {
   local kv
