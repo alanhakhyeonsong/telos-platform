@@ -1123,7 +1123,11 @@ policies: ["team-developer"]
 | 내부 TLS | PKI | 플랫폼 구성요소 | `pki/issue/telos-internal` |
 
 - 머신 인증은 클러스터마다 JWT auth 마운트를 따로 두고(`auth/jwt-telos-<CLUSTER_ID>`, 로컬은 `jwt-telos-mgmt`·`jwt-telos-alpha`), 역할을 `<namespace>/<serviceaccount>` 에 묶는다. [확정] (§3.6)
-- 운영자는 OIDC auth(Keycloak)로 들어온다. **개발자는 OpenBao에 직접 접근하지 않는다.** 앱 비밀값은 ESO가 팀 네임스페이스로 넣는다. [제안]
+- 운영자는 OIDC auth(Keycloak)로 들어온다. **개발자는 OpenBao에 직접 접근하지 않는다.** 앱 비밀값은 ESO가 팀 네임스페이스로 넣는다. [확정] (2026-11-28 nhncloud 실측)
+  - 로그인: OIDC 역할 `operator` 의 `bound_claims.groups` 가 `telos-viewers`·`telos-operators` 뿐이고 `token_policies` 가 비어 있다. 두 그룹 밖의 사용자(개발자)는 로그인하지 못한다.
+  - 권한: 외부 그룹이 같은 이름의 정책 하나에만 묶인다. 두 정책 모두 `kv/metadata/*` 는 `list` 만 주고 `kv/data/*` 는 주지 않는다. 운영자도 비밀값 경로 목록만 보고 값은 읽지 못한다. `telos-operators` 는 여기에 AppRole `telos-ansible`·`telos-provisioner`·`telos-portal` 의 secret_id 발급(`update`)만 더한다.
+  - 실측: 운영자 OIDC 토큰(`identity_policies: [telos-operators]`)으로 `LIST kv/metadata/platform` 200, `GET kv/data/platform/ci-engine/break-glass`·`kv/data/clusters/alpha-kr1/argocd` 403. `sys/capabilities-self` 는 `kv/data/*`·`transit/sign/*`·`sys/policies/acl/*` 모두 `deny` 다.
+  - 사람이 비밀값을 보는 경로는 두 가지다. break-glass(`generate-root`, Runbook R5)와, 운영자가 발급한 secret_id 로 AppRole 에 로그인하는 간접 경로다. 둘 다 감사 기록에 남고, 후자의 secret_id 는 15분 1회용이다.
 - 빌드 게시 단계는 Jenkins Controller 의 SA 로 로그인한다. Agent Pod 용 JWT 역할은 만들지 않는다 (§3.13.10).
 - **부트스트랩 신원 [확정]**: OpenBao(5-1)가 Keycloak(5-3)보다 먼저 올라가므로 그 사이에는 운영자 OIDC 로그인이 없다. 아래 순서로 넘어간다. 절차는 Runbook R5.
 
@@ -1132,6 +1136,9 @@ policies: ["team-developer"]
 | init 직후 | root 토큰 (관리자 정책 토큰 발급에만 사용) | 관리자 정책 토큰 발급 후 root revoke |
 | 5-1 ~ 5-3 | 기한 있는 관리자 정책 토큰 `telos-bootstrap` (로컬 0600 보관) | Keycloak OIDC auth 활성화, `telos-operators` 로그인 확인 |
 | 5-3 이후 | 운영자는 OIDC 로그인(`operate`). Ansible 기반 설정은 AppRole `telos-ansible` 로 하고, secret_id 는 운영자가 실행 직전에 발급한다(TTL 15분, 1회 사용) [확정] ([ADR 0020](adr/0020-ansible-openbao-approle.md)) | `telos-bootstrap` 토큰 revoke. root 가 필요하면 `generate-root` 로 재생성(break-glass) |
+
+- nhncloud 프로필은 5-3 이후 전환을 아직 하지 않았다 [미결정]. `scripts/openbao-ansible-login.sh` 가 local 전용이라(Makefile `OPENBAO_LOGIN`) `make bootstrap`·`make configure` 가 계속 `telos-bootstrap` 토큰을 쓴다. 2026-11-28 확인 때 남은 TTL 은 약 28일이었다. 로그인 스크립트를 nhncloud 에서도 돌게 하고, AppRole 로 재실행했을 때 `changed=0` 인지 확인한 뒤 폐기한다. 그 전에 폐기하면 configure 가 막힌다.
+
 - Kubernetes secrets engine을 쓰면 §3.3.3의 Argo CD 토큰 수동 회전을 OpenBao 발급·만료로 바꿀 수 있다. (라이브 미검증)
 
 **구현 (5-1, 2026-11-17)**
