@@ -391,10 +391,6 @@ String invalidLayout(String workDir, String context, List<String> services) {
   return unknown ? "services 는 ${SERVICES.keySet()} 중에서 고른다 (받음: ${unknown})" : null
 }
 
-/**
- * alsoPublish 는 비어 있거나 앱 이름(RFC 1123 label, 63자) 목록. 주 앱·중복 금지. 같은 테넌트 GitOps 저장소의 apps/<이름>/app.yaml 이
- * 있는지는 게시 단계(publish.sh)가 저장소를 받은 뒤 확인한다(없으면 실패). 틀리면 사유, 맞으면 null
- */
 // Jenkinsfile 의 app 이 이 Job 의 앱(경로 <tenant>/<app>/<branch> 의 두 번째)과 다르면 문구, 같으면 null.
 // 다르면 이 Job 이 다른 앱 이름으로 이미지·서명·GitOps values 를 게시한다(2026-11-28 W4: team-prove/prove-connect 가
 // telos-prove-app 의 app: 'prove-app' 으로 prove-app 을 게시하고 자기 values-image.yaml 은 생기지 않았다).
@@ -415,6 +411,10 @@ String appJobMismatch(String app, String jobFullName) {
     "${app} 의 소스라면 ${jobApp} 앱을 이 저장소가 아니라 전용 저장소(또는 같은 저장소의 다른 Jenkinsfile 경로, app.yaml source.jenkinsfile)로 연결한다"
 }
 
+/**
+ * alsoPublish 는 비어 있거나 앱 이름(RFC 1123 label, 63자) 목록. 주 앱·중복 금지. 같은 테넌트 GitOps 저장소의 apps/<이름>/app.yaml 이
+ * 있는지는 게시 단계(publish.sh)가 저장소를 받은 뒤 확인한다(없으면 실패). 틀리면 사유, 맞으면 null
+ */
 @NonCPS
 String invalidAlsoPublish(String app, Object value) {
   if (value == null) {
