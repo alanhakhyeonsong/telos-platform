@@ -169,3 +169,7 @@ make preflight && make up       # 클러스터 생성과 단계별 부트스트�
 make verify-all
 make down CONFIRM=yes           # 로컬 프로필 리소스만 삭제
 ```
+
+## 라이선스
+
+[Apache License 2.0](LICENSE). Copyright 2026 HakHyeon Song.
