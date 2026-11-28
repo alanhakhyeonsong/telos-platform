@@ -1,6 +1,6 @@
 # 0033. 프로비저너는 Management 에서 별도 워크로드로 돌고, 신원은 자기 SA 토큰에서 시작한다
 
-- 상태: 채택 (2026-11-28 결정 PI-D1~D7. 구현은 활성화 단계 A1~A3 로 켜고 라이브 미검증)
+- 상태: 채택 (2026-11-28 결정 PI-D1~D7. 구현은 활성화 단계 A1~A3 로 켰다. 2026-11-28 nhncloud 실측: `verify-provisioner-identity` PASS 109, `verify-provisioner` PASS 29, 포털 점검·적용, 양방향 동시 적용 409 와 보유자 표시, 기동 4시간 뒤 적용(토큰 재로그인). 장애 전환 절차는 `docs/guides/provisioner-fallback.md`)
 - 날짜: 2026-11-28
 - 관계: ADR 0022(프로비저너 머신 신원)의 "5-5 에서 클러스터 안 실행으로 바꾸면 SA 를 그대로 쓴다" 를 바꾼다(Management 는 새 SA, 대상 클러스터는 같은 SA). ADR 0028(secret_id 발급)은 로컬 실행에만 남는다. ADR 0016(클러스터 워크로드는 AppRole 금지, JWT auth)을 따른다. ADR 0027(포털 서명 검증 공개키)의 첫 대조 예외를 둔다. ADR 0008(네임스페이스 규칙), design.md §2.3·§3.11.3·§3.14.1
 
