@@ -239,6 +239,42 @@ class AddonDriftTest(unittest.TestCase):
         self.assertEqual(found[0]["name"], "telos-x")
         self.assertIn("spec.replicas", found[0]["fields"])
 
+    def test_defaults_ignore_clusterrole_aggregation_only_for_rules(self):
+        # 실제 defaults 의 무시 규칙 (W4 2026-11-28: Kyverno 집계 ClusterRole 의 rules 를 집계 컨트롤러가 채운다)
+        import yaml   # .venv (make lint)
+        defaults = yaml.safe_load((SCRIPT.parent.parent / "defaults/main.yml").read_text())
+        cfg = {"allowedManagers": defaults["target_platform_addons_drift_allowed_managers"],
+               "ignore": defaults["target_platform_addons_drift_ignore"]}
+        agg = "clusterrole-aggregation-controller"
+        rules_only = obj("kyverno:admission-controller", managers=[mf("helm"), mf(agg, "Apply", fields={"f:rules": {}})])
+        self.assertEqual(ad.findings_for(cfg, "clusterroles", rules_only), [])
+        # 같은 관리자가 rules 밖(라벨)을 바꿨거나 다른 리소스면 드리프트
+        labels = obj("kyverno:admission-controller", managers=[mf(agg, "Apply", fields={"f:rules": {}, "f:metadata": {"f:labels": {"f:x": {}}}})])
+        self.assertEqual(len(ad.findings_for(cfg, "clusterroles", labels)), 1)
+        other = obj("kyverno", "telos-kyverno", [mf(agg, "Apply", fields={"f:rules": {}})])
+        self.assertEqual(len(ad.findings_for(cfg, "roles", other)), 1)
+
+    def test_items_null_is_empty_list(self):
+        # 메타데이터 전용 목록은 빈 목록을 items: null 로 준다 (W4 2026-11-28 클러스터 안 실측)
+        self.assertEqual(ad.items_metadata({"kind": "PartialObjectMetadataList", "items": None}), [])
+        self.assertEqual(ad.items_metadata({"items": [{"metadata": {"name": "a"}}]}), [{"name": "a"}])
+
+    def test_unexpected_error_is_exit_2_not_drift(self):
+        class Boom:
+            def list(self, path):
+                raise TypeError("응답 형식")
+        with tempfile.TemporaryDirectory() as d:
+            cfg_path = os.path.join(d, "config.json")
+            with open(cfg_path, "w") as f:
+                json.dump(CONFIG, f)
+            out = io.StringIO()
+            with mock.patch.object(ad, "Api", lambda ctx=None: Boom()), redirect_stdout(out), \
+                 mock.patch("sys.argv", ["addon-drift.py", "check", "--config", cfg_path]):
+                with self.assertRaises(SystemExit) as cm:
+                    ad.main()
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(records(out.getvalue())[-1]["result"], "error")
+
     def test_inventory_skips_provisioner_only_objects(self):
         lists = clean_lists()
         lists["/api/v1/namespaces/telos-kyverno/configmaps"].append(

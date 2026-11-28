@@ -109,7 +109,8 @@ done
 # ---------------------------------------------------------------- 2. 알림
 log "== 2. 알림 규칙과 Alertmanager"
 rules_json="$(curl -s "$PROM/api/v1/rules" || true)"
-for g in "telos-app-golden-signals:3" "telos-platform:9"; do
+# telos-platform: 9 + 애드온 드리프트 2 (TelosAddonDrift, TelosAddonDriftCheckMissing, ADR 0034)
+for g in "telos-app-golden-signals:3" "telos-platform:11"; do
   got="$(jq -r --arg g "${g%%:*}" '[.data.groups[]? | select(.name==$g) | .rules[]] | "\(length) \([.[].health] | unique | join(","))"' <<<"${rules_json:-{\}}" 2>/dev/null || true)"
   if [[ "$got" == "${g##*:} ok" ]]; then pass "규칙 그룹 ${g%%:*}: ${g##*:}개, health=ok"; else fail "규칙 그룹 ${g%%:*}: '$got' (기대 ${g##*:}개 ok)"; fi
 done

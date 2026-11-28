@@ -78,7 +78,13 @@ class Api:
                 raise ApiError("%s: HTTP %d" % (path, e.code))
             except (urllib.error.URLError, OSError) as e:
                 raise ApiError("%s: %s" % (path, e))
-        return [item.get("metadata", {}) for item in data.get("items", [])]
+        return items_metadata(data)
+
+
+def items_metadata(data):
+    """목록 응답 → 메타데이터 목록. 빈 목록이면 PartialObjectMetadataList 는 items 를 null 로 준다
+    (W4 2026-11-28 실측: 클러스터 안 첫 실행이 TypeError). 전체 JSON(kubectl get --raw)은 [] 다"""
+    return [(item or {}).get("metadata") or {} for item in (data or {}).get("items") or []]
 
 
 def matches(patterns, value):
@@ -206,6 +212,9 @@ def run(args):
         objects, absent = collect(cfg, api)
     except ApiError as e:
         emit(cfg, {"result": "error", "error": str(e)})
+        return 2
+    except Exception as e:   # 예상 못 한 응답 형식 등. 종료 코드 1(드리프트)과 섞이지 않게 2 로 끝낸다
+        emit(cfg, {"result": "error", "error": "%s: %s" % (type(e).__name__, e)})
         return 2
 
     if args.mode == "inventory":

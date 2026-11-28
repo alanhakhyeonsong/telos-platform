@@ -58,7 +58,7 @@ flowchart TB
 | P1 | PostgreSQL 연산자 | CloudNativePG (0.29.2) | `telos-cloudnative-pg` |
 | P1 | 어드미션 정책, 이미지 서명 검증 | Kyverno (3.9.2) | `telos-kyverno` |
 | P1 | Gateway 컨트롤러 | Envoy Gateway (gateway-helm v1.10.0) | `telos-envoy-gateway` |
-| P2 | DNS-01 솔버 (클라우드 DNS 용) | 자체 cert-manager webhook | `telos-cert-manager-dnsplus` |
+| P2 | DNS-01 솔버 (클라우드 DNS 용) | 자체 cert-manager webhook. Telos 파이프라인이 빌드·서명하고, 부트스트랩이 레지스트리보다 먼저 받을 수 있게 외부 레지스트리에 같은 digest 를 복사합니다 | `telos-cert-manager-dnsplus` |
 | P2 | 진입점 | Telos Gateway 차트 (GatewayClass, Gateway `public`·`ops`, 도구 라우트, SSO 정책) | `telos-gateway` |
 | P3 | 비밀값·기계 인증·서명 키 | OpenBao (0.30.6) | `telos-openbao` |
 | P4 | 플랫폼 DB | PostgreSQL (CloudNativePG Cluster) | `telos-postgresql` |
@@ -92,10 +92,11 @@ flowchart TB
 | 비밀값 배포 | External Secrets Operator (2.14.0) | `telos-external-secrets` | Ansible |
 | 서명 검증, 이미지 출처 제한 | Kyverno (3.9.2) | `telos-kyverno` | Ansible |
 | 지표·로그·앱 OTLP 수집 | Grafana Alloy (1.15.0), kube-state-metrics (9.0.0), node-exporter (5.0.0) | `telos-observability` | Ansible |
+| 애드온 수동 변경 점검 | Telos 드리프트 점검 (CronJob, 15분마다, 읽기 전용) | `telos-drift` | Ansible |
 | 팀 Gateway 리스너, 팀 검증 정책, 팀 비밀값 스토어 | Telos 프로비저너 | `telos-gateway`, 클러스터 범위 | 프로비저너 |
 | 사용자 앱 | 표준 앱 차트 `telos-app` | `app-<팀>-<앱>` | Argo CD (Management 에서) |
 
-- 대상 클러스터 애드온은 Argo CD 가 관리하지 않으므로 Argo CD 화면에서 드리프트가 보이지 않습니다. 버전을 바꾸면 Ansible 을 다시 실행합니다.
+- 대상 클러스터 애드온은 Argo CD 가 관리하지 않으므로 Argo CD 화면에서 드리프트가 보이지 않습니다. 대신 드리프트 점검이 15분마다 누가 어떤 필드를 바꿨는지 보고, 허용되지 않은 변경이 남아 있으면 알림을 보냅니다. 대응은 [수동 변경(드리프트) 대응](../operator/drift.md). 버전을 바꾸면 Ansible 을 다시 실행합니다.
 - 대상 클러스터의 수집기는 Management 의 `ops` Gateway 수집 경로로 지표·로그·트레이스를 보냅니다. 자세한 경로는 [네트워크와 외부 노출](./networking.md).
 
 ## 네임스페이스 규칙

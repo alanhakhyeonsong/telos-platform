@@ -89,6 +89,11 @@ target_platform_addons_drift_ignore:
   # kubectl rollout restart 는 재시작 시각 주석만 쓴다. 설정 변경이 아니고 manifest 밖 필드라 reconcile 로도 지워지지 않는다
   - manager: kubectl-rollout
     fields: ["spec.template.metadata.annotations.kubectl.kubernetes.io/restartedAt"]
+  # kube-controller-manager 의 집계 컨트롤러가 aggregationRule 이 있는 ClusterRole(Kyverno 등)의 rules 를 채운다.
+  # 사람이 아니라 Kubernetes 동작이다 (W4 2026-11-28 첫 점검에서 kyverno:admission-controller·reports-controller 로 확인)
+  - resource: clusterroles
+    manager: clusterrole-aggregation-controller
+    fields: ["rules"]
 # 목록(inventory)에 넣는 오브젝트의 설치 주체. 이 관리자가 하나도 없는 오브젝트(프로비저너·컨트롤러만 쓴 것)는 목록에서 뺀다
 target_platform_addons_drift_installer_managers: [helm, telos-ansible, telos-bootstrap, OpenAPI-Generator, before-first-apply]
 # 점검·목록에서 뺄 오브젝트 (컨트롤러가 네임스페이스마다 만드는 것)
