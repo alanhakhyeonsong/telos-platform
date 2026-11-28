@@ -49,6 +49,10 @@ Kubernetes v1.34.3, amd64, 기본 StorageClass `cinder-csi`(블록, `WaitForFirs
 
 | 날짜 | 항목 | 값 |
 |---|---|---|
+| 2026-11-28 | W4 재설치 (계획 infra-solver-backup-drift) | 클러스터 안 정리(두 클러스터 각 3~4분, 인증서 ops·public 보존) → `make bootstrap` 30분 failed=0 → `make provision` 첫 빌드 6건 + 솔버 1건. 빌드 시간: portal-api 7.2분, portal-web 15.4분, 솔버 12.4분, 샘플·prove 3분대. Argo CD 40개(prove-connect 1개 앱 불일치로 Unknown) |
+| 2026-11-28 | W4 검증 | `make verify-all` (bootstrap 토큰 폐기 뒤) PASS 395, FAIL 0, 약 25분. AppRole configure 480 작업 changed=0 |
+| 2026-11-28 | 애드온 드리프트 점검 | alpha-kr1 오브젝트 229개, 클러스터 안 1회 8초, 경보는 마지막 성공 + 21분(07:09:53Z)에 발생하고 다음 성공 직후(07:30:29Z) 해제 |
+| 2026-11-28 | Terraform 드리프트 | `make tf-drift` 두 env 각 1분 안쪽, "기록만"(CCM FIP 연결 `port_id`·`fixed_ip`, 클러스터 상태 필드) |
 | 2026-11-26 | 무개입 재구축 3회차 (관측 2차 포함) | 정리 → `make bootstrap` 20분 → `make provision` 1분 → 첫 빌드 4건 배포까지 9분, Argo CD 33/33 Synced/Healthy(Tempo 추가). 두 번째 실행: provision 첫 빌드 0건, bootstrap changed=1(Gateway API CRD server-side 적용의 알려진 거짓 변경). `make verify-all` PASS 326 / FAIL 0 (22분, verify-observe 32) |
 | 2026-11-26 | 관측 2차 차트 | grafana-community/tempo 3.2.1 (Tempo 3.1.1), Alertmanager 는 kube-prometheus-stack 93.1.1 내장, 표준 앱 차트 telos-app 0.3.1, 샘플 앱 Spring Boot 4.1.2 `spring-boot-starter-opentelemetry`, promtool 3.16.0 (verify-observe) |
 | 2026-11-26 | 관측 2차 메모리 (재구축 직후) | mgmt-kr1 워커 54~60%(각 8 GiB 중 4.3~4.8 GiB), Tempo 281Mi, Alertmanager 41Mi, Alloy 97~125Mi(limit 384Mi), Prometheus 954Mi. alpha-kr1 노드 69%(2710Mi), Alloy 210Mi(limit 400Mi), OTel 계측 샘플 앱 172Mi |

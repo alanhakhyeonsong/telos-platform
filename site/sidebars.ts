@@ -35,7 +35,7 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: '운영자 가이드',
       link: { type: 'doc', id: 'operator/index' },
-      items: ['operator/observability', 'operator/tenant-registration', 'operator/reconcile'],
+      items: ['operator/observability', 'operator/tenant-registration', 'operator/reconcile', 'operator/drift'],
     },
   ],
 };

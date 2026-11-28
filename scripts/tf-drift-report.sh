@@ -69,5 +69,5 @@ if grep -qv '^외부 변경·기록만' <<<"$report"; then
   echo "tf-drift: 처리할 차이가 있습니다. design.md §6.4 \"인프라 자원(Terraform)\" Runbook 으로 분류별로 처리합니다" >&2
   exit 1
 fi
-echo "tf-drift: 코드가 소유하지 않는 필드의 외부 변경만 있습니다(기록만). 기록을 남기려면 tfvars 를 실제 값에 맞추고 make tf-apply 로 state 를 갱신합니다" >&2
+echo "tf-drift: 코드가 소유하지 않는 필드의 외부 변경만 있습니다(기록만: CCM 의 FIP 연결, 상태 필드, 노드 수·kube_tag 등). 할 일 없음. 버전이 바뀌었으면 tfvars kube_tag 를 맞춰 기록합니다" >&2
 exit 0
