@@ -8,7 +8,7 @@ telosPipeline(type: 'gradle', app: 'sample-app')
 ```
 
 - `type`: `gradle` | `maven` | `go` | `npm` | `pnpm`
-- `app`: 테넌트 GitOps 저장소의 `apps/<app>` 이름, 레지스트리 저장소 이름 (`[a-z0-9-]`)
+- `app`: 테넌트 GitOps 저장소의 `apps/<app>` 이름, 레지스트리 저장소 이름 (`[a-z0-9-]`). 그 Job 의 앱 이름(Job 경로 `<tenant>/<app>/<branch>` 의 두 번째)과 같아야 한다. 다르면 시작하자마자 실패한다(다른 앱으로 게시하는 것을 막는다, 2026-11-28). 포털 저장소 연결로 기존 저장소를 새 앱에 붙일 때 그 저장소 Jenkinsfile 의 `app` 이 새 앱 이름이어야 한다
 - `dir` (선택, 기본 `.`): 툴체인 명령(시험·패키지)을 돌릴 저장소 안 하위 경로
 - `context` (선택, 기본 `dir`): 이미지 빌드 컨텍스트이자 `Dockerfile` 위치
 - `services` (선택): 시험 사이드카. `postgres` 는 빌드 Pod 에 PostgreSQL 18 을 붙이고(127.0.0.1, 비밀번호 없음) 시험에 `TELOS_TEST_POSTGRES_URL`·`TELOS_TEST_POSTGRES_USER` 를 넘긴다. 빌드 Pod 에는 Docker 가 없어 Testcontainers 를 못 쓰기 때문이다. 메모리 limit 512Mi 가 더해지므로 빌드 네임스페이스 쿼터에 여유가 있는 테넌트만 쓴다
