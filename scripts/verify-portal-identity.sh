@@ -222,13 +222,16 @@ curl -s -X POST -H @"$WORK/gh.hdr" "https://api.github.com/app/installations/$in
 printf 'Authorization: token %s\nAccept: application/vnd.github+json\n' "$(jq -r '.token // empty' "$WORK/gh.json")" > "$WORK/ghi.hdr"
 rm -f "$WORK/gh.json"
 repos="$(curl -s -H @"$WORK/ghi.hdr" https://api.github.com/installation/repositories | jq -c '[.repositories[].name] | sort' || true)"
-# 기대 목록은 테넌트 원본(telos-gitops/tenants/*.yaml 의 gitopsRepo)에서 만든다. 테넌트가 늘면 따라 늘어난다
+# 기대 목록은 테넌트 원본(telos-gitops/tenants/*.yaml 의 gitopsRepo)에 플랫폼 카탈로그 telos-gitops 를 더해 만든다.
+# 카탈로그 설치는 팀 등록 PR 때문이다(ADR 0032, 2026-11-28). 테넌트가 늘면 따라 늘어난다
 GITOPS_DIR="${TELOS_GITOPS_DIR:-$ROOT_DIR/../telos-gitops}"
-want_repos="$(for f in "$GITOPS_DIR"/tenants/*.yaml; do yq -r '.gitopsRepo // ""' "$f"; done \
-  | sed -nE 's#.*/([^/]+)\.git$#\1#p' | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
-expect "설치 저장소는 테넌트 GitOps 저장소만" "$want_repos" "$repos"
-expect "범위 밖 저장소(telos-gitops) 접근 거부" "404" "$(code -H @"$WORK/ghi.hdr" https://api.github.com/repos/alanhakhyeonsong/telos-gitops/contents/README.md)"
+want_repos="$({ echo telos-gitops; for f in "$GITOPS_DIR"/tenants/*.yaml; do yq -r '.gitopsRepo // ""' "$f" \
+  | sed -nE 's#.*/([^/]+)\.git$#\1#p'; done; } | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
+expect "설치 저장소는 플랫폼 카탈로그와 테넌트 GitOps 저장소만" "$want_repos" "$repos"
+# 대조군: 설치 범위 밖의 비공개 저장소(플랫폼 운영자 저장소). 공개 저장소는 설치와 무관하게 200 이라 쓰지 않는다
+expect "범위 밖 저장소(telos-platform) 접근 거부" "404" "$(code -H @"$WORK/ghi.hdr" https://api.github.com/repos/alanhakhyeonsong/telos-platform/contents/README.md)"
 expect "deploy key 관리 거부" "403" "$(code -H @"$WORK/ghi.hdr" "https://api.github.com/repos/alanhakhyeonsong/telos-gitops-$TENANT/keys")"
+expect "카탈로그 deploy key 관리 거부 (ADR 0032)" "403" "$(code -H @"$WORK/ghi.hdr" https://api.github.com/repos/alanhakhyeonsong/telos-gitops/keys)"
 curl -s -o /dev/null -X DELETE -H @"$WORK/ghi.hdr" https://api.github.com/installation/token || true
 
 # ---------------------------------------------------------------- 대상 클러스터 런타임 조회
