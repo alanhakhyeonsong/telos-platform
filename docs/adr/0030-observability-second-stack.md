@@ -50,4 +50,4 @@
 
 - 얻는 것: 앱 요청 하나를 지표·로그·트레이스로 이어 본다(같은 traceId). 알림 규칙이 GitOps 에 생긴다. 다음 포털 작업은 이 백엔드에 질의 템플릿과 웹훅 수신처만 더하면 된다.
 - 잃는 것: Management 에 Tempo·Alertmanager 메모리·디스크가 든다. alpha-kr1 Alloy 에 OTLP 버퍼가 붙는다(80% 를 넘으면 증설 결정). 수집 호스트의 공인 경로가 셋 늘어난다(basicAuth 로만 보호, ops 출발지 IP 제한은 N7 미완). 포털 웹훅 전까지 알림은 누구에게도 가지 않는다.
-- 다시 검토할 조건: 포털 웹훅이 생기면 Alertmanager receiver 와 Argo CD notifications. 대상 클러스터가 셋 이상이거나 장기 보관이 필요하면 Tempo·Loki 객체 저장소. 앱 메트릭 라벨 카디널리티가 문제되면 Alloy 에서 허용 목록.
+- 다시 검토할 조건: 포털 웹훅이 생기면 Alertmanager receiver 와 Argo CD notifications. 대상 클러스터가 셋 이상이거나, 장기 보관이 필요하거나, 프로덕션 레디(design.md §3.17)로 가면 Tempo·Loki 객체 저장소(design.md §6.5 저장 매체). 앱 메트릭 라벨 카디널리티가 문제되면 Alloy 에서 허용 목록.

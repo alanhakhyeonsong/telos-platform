@@ -1668,6 +1668,7 @@ sequenceDiagram
 
 - 대상 클러스터 복구는 새 클러스터(Terraform) → `make configure`(애드온) → 등록 → `make provision` → Argo CD 동기화 순서다. 클러스터 백업 도구(Velero 등)는 두지 않는다. 대상 클러스터에 Git 밖 상태가 없기 때문이다.
 - Management 가 멈춰도 Prod 워크로드는 그대로 돈다(§6.6). 멈추는 것은 신규 배포와 승격뿐이다.
+- 관측 저장은 Beta·Prod 를 확보할 때 블록 PV 에서 Object Storage 로 옮긴다(Loki·Tempo 저장소, 메트릭 장기 저장 Mimir 또는 Thanos, §6.5 저장 매체). 관측 데이터를 백업하지 않는 원칙은 그대로다.
 - 수치는 실제 서비스 요구가 생기면 다시 정한다. 그 전에는 "HA 완료"로 표시하지 않는다(§6.6).
 
 #### 3.17.8 구축 착수 순서 (클러스터 확보 뒤)
@@ -1965,15 +1966,43 @@ selfHeal은 클러스터에 직접 적용한 변경을 몇 분 안에 조용히 
 
 #### 보관 주기 [확정]
 
-로그·트레이스·메트릭은 **30일** 보관한다. 시간 기준과 함께 용량 상한을 두어 디스크가 먼저 차지 않게 한다. 용량 값은 6단계 실측으로 정한다.
+로그·트레이스·메트릭은 **30일** 보관한다. 용량으로 지우는 상한은 Prometheus(`retentionSize`)에만 있다. Loki·Tempo 는 시간 기준으로만 지우므로, 30일이 되기 전에 디스크가 차지 않게 유입 상한과 디스크 사용률 알림으로 막는다(아래 "저장 매체와 디스크 방어"). PVC 크기와 상한 값은 6단계 실측으로 정한다.
 
 | 데이터 | 설정 | 주의 |
 |---|---|---|
-| 메트릭 | Prometheus `retention: 30d` + `retentionSize` (kube-prometheus-stack `prometheus.prometheusSpec`) | 둘 중 먼저 닿는 조건으로 지운다 |
-| 로그 | Loki `limits_config.retention_period: 720h`, `compactor.retention_enabled: true` | compactor 보관 설정을 켜지 않으면 Loki는 지우지 않는다 |
-| 트레이스 | Tempo `compactor.compaction.block_retention: 720h` | |
+| 메트릭 | Prometheus `retention: 30d` + `retentionSize: 16GB` (PVC 20Gi 의 약 80%, kube-prometheus-stack `prometheus.prometheusSpec`) | 둘 중 먼저 닿는 조건으로 지운다. PVC 를 늘리면 `retentionSize` 도 같이 고친다 |
+| 로그 | Loki `limits_config.retention_period: 720h`, `compactor.retention_enabled: true` | compactor 보관 설정을 켜지 않으면 Loki는 지우지 않는다. 크기 기준 삭제는 없다 |
+| 트레이스 | Tempo `compactor.compaction.block_retention: 720h` (차트 값 `tempo.retention`) | 크기 기준 삭제는 없다 |
 | 수집기 버퍼 | Alloy WAL | 전송 실패 시 임시 버퍼일 뿐 보관 대상이 아니다 |
 | 감사 기록 | 별도 (§3.13.9) | 30일 정책을 적용하지 않는다 |
+
+#### 저장 매체와 디스크 방어
+
+**전제.** Telos 는 서비스·SaaS 회사의 Internal Developer Platform 을 가정한다. 관리형 클라우드의 블록 볼륨과 Object Storage(S3 호환)를 쓸 수 있다고 본다. 기관 Object Storage 가 없고 공용 NAS 를 할당받는 공공 구축형 환경은 대상이 아니다. 그런 환경이 생기면 NAS 를 백엔드로 쓰지 말고, 전용 블록 디스크 위에 자체 S3 호환 저장소를 두는 안부터 본다.
+
+| 단계 | 메트릭 | 로그 | 트레이스 |
+|---|---|---|---|
+| PoC (지금, 클러스터 2개, 30일) [확정] | Prometheus 블록 PVC 20Gi | Loki 블록 PVC 20Gi, 파일시스템 저장 | Tempo 블록 PVC 10Gi |
+| 프로덕션 레디 (Beta·Prod 확보 §3.17, 클러스터 3개 이상, 또는 30일 넘는 보관) [제안] | Mimir 또는 Thanos + Object Storage. Prometheus 는 수집·단기 보관 | Loki 저장소를 Object Storage 로. PVC 는 WAL·캐시만 | Tempo 저장소를 Object Storage 로 |
+
+StorageClass 는 nhncloud `cinder-csi`(블록, RWO, `WaitForFirstConsumer`)다. 관측 데이터는 보관 주기 데이터라 단계와 상관없이 백업하지 않는다(`reviews/management-backup-restore.md`).
+
+| 매체 | 쓰는 곳 | 근거와 관리 부담 |
+|---|---|---|
+| 블록 PV | PoC 의 세 저장소 전부 | 가장 단순하고 지금 바로 동작한다. 크기를 미리 정해야 하고 차면 쓰기가 실패한다. 볼륨이 AZ 에 묶이고 클러스터를 다시 만들면 데이터가 같이 사라진다 |
+| Object Storage | 프로덕션 레디의 로그·트레이스·메트릭 장기 저장 | 사실상 용량 제한이 없고 실제 저장량으로 과금된다. 클러스터를 다시 만들어도 남는다. 넘어갈 때 확인할 것: NHN Object Storage 는 S3 API 로 버전 관리·수명 규칙을 걸 수 없어 삭제는 Loki·Tempo compactor 가 맡는다(`reviews/management-backup-restore.md` §5.4), 관측 버킷 자격 증명은 백업 버킷과 나누고 OpenBao KV → ESO 로만 전달한다, 단가(저장량·요청·전송)는 콘솔 요금 계산기로 확인한다, 같은 프로젝트라 장애 영역이 같다 |
+| NAS (NFS) | 쓰지 않는다 | Prometheus 는 TSDB 를 NFS 같은 비 POSIX 파일시스템에 두는 것을 지원하지 않는다. Loki·Tempo 도 잠금·fsync 위험이 있다. 관측에는 RWX 가 필요한 구성 요소가 없고, 할당량 과금이라 실제 사용량보다 비용이 크다 |
+
+**디스크 방어 (PoC)**
+
+| 대상 | 수단 | 상태 |
+|---|---|---|
+| Prometheus | `retentionSize: 16GB` | 적용 |
+| Loki | 유입 상한 `ingestion_rate_mb: 8`, `ingestion_burst_size_mb: 16` | 적용 |
+| 세 PVC 공통 | kube-prometheus-stack 기본 규칙 `KubePersistentVolumeFillingUp` (남은 공간 3% 미만, 또는 15% 미만이면서 4일 안에 찰 추세) | 기본 규칙 켜짐 (라이브 미검증) |
+| Tempo | 수집 속도 상한 | 없음. 6단계 실측의 일 증가량을 보고 정한다 [제안] |
+| PVC 확장 | `cinder-csi` 의 `allowVolumeExpansion` | [미결정] 확인 전. 디스크가 찼을 때 볼륨을 늘릴지, 보관 기간을 줄일지가 이 값에 달렸다 |
+| 크기 산정 | 저장소별 일 증가량(GB/일) | 6단계 실측, `docs/profiles/nhncloud.md` 에 기록 |
 
 #### OpenTelemetry 수용 규칙 [확정] (2026-11-26, ADR 0030)
 
@@ -2159,8 +2188,8 @@ kubectl --context telos-<profile>-alpha -n app-<tenant>-<app> get pods \
 | 포털 인가 평가 | 포털 내장 평가기 + CEL 조건식 | Kyverno Authz Server(HTTP 모드), Cedar, OPA | Kyverno: 도구 수 줄이기가 최우선이고 HTTP 모드가 안정화됐을 때. Cedar: 정책 변경의 정적 분석이 필요할 때. OPA: 조건이 많은 ABAC나 다른 시스템과 정책을 공유할 때 |
 | 사용자 권한 모델 | 단일 자격 증명 + 포털 중앙 정책 (ADR 0005) | 사용자 토큰을 도구에 그대로 전달 (도구별 OIDC 연동, token exchange) | 사용자가 도구 UI·API를 직접 써야 하는 요구가 생길 때. 도구마다 권한 매핑을 따로 맞춰야 하고 정책 원본이 흩어진다 |
 | 배포 정의 형식 | Helm 차트 + Git values (ADR 0004) | Kustomize, Helm + Kustomize 후처리 | upstream 차트가 없는 도구가 대부분이거나, 차트가 노출하지 않는 필드를 자주 패치해야 할 때 |
-| 메트릭 저장 | Prometheus (대상 클러스터는 Alloy remote_write) | Mimir, Thanos, VictoriaMetrics | 장기 보관·멀티 테넌트가 필요하면 Mimir나 Thanos. 메모리가 가장 큰 제약이면 VictoriaMetrics |
-| 로그 저장 | Loki 단일 바이너리 | VictoriaLogs, OpenSearch(EFK) | 전문(full-text) 검색이 핵심이면 OpenSearch. 메모리 절감이 우선이면 VictoriaLogs |
+| 메트릭 저장 | Prometheus (대상 클러스터는 Alloy remote_write) | Mimir, Thanos, VictoriaMetrics | 장기 보관·멀티 테넌트가 필요하거나 프로덕션 레디로 가면 Mimir나 Thanos(Object Storage, §6.5 저장 매체). 메모리가 가장 큰 제약이면 VictoriaMetrics. 단 단일 노드판은 블록 디스크 전용이다 (ADR 0029) |
+| 로그 저장 | Loki 단일 바이너리 | VictoriaLogs, OpenSearch(EFK) | 전문(full-text) 검색이 핵심이면 OpenSearch. 메모리 절감이 우선이면 VictoriaLogs. 단 블록 디스크 전용이고 질의 언어가 LogsQL 이라 포털 `observe` 질의 템플릿을 다시 만들어야 한다 (ADR 0029) |
 | 수집기 | Grafana Alloy | upstream OTel Collector(contrib) | 백엔드를 LGTM 밖으로 옮길 가능성이 클 때. 앱 계측은 OTLP 표준이라 수집기를 바꿔도 그대로 쓴다 |
 
 ### 8.2 미결정 사항과 선택 기준
