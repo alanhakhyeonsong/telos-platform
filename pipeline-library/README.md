@@ -13,12 +13,22 @@ telosPipeline(type: 'gradle', app: 'sample-app')
 - `context` (선택, 기본 `dir`): 이미지 빌드 컨텍스트이자 `Dockerfile` 위치
 - `services` (선택): 시험 사이드카. `postgres` 는 빌드 Pod 에 PostgreSQL 18 을 붙이고(127.0.0.1, 비밀번호 없음) 시험에 `TELOS_TEST_POSTGRES_URL`·`TELOS_TEST_POSTGRES_USER` 를 넘긴다. 빌드 Pod 에는 Docker 가 없어 Testcontainers 를 못 쓰기 때문이다. 메모리 limit 512Mi 가 더해지므로 빌드 네임스페이스 쿼터에 여유가 있는 테넌트만 쓴다
 - `buildMemory` (선택): build 컨테이너 메모리 limit (`1Gi`~`16Gi`, 기본은 툴체인 값 gradle 2560Mi). 여러 모듈 Gradle 저장소처럼 큰 빌드만 올리고, 빌드 네임스페이스 쿼터(limits.memory) 안이어야 한다. portal-api 는 2560Mi 에서 build-logic 컴파일 중 OOMKilled 였다(2026-11-24)
-- `alsoPublish` (선택, 기본 빈 목록): 같은 이미지(같은 digest)를 함께 게시할 같은 테넌트 앱 이름 목록. 빌드·서명은 한 번이고 게시 단계가 `apps/<앱>/envs/<env>/values-image.yaml` 들을 한 커밋에 쓴다(4절). 이름은 RFC 1123 label(63자), 주 앱·중복은 거부. 테넌트 GitOps 저장소에 `apps/<앱>/app.yaml` 이 없으면 게시 단계가 실패한다. 예: `portal-api` 의 `alsoPublish: ['portal-provisioner']`(계획 provisioner-in-cluster PI-D7). (라이브 미검증)
-- `mirror` (선택, 기본 `false`): `true` 면 보호 브랜치 빌드가 서명·SBOM 을 붙인 digest 를 클러스터 밖 레지스트리(GHCR)로 그대로 복사한다(Mirror 단계, 3절). 플랫폼 테넌트 빌드이고 Jenkins Controller 환경 `TELOS_MIRROR_TARGETS` 에 앱이 있어야 한다. 대상 저장소는 Jenkinsfile 이 아니라 그 환경에서 정한다. 예: DNS-01 솔버 `telos-platform/cert-manager-webhook-dnsplus/Jenkinsfile` (계획 infra-solver-backup-drift S, ADR 0025). (라이브 미검증)
-- 한 저장소에 앱이 여럿이면 앱마다 Jenkinsfile 을 두고 app.yaml `source.jenkinsfile` 로 경로를 준다 (5-5 D3). 예: `telos-portal` 의 `portal-app/Jenkinsfile`(`type: 'gradle', app: 'portal-api', context: 'portal-app', services: ['postgres']`), `frontend/Jenkinsfile`(`type: 'npm', app: 'portal-web', dir: 'frontend'`). 경로 인자 셋은 (라이브 미검증)
+- `alsoPublish` (선택, 기본 빈 목록): 같은 이미지(같은 digest)를 함께 게시할 같은 테넌트 앱 이름 목록. 빌드·서명은 한 번이고 게시 단계가 `apps/<앱>/envs/<env>/values-image.yaml` 들을 한 커밋에 쓴다(4절). 이름은 RFC 1123 label(63자), 주 앱·중복은 거부. 테넌트 GitOps 저장소에 `apps/<앱>/app.yaml` 이 없으면 게시 단계가 실패한다. 예: `portal-api` 의 `alsoPublish: ['portal-provisioner']`(계획 provisioner-in-cluster PI-D7). 2026-11-28 nhncloud 실측: `platform/portal-api` 빌드가 두 앱을 한 커밋으로 게시
+- `mirror` (선택, 기본 `false`): `true` 면 보호 브랜치 빌드가 서명·SBOM 을 붙인 digest 를 클러스터 밖 레지스트리(GHCR)로 그대로 복사한다(Mirror 단계, 3절). 플랫폼 테넌트 빌드이고 Jenkins Controller 환경 `TELOS_MIRROR_TARGETS` 에 앱이 있어야 한다. 대상 저장소는 Jenkinsfile 이 아니라 그 환경에서 정한다. 예: DNS-01 솔버 `telos-platform/cert-manager-webhook-dnsplus/Jenkinsfile` (계획 infra-solver-backup-drift S, ADR 0025). 2026-11-28 nhncloud W4 재설치 실측: 솔버 빌드가 서명·attestation 째 GHCR 로 복사, 부트스트랩이 GHCR digest 로 받아 인증서 발급
+- 한 저장소에 앱이 여럿이면 앱마다 Jenkinsfile 을 두고 app.yaml `source.jenkinsfile` 로 경로를 준다 (5-5 D3). 예: `telos-portal` 의 `portal-app/Jenkinsfile`(`type: 'gradle', app: 'portal-api', context: 'portal-app', services: ['postgres'], buildMemory: '6Gi', alsoPublish: ['portal-provisioner']`), `frontend/Jenkinsfile`(`type: 'npm', app: 'portal-web', dir: 'frontend'`). `dir`·`context`·`services` 는 이 두 Jenkinsfile 로 실측했다(2026-11-24 local, 2026-11-28 nhncloud W4)
 - Job 은 테넌트 폴더 아래 있어야 한다. 테넌트 = `JOB_NAME` 첫 경로 (`team-sample/sample-app` → `team-sample`), Agent cloud = `build-<tenant>`.
 
-상태: gradle 은 3단계 샘플 앱 Jenkinsfile 을 옮긴 것이다. 라이브러리 형태와 게시 단계, maven·go·npm·pnpm 은 (라이브 미검증).
+상태: gradle·go·npm 과 게시·Mirror 단계는 nhncloud 에서 main 빌드부터 배포까지 실측했다. maven·pnpm 은 로컬 docker 로 test·package 명령만 확인했다 (라이브 미검증).
+
+| type | 상태 | 근거 (Job) |
+|---|---|---|
+| gradle | 실측 | `team-sample/sample-app`, `team-prove/prove-app`, `platform/portal-api` (`context`·`services`·`buildMemory`·`alsoPublish`) |
+| go | 실측 (2026-11-28 nhncloud) | `team-gopher/gopher-api` main 빌드 7단계 SUCCESS, 솔버 `platform/cert-manager-webhook-dnsplus` (`dir`·`mirror`) |
+| npm | 실측 (2026-11-24 local, 2026-11-28 nhncloud) | `platform/portal-web` (`dir`) 빌드·서명·게시·Management 배포 |
+| maven | (라이브 미검증) | 로컬 docker 최소 프로젝트로 UID 1000 test·package |
+| pnpm | (라이브 미검증) | 로컬 docker 로 UID 1000 test·package |
+
+- 2026-11-28 W4 재설치 첫 빌드 7건(`make provision` 6건 + 솔버)은 build 컨테이너 비 root(UID 1000) 전환 뒤 실행이라 비 root 실행도 gradle·go·npm 에서 확인됐다.
 
 ## 1. 적재
 
@@ -34,12 +44,19 @@ Jenkins 전역 라이브러리로 등록한다. `telos-platform` 저장소의 `p
 ```text
 pipeline-library/
 ├── vars/telosPipeline.groovy          # 진입점, 선언형 파이프라인
+├── src/io/telos/
+│   ├── Gate.groovy                    # 보호 브랜치 판정
+│   ├── PublishCredentials.groovy      # OpenBao 에서 게시·미러 자격 증명을 받아 파일로 넘긴다
+│   └── PortalEvents.groovy            # 포털로 빌드 이벤트 전달
 └── resources/io/telos/
     ├── pod/base.yaml                  # 공통 Pod (jnlp 추가 마운트, buildkit, volumes)
     ├── pod/{gradle,maven,go,node}.yaml # 툴체인 build 컨테이너 (base.yaml 자리표시에 끼운다)
     ├── pod/services/postgres.yaml     # 시험 사이드카 (services: ['postgres'])
     ├── publish.sh                     # 게시 단계 (GitOps 커밋)
-    └── oci-tag.sh                     # 같은 digest 에 배포 태그 추가 (OCI Distribution API)
+    ├── oci-tag.sh                     # 같은 digest 에 배포 태그 추가 (OCI Distribution API)
+    ├── oci-mirror.sh                  # Mirror 단계 (digest·서명·attestation 복사)
+    ├── cosign-attach.sh               # cosign 서명 형식으로 서명·attestation 올리기
+    └── registry-common.sh             # 위 스크립트들이 source 하는 OCI 공통 함수
 ```
 
 ## 2. 빌드 네임스페이스 계약 (`telos-build-<tenant>`)
@@ -128,6 +145,7 @@ flowchart LR
 
 - go·npm·pnpm 은 JUnit 리포터를 표준으로 강제하지 않는다(별도 이미지·의존성이 필요). 앱이 `test-results/` 아래 JUnit XML 을 남기면 수집한다. 테스트 성패는 명령 종료 코드로 판정한다.
 - Node 25 부터 corepack 이 Node 배포본에서 빠졌다. pnpm 은 corepack 이 없으면 `npm install -g corepack` 으로 사용자 영역에 설치한 뒤 `packageManager` 버전을 쓴다(패키지 저장소 접근 필요).
+- go 는 `GOFLAGS=-buildvcs=false` 다. 소스 커밋은 `SOURCE_SHA` 로 추적하고 이미지 빌드 컨텍스트에 `.git` 이 없어 VCS 정보를 넣지 않는다(team-gopher/gopher-api #1 실패, lessons-log 2026-11-28).
 - build 컨테이너는 4종 모두 비 root 다(UID·GID 1000, `runAsNonRoot`, `allowPrivilegeEscalation: false`). jnlp 가 체크아웃한 작업 공간과 소유자가 같다. golang 이미지는 UID 1000 사용자가 없어 `HOME=/home/jenkins/agent` 를 준다. temurin(`ubuntu`)·node(`node`)는 이미지 사용자의 HOME 을 쓴다.
 - 매개변수 `FORCE_TEST_FAILURE` 는 gradle 만 받는다(샘플 앱의 `telos.failTest` 속성). 다른 type 은 무시한다.
 - 옵션: timestamps, ansiColor, 빌드 30개 보관, 30분 제한.
