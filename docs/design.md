@@ -676,7 +676,7 @@ flowchart LR
 | 런타임 상태 | Pod 상태, 이벤트, 최근 로그 | 대상 클러스터 읽기 전용 조회 (해당 팀 앱 네임스페이스 `app-<tenant>-*` 만). 로그는 `runtime:ReadLogs` 를 따로 요구한다 | 5 (MVP 포함, 2026-11-23 결정) |
 | 팀 등록 (운영자) | 등록 폼, 단계별 등록 상태와 다음 할 일 | `telos-gitops` 에 `tenants/<id>.yaml`·`iam/bindings/<id>.yaml` PR, 상태는 PR·클러스터·GitHub·대조 보고서에서 그때 판정 | 6 (계획 `portal-tenant-registration`) |
 
-- 런타임 상태는 MVP 에 넣는다(2026-11-23 결정, 이전 안은 6단계). 포털은 클러스터에 쓰지 않는다는 원칙(§3.11.1)과 충돌하지 않는다. 포털 계정은 대상 클러스터 팀 앱 네임스페이스의 `pods`, `pods/log`, `events`, `deployments`, `replicasets` 읽기(`get`·`list`·`watch`)만 받는다(§3.11.4, §3.13.6). `pods/exec`, `pods/portforward`, Secret 읽기는 주지 않는다. [확정]
+- 런타임 상태는 MVP 에 넣는다(2026-11-23 결정, 이전 안은 6단계). 포털은 클러스터에 쓰지 않는다는 원칙(§3.11.1)과 충돌하지 않는다. 포털 계정은 대상 클러스터 팀 앱 네임스페이스의 `pods`, `pods/log`, `events`, `deployments`, `replicasets` 읽기(`get`·`list`·`watch`)와 점진 배포용 `resourcequotas`(`get`·`list`)·`argoproj.io/rollouts` 읽기(§4.5, 2026-11-30)만 받는다(§3.11.4, §3.13.6). `pods/exec`, `pods/portforward`, Secret 읽기는 주지 않는다. [확정]
 - 로그는 앱이 남긴 개인정보·토큰이 섞일 수 있어 조회와 분리한다. 로그 화면은 `runtime:ReadLogs` 가 있어야 열리고, 요청마다 감사 기록을 남긴다. 한 번에 가져오는 양은 최근 줄 수와 바이트 상한으로 자르고(예: 500줄, 256 KiB), 포털 DB 에 로그를 저장하지 않는다. [제안]
 - 6단계 관측(Prometheus·Loki·Tempo 조회, `observe:*`)과는 다르다. MVP 런타임 상태는 Kubernetes API 의 현재 상태와 컨테이너 최근 로그만 보여 준다. [제안]
 
@@ -731,7 +731,7 @@ flowchart LR
 |---|---|
 | 인가는 포털이 결정 | 포털 API가 매 요청마다 §3.13.4 정책을 평가한다(제품·액션·리소스). 일치하는 Allow가 없으면 거부한다. 메뉴 노출도 같은 정책에서 계산한다(§3.13.5) |
 | 도구별 계정 분리 | Jenkins(Job 실행·조회), GitHub App(GitOps 앱 경로 쓰기), Argo CD(읽기 전용 프로젝트 역할), Harbor(읽기 전용 robot), 대상 클러스터(팀 네임스페이스 읽기)를 각각 다른 계정으로 쓴다 |
-| 클러스터 쓰기 권한 없음 | 포털 계정은 어떤 대상 클러스터에도 쓰기 권한이 없다. 배포는 Git으로만 일어난다. 읽기도 팀 앱 네임스페이스의 런타임 상태 조회 대상(§3.13.6 의 pods, `pods/log`, events, deployments, replicasets)으로 좁힌다(§3.11.2). 다른 팀 네임스페이스 요청은 포털 평가기가 먼저 거부하고, 클러스터 RBAC 도 한 번 더 막는다 |
+| 클러스터 쓰기 권한 없음 | 포털 계정은 어떤 대상 클러스터에도 쓰기 권한이 없다. 배포는 Git으로만 일어난다. 읽기도 팀 앱 네임스페이스의 런타임 상태 조회 대상(§3.13.6 의 pods, `pods/log`, events, deployments, replicasets, 점진 배포용 resourcequotas·rollouts)으로 좁힌다(§3.11.2). 쓰기의 유일한 예외는 Argo CD 를 거치는 Rollout 액션이다(§4.5, 포털 액션 계정은 클러스터 자격 증명이 아니다). 다른 팀 네임스페이스 요청은 포털 평가기가 먼저 거부하고, 클러스터 RBAC 도 한 번 더 막는다 |
 | 비밀값 | 도구 계정 자격 증명은 OpenBao에서 받는다(동적·단기 우선). 포털 DB에는 저장하지 않는다 |
 | 사용자 자격 증명 | 사용자는 Keycloak 토큰 하나만 가진다. 도구 계정·토큰을 사용자에게 발급하거나 보여 주지 않는다 |
 | 감사 | 사용자 요청과 포털이 실행한 하위 호출을 같은 요청 ID로 기록한다 |
@@ -1095,7 +1095,7 @@ policies: ["team-developer"]
 | 주체 | 인증 | 권한 | 관리 |
 |---|---|---|---|
 | 플랫폼 머신 (Jenkins, Argo CD, ESO 등) | ServiceAccount 토큰 | 컴포넌트별 최소 Role (§3.3.2, §3.6) | Helm values, GitOps |
-| 포털 API | 대상 클러스터별 읽기 SA | 팀 네임스페이스 `pods`, `pods/log`, `events`, `deployments`, `replicasets` 의 `get`·`list`·`watch` | GitOps |
+| 포털 API | 대상 클러스터별 읽기 SA | 팀 네임스페이스 `pods`, `pods/log`, `events`, `deployments`, `replicasets`, `argoproj.io/rollouts` 의 `get`·`list`·`watch`, `resourcequotas` 의 `get`·`list` (점진 배포, §4.5) | GitOps |
 | 운영자 (6단계 이후 목표) | API 서버 OIDC (Keycloak issuer, `groups` claim, 접두사 `oidc:`) | `oidc:telos-viewers` → 조회 ClusterRole, `oidc:telos-operators` → 운영 ClusterRole (조회 전체, 쓰기는 플랫폼 네임스페이스). cluster-admin은 break-glass로만 | GitOps |
 | 운영자 (5단계까지) | 프로필 kubeconfig (`$HOME/.telos/<프로필>/kubeconfig`, 클러스터 관리자 인증서) | 클러스터 전체. 사람별 구분과 감사 주체가 없다 | 프로필 디렉토리 0700·0600 |
 | 개발자 | 1차는 직접 접근 없음 | 포털의 `runtime:*` 로 대신 조회 | |
@@ -1861,7 +1861,7 @@ sequenceDiagram
 | 포털 계정 | 상태 조회는 기존 조회 계정(`applications get`)으로 리소스 API 를 읽는다(실측 200, 액션 403). 진행·전환·중단은 새 Keycloak 서비스 계정 `telos-portal-cd-action`, Argo CD 역할 `applications, action/argoproj.io/Rollout/{resume,promote-full,abort}, tenant-*/*` 만 |
 | 배포 기록 | 상태는 늘리지 않는다. 일시정지·진행 중은 기존 "진행 중", 중단(Degraded)은 `DEGRADED`, 완전 승격 뒤 Synced·Healthy 가 `DEPLOYED`. 상세에 Rollout 단계·비율·미리보기 주소를 붙이고, Rollout 비율과 HTTPRoute weight 가 다르면 경고한다 |
 | 롤백 | `abort` 는 트래픽 복귀일 뿐이다. 롤백은 그대로 Git revert(`deploy:Rollback`)이고, 포털은 중단 뒤 롤백을 제안만 한다(자동 revert 없음) |
-| 자원 | 블루그린은 전환하는 동안 Pod 가 두 배다. 쿼터가 부족하면 포털이 경고하고(차단 안 함), preview Pod 가 Pending 으로 보인다 |
+| 자원 | 블루그린은 전환하는 동안 Pod 가 두 배다. 포털이 전략 변경 때 앱 네임스페이스 ResourceQuota 여유(현재 레플리카 × Pod requests, Pod 수)를 계산해 부족하면 경고한다(차단 안 함). 조회는 포털 런타임 조회 SA(`resourcequotas`·`rollouts` 읽기 추가)이고, 권한·쿼터가 없으면 "확인 못함" 경고다. 부족한 채 진행하면 preview Pod 가 Pending 으로 보인다 |
 | 정책 | AppProject 허용 목록에 `argoproj.io/Rollout`, Argo CD 배포 계정 ClusterRole 에 rollouts 쓰기. AnalysisTemplate·AnalysisRun 은 허용하지 않는다 |
 | 범위 밖 | 자동 판정(AnalysisRun), 헤더 기반 라우팅, Management(포털 자신) 배포의 점진 배포 |
 
