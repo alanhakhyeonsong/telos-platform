@@ -1862,7 +1862,8 @@ sequenceDiagram
 | 배포 기록 | 상태는 늘리지 않는다. 일시정지·진행 중은 기존 "진행 중", 중단(Degraded)은 `DEGRADED`, 완전 승격 뒤 Synced·Healthy 가 `DEPLOYED`. 상세에 Rollout 단계·비율·미리보기 주소를 붙이고, Rollout 비율과 HTTPRoute weight 가 다르면 경고한다 |
 | 롤백 | `abort` 는 트래픽 복귀일 뿐이다. 롤백은 그대로 Git revert(`deploy:Rollback`)이고, 포털은 중단 뒤 롤백을 제안만 한다(자동 revert 없음) |
 | 자원 | 블루그린은 전환하는 동안 Pod 가 두 배다. 포털이 전략 변경 때 앱 네임스페이스 ResourceQuota 여유(현재 레플리카 × Pod requests, Pod 수)를 계산해 부족하면 경고한다(차단 안 함). 조회는 포털 런타임 조회 SA(`resourcequotas`·`rollouts` 읽기 추가)이고, 권한·쿼터가 없으면 "확인 못함" 경고다. 부족한 채 진행하면 preview Pod 가 Pending 으로 보인다 |
-| 정책 | AppProject 허용 목록에 `argoproj.io/Rollout`, Argo CD 배포 계정 ClusterRole 에 rollouts 쓰기. AnalysisTemplate·AnalysisRun 은 허용하지 않는다 |
+| 정책 | AppProject 허용 목록에 `argoproj.io/Rollout`, Argo CD 배포 계정 ClusterRole 에 rollouts 쓰기와 `rollouts/status` patch(리소스 액션이 status 하위 리소스를 고친다, ADR 0035 실측 13). AnalysisTemplate·AnalysisRun 은 허용하지 않는다 |
+| 검증 | `make verify-progressive` (`scripts/verify-progressive.sh`). 샘플 앱 네임스페이스에 임시 앱 `progressive-probe`(샘플 앱 digest, 리비전은 환경변수만 바꾼다)를 테넌트 저장소 임시 브랜치와 임시 Application 으로 배포한다. Application 동기화 정책은 live 테넌트 ApplicationSet 의 0.5.0 `templatePatch` 에서 만든다. 순서는 롤링 → 블루그린 → 롤링(두 단계) → 카나리 → 중단·Git 되돌리기 → 롤링(두 단계)이고, 전환마다 연속 요청 실패 0, PruneLast 순서, 미리보기 주소, Rollout 비율 = HTTPRoute weight, 무관한 변경 뒤 비율 유지, 라우트 규칙 변경 반영, detach 뒤 새 롤아웃 없음·selector 해시 제거를 본다. 진행·전환·중단은 포털 액션 계정으로 하고 권한 대조군(다른 액션·플랫폼 앱·조회 계정 거부)을 같이 본다. 끝나면 Application·브랜치를 지우고 잔여를 확인한다. 2026-11-30 nhncloud alpha-kr1 PASS 87, FAIL 0 (실측 13 권한 수정, 실측 14 커밋 뒤 hard refresh 반영 뒤). 블루그린 detach 는 새 롤아웃을 만들지 않고 selector 해시를 거둔다 |
 | 범위 밖 | 자동 판정(AnalysisRun), 헤더 기반 라우팅, Management(포털 자신) 배포의 점진 배포 |
 
 ## 5) 예외/에러 처리
@@ -1875,6 +1876,7 @@ sequenceDiagram
 | 서명 실패 또는 서명 누락 | Kyverno 어드미션 거부 이벤트 | 배포 실패로 표시. 서명 단계 재실행 후 같은 digest로 재동기화 | 서명 검증 통과, Pod Running |
 | 동기화 실패 (같은 커밋 재시도 소진) | Application `OutOfSync`·`Degraded` 지속 알림 | 원인을 고친 새 커밋을 넣거나 수동 sync. 자동 재시도에 기대지 않음 | Synced, Healthy |
 | 롤아웃 실패 | Argo CD Degraded, readiness 실패 | 대상 리비전 → Alpha 이벤트 → 이미지 pull → readiness 순서로 확인. 필요하면 R1(Git revert) | 실제 Pod 이미지 digest, 서비스 응답 |
+| 카나리 전환 동기화 멈춤 (ADR 0035 실측 14, 드묾) | 포털 진행 패널 경고(HTTPRoute 에 `<app>-canary` backendRef 없음), Rollout 이벤트 `TrafficRoutingError: backendRef was not found in httpRoute`, 동기화 작업이 "waiting for healthy state of Rollout" 로 Running 지속 | 운영자가 그 Application 의 동기화 작업을 종료하고 hard refresh 한다. 새 자동 동기화가 HTTPRoute 를 적용한다. 트래픽 영향은 없다(canary weight 0). 예방: 포털은 전략 파일을 커밋한 직후 hard refresh 를 건다 | Rollout 이 첫 정지 단계 또는 Healthy, HTTPRoute 두 backendRef, Application Synced |
 | Argo CD의 Alpha 토큰 만료 | 클러스터 연결 실패, 만료 사전 알림 | R3 토큰 회전. 그 사이 Alpha 워크로드는 그대로 둠 | 클러스터 상태 Successful, 시험 동기화 |
 | Alpha API 단절 | 클러스터 연결 실패 | Alpha 대상 동기화만 멈춤. 다른 클러스터는 계속. 자동 failover·drain 하지 않음 | 연결 회복 후 Synced 확인 |
 | 수동 변경 감지 | selfHeal 이벤트, orphaned 경고 | §6.4 드리프트 분류에 따라 처리 | 기록 남김, Git과 일치 |

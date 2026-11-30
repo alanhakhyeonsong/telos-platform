@@ -29,6 +29,8 @@
           - { apiGroups: [monitoring.coreos.com], resources: [podmonitors], verbs: [create, update, patch, delete] }
           # 점진 배포 (ADR 0035). Rollout 만. AnalysisTemplate·AnalysisRun 은 허용하지 않는다(AppProject 허용 목록과 같다)
           - { apiGroups: [argoproj.io], resources: [rollouts], verbs: [create, update, patch, delete] }
+          # Argo CD 리소스 액션(resume, promote-full, abort)은 status 하위 리소스를 patch 한다 (2026-11-30 실측: 없으면 promote-full 403)
+          - { apiGroups: [argoproj.io], resources: [rollouts/status], verbs: [update, patch] }
 
 - name: "토큰 파일 확인: {{ target.id }}"
   ansible.builtin.stat:
