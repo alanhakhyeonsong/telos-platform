@@ -26,7 +26,7 @@
 | 사람 승인 | 포털이 Argo CD API resource action(`resume`, `promote-full`, `abort`)을 호출한다. 호출 계정은 Keycloak 서비스 계정 `telos-portal-cd-action` 이고 Argo CD 역할은 `applications, get` 과 `applications, action/argoproj.io/Rollout/{resume,promote-full,abort}` 를 `tenant-*/*` 에만 준다(조회 계정과 분리, 플랫폼 프로젝트 제외). 상태 조회는 기존 조회 계정(`applications get`)으로 리소스 API 를 읽는다 (실측 10) |
 | 권한 | `deploy:Advance`(진행·완전 승격): developer 는 Alpha·Beta, release-manager 는 모든 환경. `deploy:Abort`(중단): developer 이상 모든 대상 환경. `app:Configure`(전략 변경): developer 는 Alpha, release-manager 는 모든 환경. `deploy:Promote` 는 환경 승격(같은 digest PR) 의미로 그대로 둔다 |
 | 중단과 롤백 | `abort` 는 트래픽을 stable 로 되돌리는 조치일 뿐 롤백이 아니다. 포털은 중단 뒤 같은 화면에서 기존 롤백(`deploy:Rollback`, Git revert)을 제안하고 자동으로 revert 하지 않는다. 단일 원본 원칙(롤백은 Git revert 로만, §2.3)을 지킨다 |
-| GitOps 정합 | 셋을 같은 배포 묶음으로 넣는다. ①② 는 테넌트 ApplicationSet `templatePatch` 로 차트 0.5.0 이상 앱에만 건다(기존 0.4.0 앱에는 ③ 이 없다). 하나라도 빠지면 트래픽 분배가 조용히 깨진다 (실측 1~4). ① 테넌트 ApplicationSet `ignoreDifferences`: HTTPRoute `jqPathExpressions: [.spec.rules[].backendRefs[].weight]`. ② 같은 템플릿 `syncOptions` 에 `RespectIgnoreDifferences=true`. ③ 차트가 HTTPRoute 의 API 서버 기본값(`backendRefs[].group: ""`, `kind: Service`, `matches`)을 모두 명시하고, 카나리일 때 두 backendRef 에 `weight` 를 렌더링한다. Service selector 해시 라벨은 예외가 필요 없다 (실측 5) |
+| GitOps 정합 | 테넌트 ApplicationSet `templatePatch` 로 차트 0.5.0 이상 앱에만 건다. ① `ignoreDifferences`: HTTPRoute `jqPathExpressions: [.spec.rules[].backendRefs[].weight]`(없으면 selfHeal 이 플러그인 변경을 1초 만에 되돌린다). ② `syncOptions` 에 `ApplyOutOfSyncOnly=true`(없으면 무관한 변경의 동기화가 Synced 인 HTTPRoute 를 다시 적용해 weight 를 Git 값으로 덮는다). `RespectIgnoreDifferences` 는 쓰지 않는다: 무시 필드를 보존하려고 live 의 `rules[]` 배열을 통째로 가져와 Git 의 라우트 규칙 변경이 반영되지 않는다 (실측 11). 남는 한계: 카나리 정지 중 라우트 규칙 자체를 바꾸면 그 적용이 weight 를 Git 값으로 되돌린다(실측 12). 포털이 Rollout 비율과 HTTPRoute weight 불일치로 알린다. 차트는 HTTPRoute 의 API 서버 기본값(`parentRefs` group·kind, `backendRefs` group·kind·weight)을 모두 적어 Git 과 live 가 weight 외에는 같게 한다. Service selector 해시 라벨은 예외가 필요 없다 (실측 5) |
 | 배포 확인 | 포털 배포 기록 상태는 늘리지 않는다. 일시정지(Argo CD health Suspended)와 진행 중(Progressing)은 기존 "진행 중", 중단(Degraded)은 `DEGRADED` 로 기존 상태 기계에서 떨어진다. 배포 기록 상세에 Rollout 상태(단계, 비율, 미리보기 주소)를 붙이고, Rollout 의 비율과 HTTPRoute weight 가 다르면 경고한다 |
 | 정책 | AppProject `tenant-<tenant>` 의 kind 허용 목록에 `argoproj.io/Rollout` 만 더하고, Argo CD 배포 계정 ClusterRole 에 rollouts 쓰기를 더한다. AnalysisTemplate·AnalysisRun 은 허용하지 않는다. Kyverno 규칙은 Pod 기준 매칭인지 점검한다 |
 
@@ -38,14 +38,16 @@ Argo CD v3.6.1(클라이언트측 diff 기본값), Argo Rollouts v1.10.2(차트 
 |---|---|---|
 | 1 | 예외 없음, canary 30% 단계 | 플러그인이 weight 를 70/30 으로 바꾸고 1초 뒤 selfHeal 이 100/0 으로 되돌렸다(관리자 `argocd-controller`). 플러그인은 일시정지 중 다시 patch 하지 않고 "Desired weight 30 verified" 를 남겼다. Rollout 은 30% 라고 보지만 실제 트래픽은 0% 다 |
 | 2 | ①만 | 새 canary 는 70/30 을 유지하고 Synced 다. 일시정지 중 무관한 Git 변경으로 동기화가 일어나자 HTTPRoute 를 Git 값으로 다시 적용해 100/0 이 됐는데 상태는 Synced 였다 |
-| 3 | ①+② | 동기화가 live weight 를 보존하지만, live 의 기본값(`group`, `kind`, `matches`)까지 last-applied 에 들어가 Git 매니페스트와 계속 달라졌다. HTTPRoute 가 OutOfSync 로 남고 자동 동기화가 "unchanged" 적용을 되풀이했다 |
-| 4 | ①+②+③ | Synced. 일시정지 중 무관한 동기화에도 70/30 유지 |
+| 3 | ①+`RespectIgnoreDifferences` | 동기화가 live weight 를 보존하지만, live 의 기본값(`group`, `kind`, `matches`)까지 last-applied 에 들어가 Git 매니페스트와 계속 달라졌다. HTTPRoute 가 OutOfSync 로 남고 자동 동기화가 "unchanged" 적용을 되풀이했다 |
+| 4 | ①+`RespectIgnoreDifferences`+HTTPRoute 기본값 명시 | Synced. 일시정지 중 무관한 동기화에도 70/30 유지. 다만 이 조합은 Git 의 라우트 규칙 변경을 막는다(실측 11) |
 | 5 | blueGreen selector 해시 | preview 전환·승격 뒤에도 Service 는 Synced, 되돌림 없음 (클라이언트측 3방향 diff 가 Git 에 없는 map 키를 무시한다) |
 | 6 | 승격·중단 | `status.pauseConditions` 제거(Argo CD `resume` 액션과 같은 변경)로 canary 100/0·stable selector 새 해시, blueGreen active 전환. `status.abort` 로 100/0 복귀, Rollout `Degraded`, Application `Synced/Degraded` |
 | 7 | Deployment → Rollout 한 번에 (`PruneLast=true`, 레플리카 2, 0.1초 간격 요청) | 요청 실패 0. Rollout Healthy 와 Service selector 해시 주입 뒤 Deployment 가 지워졌다. `PruneLast` 는 동기화 대상 전체가 Healthy 가 되기를 기다린다: Gateway 에 붙지 않은 HTTPRoute 가 있으면 "waiting for healthy state of HTTPRoute" 로 Deployment 정리가 멈춘다(실제 앱 라우트는 Gateway 에 붙는다) |
 | 8 | Rollout → Deployment 한 번에 | 약 2초 동안 요청 4건 실패(연결 실패). Rollout 이 지워져 Pod 가 내려간 뒤 컨트롤러가 Service 의 해시 selector 를 거두기까지 엔드포인트가 0개였다 |
 | 9 | Rollout → Service 참조 제거 → Deployment (두 단계) | 요청 실패 0. 1단계 동기화 직후 컨트롤러가 해시 selector 를 거뒀고, 2단계에서 Deployment Pod 가 바로 엔드포인트에 들어갔다 |
 | 10 | 포털 조회 계정(`telos-portal-cd-read`)으로 Argo CD API | 앱 조회, 리소스 live manifest(`/resource`), resource-tree, 액션 목록 조회 200. 액션 실행 403(`permission denied`). 토큰 없음 401 |
+| 11 | ①+`RespectIgnoreDifferences`, 카나리 정지 중 Git 에서 HTTPRoute timeout 30s → 45s | **반영되지 않았다.** live 는 30s, last-applied 도 30s, Application 은 OutOfSync 로 남고 동기화는 Succeeded 를 되풀이했다. 무시 필드를 보존하려고 live 의 배열(`rules[]`)을 통째로 가져오기 때문이다(실측 3 에서 기본값이 따라 들어온 것과 같은 원인). 라우트 경로·timeout 변경, 롤링 → 카나리 전환 때 canary backendRef 추가가 모두 막힌다 |
+| 12 | ①+`ApplyOutOfSyncOnly` (Respect 없음) | 옵션을 바꾸자 밀려 있던 timeout 45s 가 반영됐다. 새 카나리 30% 정지 중 무관한 변경(다른 Service 주석)의 동기화 뒤에도 70/30 유지. 정지 중 라우트 timeout 을 60s 로 바꾸자 반영되고 weight 는 Git 값 100/0 으로 돌아갔다(Rollout 은 30% 로 봄). 플러그인은 차트 ClusterRole 과 같은 HTTPRoute `update` 권한(patch 없음)으로 weight 를 바꿨다 |
 
 남은 미검증: 포털 액션 계정으로 resource action 을 부르는 경로, 일시정지 중 Application health `Suspended` 표시, Envoy Gateway 의 실제 트래픽 분배, alpha-kr1 의 `telos-tenant-image-source`·Kyverno 정책이 Rollout 이 만든 ReplicaSet·Pod 에 그대로 적용되는지. 계획 P5 에서 alpha-kr1 로 확인한다.
 
@@ -59,6 +61,7 @@ Argo CD v3.6.1(클라이언트측 diff 기본값), Argo Rollouts v1.10.2(차트 
 | 레플리카 수 기반 카나리 (트래픽 라우터 없음) | 플러그인과 diff 예외가 필요 없다. 비율이 Pod 수로만 근사된다 |
 | `workload.strategy` 를 객체(`kind`)로 바꾸기 | 기존 앱 값이 깨져 major 상승이 필요하다 |
 | `workloadRef` 로 Deployment 넘겨받기 | 차트가 두 벌 상태를 오래 갖는다. `PruneLast` 로 공백 없이 바뀌었다(실측 7) |
+| `RespectIgnoreDifferences` 로 동기화 때 weight 보존 | 배열을 live 로 통째로 가져와 Git 의 라우트 규칙 변경이 반영되지 않는다(실측 11) |
 | 배포 기록 상태 추가(PROGRESSING·PAUSED·ABORTED) | 기존 상태 기계로 맞게 떨어지고, 상태를 늘리면 저장소 스키마·필터·화면을 모두 바꿔야 한다 |
 | 포털이 사람이 고치는 `values.yaml` 수정 | YAML 주석·서식을 깨고 사람 변경과 충돌한다 |
 | 중단과 함께 자동 revert | Alpha 롤백은 즉시 커밋이라 실수 영향이 크다 |
@@ -67,5 +70,5 @@ Argo CD v3.6.1(클라이언트측 diff 기본값), Argo Rollouts v1.10.2(차트 
 ## 결과
 
 - 얻는 것: 새 버전을 일부 트래픽이나 미리보기 주소에서 먼저 확인하고, 문제가 보이면 포털에서 바로 stable 로 돌린다. 사용자는 값 하나만 고르고, 진행과 중단은 포털에서 한다. 포털에 클러스터 자격 증명이 새로 생기지 않는다.
-- 잃는 것: 대상 클러스터 애드온이 하나 늘고, 차트·AppProject·ApplicationSet·Argo CD RBAC·포털을 함께 고쳐야 한다. 블루그린은 전환하는 동안 Pod 가 두 배라 ResourceQuota 여유가 필요하다. Rollouts 컨트롤러가 HTTPRoute weight 와 Service selector 를 바꾸므로 Git 과 클러스터가 일부 필드에서 의도적으로 다르다. `RespectIgnoreDifferences` 는 Application 전체 옵션이라 앞으로 더하는 `ignoreDifferences` 도 "무시 필드는 live 값 유지" 로 동작한다. 점진 → 롤링 전환은 두 커밋이 필요하다.
-- 다시 검토할 조건: 서비스 메시를 도입할 때(트래픽 라우터 교체), Argo CD 를 서버측 diff 로 바꿀 때(③ 이 필요 없어질 수 있다), Argo CD 를 다른 GitOps 도구로 바꿀 때(Flagger 재검토), Gateway API 표준에 점진 배포 기능이 들어올 때.
+- 잃는 것: 대상 클러스터 애드온이 하나 늘고, 차트·AppProject·ApplicationSet·Argo CD RBAC·포털을 함께 고쳐야 한다. 블루그린은 전환하는 동안 Pod 가 두 배라 ResourceQuota 여유가 필요하다. Rollouts 컨트롤러가 HTTPRoute weight 와 Service selector 를 바꾸므로 Git 과 클러스터가 일부 필드에서 의도적으로 다르다. `ApplyOutOfSyncOnly` 는 Application 전체 옵션이라 0.5.0 이상 앱은 동기화 때 OutOfSync 리소스만 적용한다. 카나리 정지 중 라우트 규칙을 바꾸면 비율이 Git 값으로 돌아간다. 점진 → 롤링 전환은 두 커밋이 필요하다.
+- 다시 검토할 조건: 서비스 메시를 도입할 때(트래픽 라우터 교체), Argo CD 를 서버측 diff 로 바꿀 때(무시 설정을 다시 시험한다), Argo CD 를 다른 GitOps 도구로 바꿀 때(Flagger 재검토), Gateway API 표준에 점진 배포 기능이 들어올 때.
