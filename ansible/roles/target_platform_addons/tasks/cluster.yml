@@ -375,11 +375,15 @@
           telos.io/capability: progressive-delivery
   when: target_platform_addons_argo_rollouts_enabled | bool
 
-- name: "점진 배포 플러그인 values: {{ target.id }}"
+# helm 모듈은 values 파일 여러 개를 얕게 합쳐 비교한다. 두 파일이 같은 최상위 키(controller)를 가지면 매번 upgrade 한다(2026-11-30 실측 changed=1).
+# telos-gitops values 와 플러그인 설정을 깊게 합친 파일 하나만 넘긴다
+- name: "점진 배포 values (플러그인 합침): {{ target.id }}"
   ansible.builtin.copy:
-    dest: "{{ telos_state_dir }}/argo-rollouts-plugin-values-{{ target.id }}.yaml"
+    dest: "{{ telos_state_dir }}/argo-rollouts-values-{{ target.id }}.yaml"
     mode: "0600"
-    content: "{{ {'controller': {'trafficRouterPlugins': [target_platform_addons_argo_rollouts_plugin]}} | to_nice_yaml }}"
+    content: >-
+      {{ lookup('ansible.builtin.file', telos_gitops_dir ~ '/clusters/' ~ target.id ~ '/platform/argo-rollouts/values.yaml') | from_yaml
+         | combine({'controller': {'trafficRouterPlugins': [target_platform_addons_argo_rollouts_plugin]}}, recursive=True) | to_nice_yaml }}
   when: target_platform_addons_argo_rollouts_enabled | bool
 
 - name: "Argo Rollouts: {{ target.id }}"
@@ -392,8 +396,7 @@
     chart_version: "{{ target_platform_addons_argo_rollouts_chart_version }}"
     release_namespace: telos-argo-rollouts
     values_files:
-      - "{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/argo-rollouts/values.yaml"
-      - "{{ telos_state_dir }}/argo-rollouts-plugin-values-{{ target.id }}.yaml"
+      - "{{ telos_state_dir }}/argo-rollouts-values-{{ target.id }}.yaml"
     wait: true
     timeout: 10m
   when: target_platform_addons_argo_rollouts_enabled | bool
@@ -408,8 +411,7 @@
       namespace: telos-argo-rollouts
       repo: https://argoproj.github.io/argo-helm
       values:
-        - "{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/argo-rollouts/values.yaml"
-        - "{{ telos_state_dir }}/argo-rollouts-plugin-values-{{ target.id }}.yaml"
+        - "{{ telos_state_dir }}/argo-rollouts-values-{{ target.id }}.yaml"
   when:
     - target_platform_addons_reconcile | bool
     - target_platform_addons_argo_rollouts_enabled | bool
