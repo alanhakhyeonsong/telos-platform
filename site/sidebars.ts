@@ -28,7 +28,7 @@ const sidebars: SidebarsConfig = {
       type: 'category',
       label: '포털 사용 가이드',
       link: { type: 'doc', id: 'portal/index' },
-      items: ['portal/apps', 'portal/delivery', 'portal/observe', 'portal/team', 'portal/roles'],
+      items: ['portal/apps', 'portal/delivery', 'portal/progressive', 'portal/observe', 'portal/team', 'portal/roles'],
     },
     'troubleshooting',
     {
