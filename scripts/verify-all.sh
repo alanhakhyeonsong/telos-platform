@@ -3,15 +3,16 @@
 # 하나가 실패해도 다음으로 넘어가고, 끝에 스크립트별 결과 표를 출력한다. 하나라도 실패하면 종료 코드 1.
 #   VERIFY_ONLY="stage1 tenancy"  일부만 실행 (이름은 아래 VERIFY_SCRIPTS)
 # 스크립트별 전체 로그는 $TELOS_STATE_DIR/verify-all-<시각>/<이름>.log 에 남긴다.
-# 부수 효과는 각 스크립트와 같다: 샘플 앱 빌드(stage3·4, provisioner), 샘플 앱 빈 커밋과 revert(stage4), 테넌트 저장소 봇 커밋.
+# 부수 효과는 각 스크립트와 같다: 샘플 앱 빌드(stage3·4, provisioner), 샘플 앱 빈 커밋과 revert(stage4), 테넌트 저장소 봇 커밋,
+# 테넌트 저장소 임시 브랜치와 임시 앱 progressive-probe(progressive, 끝나면 지운다).
 # shellcheck source=lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 guard_kubeconfig
 
-# 실행 순서: 클러스터 → CI → 멀티테넌시 → 빌드 → 배포 → 머신 신원 → 프로비저너 → 관측 (빌드가 있는 것은 차례로 돌린다.
-# 관측은 앞 단계 빌드의 Jenkins 빌드 트레이스를 보므로 마지막)
-readonly VERIFY_SCRIPTS=(stage1 stage2 tenancy stage3 stage4 provisioner-identity portal-identity provisioner observe)
+# 실행 순서: 클러스터 → CI → 멀티테넌시 → 빌드 → 배포 → 머신 신원 → 프로비저너 → 관측 → 점진 배포 (빌드가 있는 것은 차례로 돌린다.
+# 관측은 앞 단계 빌드의 Jenkins 빌드 트레이스를 본다. 점진 배포는 빌드 없이 샘플 앱 digest 를 쓰므로 맨 뒤)
+readonly VERIFY_SCRIPTS=(stage1 stage2 tenancy stage3 stage4 provisioner-identity portal-identity provisioner observe progressive)
 read -r -a selected <<<"${VERIFY_ONLY:-${VERIFY_SCRIPTS[*]}}"
 
 # 이름은 실행 전에 모두 확인한다 (중간에 멈추지 않게)

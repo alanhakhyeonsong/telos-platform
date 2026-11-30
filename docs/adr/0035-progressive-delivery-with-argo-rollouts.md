@@ -28,7 +28,7 @@
 | 중단과 롤백 | `abort` 는 트래픽을 stable 로 되돌리는 조치일 뿐 롤백이 아니다. 포털은 중단 뒤 같은 화면에서 기존 롤백(`deploy:Rollback`, Git revert)을 제안하고 자동으로 revert 하지 않는다. 단일 원본 원칙(롤백은 Git revert 로만, §2.3)을 지킨다 |
 | GitOps 정합 | 테넌트 ApplicationSet `templatePatch` 로 차트 0.5.0 이상 앱에만 건다. ① `ignoreDifferences`: HTTPRoute `jqPathExpressions: [.spec.rules[].backendRefs[].weight]`(없으면 selfHeal 이 플러그인 변경을 1초 만에 되돌린다). ② `syncOptions` 에 `ApplyOutOfSyncOnly=true`(없으면 무관한 변경의 동기화가 Synced 인 HTTPRoute 를 다시 적용해 weight 를 Git 값으로 덮는다). `RespectIgnoreDifferences` 는 쓰지 않는다: 무시 필드를 보존하려고 live 의 `rules[]` 배열을 통째로 가져와 Git 의 라우트 규칙 변경이 반영되지 않는다 (실측 11). 남는 한계: 카나리 정지 중 라우트 규칙 자체를 바꾸면 그 적용이 weight 를 Git 값으로 되돌린다(실측 12). 포털이 Rollout 비율과 HTTPRoute weight 불일치로 알린다. 차트는 HTTPRoute 의 API 서버 기본값(`parentRefs` group·kind, `backendRefs` group·kind·weight)을 모두 적어 Git 과 live 가 weight 외에는 같게 한다. Service selector 해시 라벨은 예외가 필요 없다 (실측 5) |
 | 배포 확인 | 포털 배포 기록 상태는 늘리지 않는다. 일시정지(Argo CD health Suspended)와 진행 중(Progressing)은 기존 "진행 중", 중단(Degraded)은 `DEGRADED` 로 기존 상태 기계에서 떨어진다. 배포 기록 상세에 Rollout 상태(단계, 비율, 미리보기 주소)를 붙이고, Rollout 의 비율과 HTTPRoute weight 가 다르면 경고한다 |
-| 정책 | AppProject `tenant-<tenant>` 의 kind 허용 목록에 `argoproj.io/Rollout` 만 더하고, Argo CD 배포 계정 ClusterRole 에 rollouts 쓰기를 더한다. AnalysisTemplate·AnalysisRun 은 허용하지 않는다. Kyverno 규칙은 Pod 기준 매칭인지 점검한다 |
+| 정책 | AppProject `tenant-<tenant>` 의 kind 허용 목록에 `argoproj.io/Rollout` 만 더하고, Argo CD 배포 계정 ClusterRole 에 rollouts 쓰기와 `rollouts/status` patch(리소스 액션용, 실측 13)를 더한다. AnalysisTemplate·AnalysisRun 은 허용하지 않는다. Kyverno 규칙은 Pod 기준 매칭인지 점검한다 |
 
 ## 실측 (2026-11-30, nhncloud)
 
@@ -48,6 +48,8 @@ Argo CD v3.6.1(클라이언트측 diff 기본값), Argo Rollouts v1.10.2(차트 
 | 10 | 포털 조회 계정(`telos-portal-cd-read`)으로 Argo CD API | 앱 조회, 리소스 live manifest(`/resource`), resource-tree, 액션 목록 조회 200. 액션 실행 403(`permission denied`). 토큰 없음 401 |
 | 11 | ①+`RespectIgnoreDifferences`, 카나리 정지 중 Git 에서 HTTPRoute timeout 30s → 45s | **반영되지 않았다.** live 는 30s, last-applied 도 30s, Application 은 OutOfSync 로 남고 동기화는 Succeeded 를 되풀이했다. 무시 필드를 보존하려고 live 의 배열(`rules[]`)을 통째로 가져오기 때문이다(실측 3 에서 기본값이 따라 들어온 것과 같은 원인). 라우트 경로·timeout 변경, 롤링 → 카나리 전환 때 canary backendRef 추가가 모두 막힌다 |
 | 12 | ①+`ApplyOutOfSyncOnly` (Respect 없음) | 옵션을 바꾸자 밀려 있던 timeout 45s 가 반영됐다. 새 카나리 30% 정지 중 무관한 변경(다른 Service 주석)의 동기화 뒤에도 70/30 유지. 정지 중 라우트 timeout 을 60s 로 바꾸자 반영되고 weight 는 Git 값 100/0 으로 돌아갔다(Rollout 은 30% 로 봄). 플러그인은 차트 ClusterRole 과 같은 HTTPRoute `update` 권한(patch 없음)으로 weight 를 바꿨다 |
+| 13 | 포털 액션 계정으로 실제 Rollout 에 promote-full (alpha-kr1, verify-progressive 첫 실행) | **403.** Argo CD 리소스 액션은 Rollout `status` 하위 리소스를 patch 하는데 대상 클러스터 배포 계정에 `rollouts/status` 가 없었다. ClusterRole 에 `rollouts/status`(update, patch)를 더해 해결. 배포 계정 권한은 `rollouts` 와 `rollouts/status` 두 줄이다 |
+| 14 | 블루그린 → 롤링(두 단계) 뒤 롤링 → 카나리 한 번에 (alpha-kr1, verify-progressive, 3회 중 1회) | **동기화가 멈췄다.** 카나리 커밋 직후 Application 이 새 리비전에서 Synced/Healthy 로 보고됐고(클러스터는 아직 롤링, 이전 manifest 로 비교한 결과가 남음), 자동 동기화는 새 객체(Rollout, `<app>-canary` Service)만 적용하고 HTTPRoute 는 건너뛰었다(`ApplyOutOfSyncOnly`). Rollout 은 canary backendRef 가 없어 Healthy 가 못 되고 동기화는 그 health 를 기다렸다. 동기화 종료 뒤 새 동기화가 HTTPRoute 를 적용하자 20% 정지까지 정상. 같은 경로 재현 2회는 통과해 원인(manifest 캐시 또는 diff 캐시 경합)은 확정하지 못했다. 예방은 커밋 직후 hard refresh, 감지는 포털 경고, 복구는 design.md §4.5 Runbook |
 
 남은 미검증: 포털 액션 계정으로 resource action 을 부르는 경로, 일시정지 중 Application health `Suspended` 표시, Envoy Gateway 의 실제 트래픽 분배, alpha-kr1 의 `telos-tenant-image-source`·Kyverno 정책이 Rollout 이 만든 ReplicaSet·Pod 에 그대로 적용되는지. 계획 P5 에서 alpha-kr1 로 확인한다.
 

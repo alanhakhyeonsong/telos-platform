@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 # mise 로 설치한 shellcheck 는 전역 버전이 없을 수 있어 버전을 명시해 실행한다
 SHELLCHECK ?= mise x shellcheck@0.10.0 -- shellcheck
-SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/cluster-hosts.sh scripts/stop.sh scripts/start.sh scripts/openbao-ansible-login.sh scripts/provisioner-login.sh scripts/provision.sh scripts/portal-dev.sh scripts/verify-provisioner-identity.sh scripts/verify-provisioner.sh scripts/verify-portal-identity.sh scripts/verify-observe.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/verify-stage3.sh scripts/verify-stage4.sh scripts/verify-all.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh scripts/chart-publish.sh scripts/ci-first-build.sh scripts/tf.sh scripts/plan-guard.sh scripts/tf-drift-report.sh scripts/tests/test-plan-guard.sh pipeline-library/resources/io/telos/publish.sh pipeline-library/resources/io/telos/oci-tag.sh pipeline-library/resources/io/telos/oci-mirror.sh pipeline-library/resources/io/telos/cosign-attach.sh scripts/tests/test-oci-mirror.sh scripts/drift-check.sh scripts/openbao-bootstrap-revoke.sh
+SCRIPTS := scripts/lib.sh scripts/preflight.sh scripts/up.sh scripts/cluster-hosts.sh scripts/stop.sh scripts/start.sh scripts/openbao-ansible-login.sh scripts/provisioner-login.sh scripts/provision.sh scripts/portal-dev.sh scripts/verify-provisioner-identity.sh scripts/verify-provisioner.sh scripts/verify-portal-identity.sh scripts/verify-observe.sh scripts/verify-progressive.sh scripts/status.sh scripts/down.sh scripts/verify-stage1.sh scripts/verify-stage2.sh scripts/verify-tenancy.sh scripts/verify-stage3.sh scripts/verify-stage4.sh scripts/verify-all.sh scripts/gitops-deploy-key.sh scripts/local-pki.sh scripts/local-edge.sh scripts/chart-publish.sh scripts/ci-first-build.sh scripts/tf.sh scripts/plan-guard.sh scripts/tf-drift-report.sh scripts/tests/test-plan-guard.sh pipeline-library/resources/io/telos/publish.sh pipeline-library/resources/io/telos/oci-tag.sh pipeline-library/resources/io/telos/oci-mirror.sh pipeline-library/resources/io/telos/cosign-attach.sh scripts/tests/test-oci-mirror.sh scripts/drift-check.sh scripts/openbao-bootstrap-revoke.sh
 VENV := .venv
 # 테넌트 원본 검사기는 telos-gitops 에 있다 (schemas/check-tenants.py, ADR 0032). worktree 에서는 TELOS_GITOPS_DIR 로 지정한다
 TELOS_GITOPS_DIR ?= ../telos-gitops
@@ -14,7 +14,7 @@ PHASE_FROM ?=
 # 운영자 세션(없으면 브라우저 OIDC)으로 AppRole secret_id 를 발급한다. 첫 부트스트랩은 OpenBao 초기화 전이라 스크립트가 바로 끝난다
 OPENBAO_LOGIN = scripts/openbao-ansible-login.sh
 
-.PHONY: dns-plan dns-apply tf-init tf-plan tf-apply tf-drift tf-test help tools gitops-deploy-key provisioner-login provision portal-dev verify-provisioner-identity verify-provisioner verify-portal-identity verify-observe drift-check openbao-bootstrap-revoke preflight cluster stop start bootstrap configure chart-publish up status verify-stage1 verify-stage2 verify-tenancy verify-stage3 verify-stage4 verify-all down lint
+.PHONY: dns-plan dns-apply tf-init tf-plan tf-apply tf-drift tf-test help tools gitops-deploy-key provisioner-login provision portal-dev verify-provisioner-identity verify-provisioner verify-portal-identity verify-observe verify-progressive drift-check openbao-bootstrap-revoke preflight cluster stop start bootstrap configure chart-publish up status verify-stage1 verify-stage2 verify-tenancy verify-stage3 verify-stage4 verify-all down lint
 
 help:
 	@echo "make tools              Ansible 실행 환경 (.venv, 컬렉션) 설치"
@@ -42,6 +42,7 @@ help:
 	@echo "make portal-dev            포털 BFF 로컬 개발 실행 (5-5, 127.0.0.1:18080, Ctrl-C 로 끝낸다. PROVISIONER=true 면 대조 실행, WEB=true 면 FE 도 띄운다)"
 	@echo "make verify-portal-identity  포털 머신 신원·도구 계정 권한 대조군 (5-5, configure 뒤)"
 	@echo "make verify-observe     관측 2차 완료 기준 (OTLP 세 신호·사칭 무시·수집 호스트 401, 규칙·Alertmanager, 샘플 앱 traceId, 약 5분)"
+	@echo "make verify-progressive 점진 배포 완료 기준 (ADR 0035, 임시 앱으로 롤링·블루그린·카나리 전환, 진행·중단, 권한 대조군, 약 40분)"
 	@echo "make verify-all         검증 스크립트 전체 실행과 PASS/FAIL 요약 (약 1시간, VERIFY_ONLY=\"stage1 tenancy\" 로 일부만)"
 	@echo "make verify-provisioner 프로비저너 완료 기준 (새 테넌트 team-prove 등록·빌드·배포·테넌트 간 거부, 약 15분)"
 	@echo "make dns-plan            DNS Plus 레코드 비교 (PROFILE=nhncloud, 읽기 전용, 변경 있으면 종료 코드 2)"
@@ -127,6 +128,10 @@ verify-provisioner:
 
 verify-observe:
 	@source profiles/$(PROFILE)/env.sh && scripts/verify-observe.sh
+
+# 점진 배포 (ADR 0035). 테넌트 저장소 임시 브랜치와 임시 Application 을 만들고 끝나면 지운다
+verify-progressive:
+	@source profiles/$(PROFILE)/env.sh && scripts/verify-progressive.sh
 
 # 기반 설정 토큰 폐기 (Runbook R5 4번). AppRole 로 configure 두 번째 실행이 changed=0 인 것을 본 뒤 CONFIRM=yes
 openbao-bootstrap-revoke:

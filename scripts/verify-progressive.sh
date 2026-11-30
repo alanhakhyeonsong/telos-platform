@@ -1,0 +1,535 @@
+#!/usr/bin/env bash
+# 점진 배포 완료 기준 검증 (ADR 0035, design.md §4.5, 계획 portal-progressive-delivery P5). 대상 클러스터 alpha 하나에서 본다.
+#   1. 전제: Rollouts 컨트롤러 Ready, Gateway API 플러그인 설정(sha256 이 Ansible 고정값과 같음), CRD, AppProject 허용 kind,
+#      배포 계정 rollouts 쓰기 (대조군: AnalysisTemplate 은 허용 목록 밖, kube-system 쓰기 거부)
+#   2. 임시 Application 이 테넌트 ApplicationSet 의 0.5.0 동기화 정책(templatePatch)을 그대로 쓰는지 (live ApplicationSet 에서 만든다)
+#   3. 롤링 → 블루그린: 연속 요청 실패 0, Rollout Healthy 뒤 Deployment 정리(PruneLast), 새 리비전은 미리보기 주소에만,
+#      Application Suspended, 액션 계정 promote-full 뒤 운영 주소가 새 리비전
+#   4. 블루그린 → 롤링 두 단계: detach 뒤 새 ReplicaSet 없음(currentPodHash 유지), active Service 해시 selector 제거, 실패 0
+#   5. 롤링 → 카나리: 20% 정지, Rollout 비율 = HTTPRoute weight, 실제 분배, 권한 대조군, 무관한 Git 변경 뒤 비율 유지
+#      (ignoreDifferences + ApplyOutOfSyncOnly), 정지 중 Synced 유지, 라우트 규칙 변경 반영(실측 11), resume → 50%, promote-full → 100%
+#   6. 중단: abort → 100/0, Rollout Degraded, Application Synced/Degraded, 응답은 stable. Git 되돌리기 → Healthy
+#   7. 카나리 → 롤링 두 단계: 블루그린과 같은 확인
+#   8. 정리: 임시 Application(finalizer 로 리소스 정리), 앱 네임스페이스 잔여 없음, 원격 임시 브랜치 삭제
+# 진행·전환·중단(resume, promote-full, abort)은 포털과 같은 경로다: Keycloak 서비스 계정 telos-portal-cd-action 으로 Argo CD resource action.
+#
+# 대상 네임스페이스: 새 앱 네임스페이스는 프로비저너만 만들고(쿼터·NetworkPolicy·pull Secret·Argo CD 감시 목록), Argo CD 의 alpha 등록이
+# 앱 네임스페이스로 한정돼 있어 임시 네임스페이스를 쓸 수 없다. 그래서 샘플 앱 네임스페이스(app-team-sample-sample-app)에 다른 앱 이름
+# progressive-probe 로 배포한다. 차트 리소스 이름·selector 라벨이 모두 앱 이름이라 sample-app 과 겹치지 않고, 정리는 이 Application 이
+# 만든 것(finalizer)과 이름 progressive-probe* 만 본다. sample-app Application 에는 잠시 orphaned 경고만 생긴다.
+#
+# 부수 효과: 테넌트 GitOps 저장소에 임시 브랜치 verify/progressive-<시각>(끝나면 삭제, main 은 건드리지 않음), 앱 네임스페이스에
+# progressive-probe Pod 1~2개(쿼터 여유 안). 이미지는 sample-app 의 배포 digest 를 그대로 쓰고(빌드 없음), 리비전은 환경변수
+# TELOS_SOURCE_SHA 만 바꿔 만든다(/version 응답으로 구분). 약 40분.
+# 먼저: source profiles/nhncloud/env.sh, 테넌트 저장소 HTTPS push 자격 증명(verify-stage4 와 같음), make configure(Rollouts, 액션 계정)
+# shellcheck source=lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+require_cmd curl ""
+require_cmd jq "brew install jq"
+require_cmd yq "brew install yq"
+require_cmd git ""
+guard_kubeconfig
+
+readonly TENANT="team-sample"
+readonly APP="progressive-probe"
+readonly TARGET="$TELOS_TARGET_ID"
+readonly APP_NS="app-${TENANT}-sample-app"
+readonly ARGO_APP="verify-${APP}"
+readonly PROJECT="tenant-${TENANT}"
+readonly APPSET="tenant-${TENANT}-apps"
+readonly CHART_VERSION="${TELOS_PROBE_CHART_VERSION:-0.5.0}"
+readonly GITOPS_REPO_HTTPS="https://github.com/alanhakhyeonsong/telos-gitops-${TENANT}.git"
+RUN_ID="$(date +%Y%m%d%H%M%S)"; readonly RUN_ID
+readonly BRANCH="verify/progressive-${RUN_ID}"
+readonly DIR="telos-verify/${APP}"
+readonly DEPLOYER="system:serviceaccount:telos-argocd:argocd-deployer"
+readonly ROLLOUTS_NS="telos-argo-rollouts"
+CTX_TARGET="$(ctx_of "$TARGET")"; readonly CTX_TARGET
+CA_FILE="$(trust_ca_file)"; readonly CA_FILE
+readonly KC_TOKEN_URL="https://sso.$TELOS_DOMAIN/realms/telos/protocol/openid-connect/token"
+readonly SYNC_WAIT_SEC=600
+readonly ROLL_WAIT_SEC=600
+readonly HTTP_WAIT_SEC=300
+readonly MIN_PROBE_SAMPLES=30
+# all(기본), canary-switch(롤링 r0 → 카나리 전환만), bluegreen-canary-switch(블루그린 구간 뒤 카나리 전환까지). 뒤 둘은 동기화 문제 재현용
+readonly SCENARIO="${TELOS_PROGRESSIVE_SCENARIO:-all}"
+case "$SCENARIO" in all|canary-switch|bluegreen-canary-switch) ;; *) die "TELOS_PROGRESSIVE_SCENARIO 는 all, canary-switch, bluegreen-canary-switch 입니다 (입력: $SCENARIO)";; esac
+
+passed=0
+failed=0
+pass() { log "PASS $*"; passed=$((passed + 1)); }
+fail() { log "FAIL $*"; failed=$((failed + 1)); }
+expect() { # 설명 기대 실제
+  if [[ "$3" == "$2" ]]; then pass "$1 ($3)"; else fail "$1 (기대 $2, 실제 ${3:-없음})"; fi
+}
+
+(umask 077; mkdir -p "$TELOS_STATE_DIR/verify")
+WORK="$(mktemp -d "$TELOS_STATE_DIR/verify/progressive.XXXXXX")"
+chmod 700 "$WORK"
+PROBE_PID=""
+CLEANED=0
+OB=""
+
+# ---------------------------------------------------------------- 정리
+probe_kill() { if [[ -n "$PROBE_PID" ]]; then kill "$PROBE_PID" 2>/dev/null || true; wait "$PROBE_PID" 2>/dev/null || true; PROBE_PID=""; fi; }
+residue() { # 앱 네임스페이스에 남은 progressive-probe 리소스 이름 (이 스크립트가 만든 이름만 본다)
+  kctl "$CTX_TARGET" -n "$APP_NS" get deployments.apps,rollouts.argoproj.io,replicasets.apps,pods,services,httproutes.gateway.networking.k8s.io,serviceaccounts,configmaps \
+    -o name 2>/dev/null | grep -E "/${APP}(-|$)" || true
+}
+teardown() {
+  probe_kill
+  log "정리: 임시 Application $ARGO_APP 삭제 (finalizer 로 리소스 정리)"
+  kctl "$TELOS_CTX_MGMT" -n telos-argocd delete application "$ARGO_APP" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+  local deadline=$((SECONDS + 300)) left=""
+  while (( SECONDS < deadline )); do
+    left="$(kctl "$TELOS_CTX_MGMT" -n telos-argocd get application "$ARGO_APP" -o name 2>/dev/null || true)$(residue)"
+    [[ -z "$left" ]] && break
+    sleep 5
+  done
+  if [[ -d "$WORK/gitops/.git" ]]; then
+    git -C "$WORK/gitops" push -q origin --delete "$BRANCH" >/dev/null 2>&1 || true
+  fi
+  echo "$left"
+}
+cleanup() {
+  if [[ "$CLEANED" != "1" ]]; then
+    local left
+    left="$(teardown)"
+    [[ -z "$left" ]] || warn "정리 뒤 남은 것: $(echo "$left" | tr '\n' ' ') (수동 확인 필요)"
+  fi
+  pf_close_all
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+# ================================================================ 8. 정리
+finish() {
+  log "== 9. 정리"
+  left="$(teardown)"
+  CLEANED=1
+  if [[ -z "$left" ]]; then pass "임시 Application·앱 네임스페이스 리소스 정리, 잔여 없음"; else fail "정리 뒤 남은 것: $(echo "$left" | tr '\n' ' ')"; fi
+  if [[ -z "$(git ls-remote --heads "$GITOPS_REPO_HTTPS" "$BRANCH" 2>/dev/null || true)" ]]; then pass "원격 임시 브랜치 삭제"; else fail "원격 임시 브랜치 남음: $BRANCH"; fi
+  expect "sample-app Deployment 영향 없음 (대조군)" "sample-app" "$(kctl "$CTX_TARGET" -n "$APP_NS" get deployments.apps sample-app -o jsonpath='{.metadata.name}' 2>/dev/null || true)"
+
+  log "== 결과: PASS $passed, FAIL $failed"
+  (( failed == 0 )) || die "점진 배포 검증 실패 ${failed}건"
+  log "점진 배포 검증 통과"
+}
+
+code() { curl -s -o /dev/null -w '%{http_code}' "$@" || true; }
+
+# ---------------------------------------------------------------- 조회 도우미
+argo() { kctl "$TELOS_CTX_MGMT" -n telos-argocd get application "$ARGO_APP" -o jsonpath="$1" 2>/dev/null || true; }
+ro() { kctl "$CTX_TARGET" -n "$APP_NS" get rollouts.argoproj.io "$APP" -o jsonpath="$1" 2>/dev/null || true; }
+route_weight() { # 백엔드 Service 이름 → 첫 규칙의 weight
+  kctl "$CTX_TARGET" -n "$APP_NS" get httproutes.gateway.networking.k8s.io "$APP" -o json 2>/dev/null \
+    | jq -r --arg n "$1" '[.spec.rules[0].backendRefs[] | select(.name == $n) | .weight][0] // empty' 2>/dev/null || true
+}
+svc_selector_hash() { kctl "$CTX_TARGET" -n "$APP_NS" get service "$1" -o jsonpath='{.spec.selector.rollouts-pod-template-hash}' 2>/dev/null || true; }
+exists() { [[ -n "$(kctl "$CTX_TARGET" -n "$APP_NS" get "$1" "$2" -o name 2>/dev/null || true)" ]]; }
+rs_count() { kctl "$CTX_TARGET" -n "$APP_NS" get replicasets.apps -l "app.kubernetes.io/name=$APP" -o name 2>/dev/null | grep -c . || true; }
+version_of() { # 호스트 → /version 의 sourceSha
+  edge_curl "$1" -s --max-time 5 --cacert "$CA_FILE" "https://$1/version" 2>/dev/null | jq -r '.sourceSha // empty' 2>/dev/null || true
+}
+wait_for() { # 초 조건함수 [인자...] → 조건이 참이 될 때까지
+  local deadline=$((SECONDS + $1)); shift
+  while (( SECONDS < deadline )); do
+    if "$@"; then return 0; fi
+    sleep 3
+  done
+  return 1
+}
+app_at() { # 리비전 동기화상태 health
+  local revs st
+  revs="$(argo '{.status.sync.revisions}')"
+  st="$(argo '{.status.sync.status}/{.status.health.status}')"
+  [[ "$revs" == *"$1"* && "$st" == "$2/$3" ]]
+}
+refresh() { kctl "$TELOS_CTX_MGMT" -n telos-argocd annotate application "$ARGO_APP" "argocd.argoproj.io/refresh=${1:-normal}" --overwrite >/dev/null 2>&1 || true; }
+wait_app() { # 리비전 health(기본 Healthy) → Synced 이고 그 health 일 때까지 (Argo CD 가 저장소를 빨리 보게 refresh 를 건다)
+  local health="${2:-Healthy}" deadline=$((SECONDS + SYNC_WAIT_SEC)) next=0
+  while (( SECONDS < deadline )); do
+    if (( SECONDS >= next )); then refresh; next=$((SECONDS + 30)); fi
+    if app_at "$1" Synced "$health"; then return 0; fi
+    sleep 5
+  done
+  return 1
+}
+check_app() { # 설명 리비전 health
+  if wait_app "$2" "$3"; then pass "$1: Application Synced/$3 (${2:0:12})"
+  else fail "$1: Application $(argo '{.status.sync.status}/{.status.health.status}') (기대 Synced/$3, ${2:0:12})"; return 1; fi
+}
+ro_phase_is() { [[ "$(ro '{.status.phase}')" == "$1" ]]; }
+version_is() { [[ "$(version_of "$1")" == "$2" ]]; }
+host_serves() { # 설명 호스트 기대 리비전
+  if wait_for "$HTTP_WAIT_SEC" version_is "$2" "$3"; then pass "$1 ($2 → $3)"; else fail "$1 ($2 → $(version_of "$2"), 기대 $3)"; fi
+}
+
+# ---------------------------------------------------------------- 연속 요청 (공백 판정)
+probe_start() { # 호스트 → 0.2초 간격 요청을 기록한다 (시각 코드 리비전)
+  local host="$1" f="$WORK/probe.log"
+  : > "$f"
+  (
+    set +e
+    while :; do
+      out="$(edge_curl "$host" -s --max-time 3 --cacert "$CA_FILE" -w '\n%{http_code}' "https://$host/version" 2>/dev/null)"
+      c="${out##*$'\n'}"; b="${out%$'\n'*}"
+      s="$(jq -r '.sourceSha // "-"' <<<"$b" 2>/dev/null)"
+      printf '%s %s %s\n' "$(date +%s)" "${c:-000}" "${s:--}" >> "$f"
+      sleep 0.2
+    done
+  ) &
+  PROBE_PID=$!
+}
+probe_stop_check() { # 설명 → 실패 0 이고 표본이 충분한지
+  probe_kill
+  local f="$WORK/probe.log" total bad
+  total="$(grep -c . "$f" 2>/dev/null || true)"; total="${total:-0}"
+  bad="$(awk '$2 != "200"' "$f" | grep -c . || true)"; bad="${bad:-0}"
+  if (( total >= MIN_PROBE_SAMPLES && bad == 0 )); then
+    pass "$1: 연속 요청 $total 건 실패 0"
+  else
+    fail "$1: 연속 요청 $total 건 중 실패 $bad (표본 최소 $MIN_PROBE_SAMPLES)"
+    awk '$2 != "200"' "$f" | head -5 | sed 's/^/    /' >&2 || true
+  fi
+}
+sample_count() { # 호스트 횟수 리비전 → 그 리비전 응답 수
+  local n=0
+  for _ in $(seq 1 "$2"); do
+    if [[ "$(version_of "$1")" == "$3" ]]; then n=$((n + 1)); fi
+  done
+  echo "$n"
+}
+
+# ---------------------------------------------------------------- Argo CD API (포털 계정)
+pf_open AC "$TELOS_CTX_MGMT" telos-argocd svc/argocd-server 80
+ac_ensure() { # 오래 도는 검증이라 port-forward 가 끊겼으면 다시 연다
+  [[ "$(code "$AC/healthz")" == "200" ]] || pf_open AC "$TELOS_CTX_MGMT" telos-argocd svc/argocd-server 80
+}
+cd_token() { # 계정(read|action) → $WORK/<계정>.hdr (Keycloak 액세스 토큰은 짧아서 부를 때마다 받는다)
+  printf 'Authorization: Bearer %s\n' \
+    "$(curl -s --cacert "$CA_FILE" --data @"$WORK/$1.form" "$KC_TOKEN_URL" | jq -r '.access_token // empty' || true)" > "$WORK/$1.hdr"
+}
+rollout_action() { # 계정 액션 [Application] [네임스페이스] → HTTP 코드
+  local app="${3:-$ARGO_APP}" ns="${4:-$APP_NS}"
+  ac_ensure; cd_token "$1"
+  code -X POST -H @"$WORK/$1.hdr" -H 'Content-Type: application/json' -d "\"$2\"" \
+    "$AC/api/v1/applications/$app/resource/actions?namespace=$ns&resourceName=$APP&version=v1alpha1&kind=Rollout&group=argoproj.io"
+}
+
+# ---------------------------------------------------------------- Git (임시 브랜치)
+LAST_SHA=""
+git_push() { # 메시지 → LAST_SHA
+  local g="$WORK/gitops"
+  git -C "$g" add -A
+  git -C "$g" -c user.name=telos-verify -c user.email=verify@telos.invalid commit -q -m "verify-progressive: $1 (자동 삭제 브랜치)"
+  git -C "$g" push -q origin "$BRANCH" || die "임시 브랜치 push 실패"
+  LAST_SHA="$(git -C "$g" rev-parse HEAD)"
+  log "     커밋 ${LAST_SHA:0:12}: $1"
+  # 포털과 같이 커밋 직후 hard refresh 한다. 2026-11-30 실측: 새 리비전에서 이전 manifest 로 비교한 결과(Synced)가 남아
+  # ApplyOutOfSyncOnly 가 HTTPRoute 를 건너뛰고 Rollout Healthy 를 기다리며 동기화가 멈췄다 (ADR 0035 실측 14)
+  refresh hard
+}
+set_marker() { M="$1" yq -i '.env.TELOS_SOURCE_SHA = strenv(M)' "$WORK/gitops/$DIR/values.yaml"; }
+set_strategy() { # 전략 [detach]
+  if [[ "${2:-}" == "detach" ]]; then
+    printf 'workload:\n  strategy: %s\n  progressive:\n    detach: true\n' "$1" > "$WORK/gitops/$DIR/values-strategy.yaml"
+  else
+    printf 'workload:\n  strategy: %s\n' "$1" > "$WORK/gitops/$DIR/values-strategy.yaml"
+  fi
+}
+rev() { echo "verify-${RUN_ID}-$1"; }
+
+# ================================================================ 1. 전제
+log "== 1. 전제: Argo Rollouts·플러그인·CRD·AppProject ($TARGET)"
+# 네임스페이스의 모든 Deployment 가 원하는 수만큼 Ready 이고 컨트롤러(argo-rollouts)가 있는지
+ready="$(kctl "$CTX_TARGET" -n "$ROLLOUTS_NS" get deployments.apps -o json 2>/dev/null \
+  | jq -r '[.items[] | {n: .metadata.name, ok: ((.status.readyReplicas // 0) >= (.spec.replicas // 1) and (.spec.replicas // 1) > 0)}]
+           | "\(any(.[]; .n == "argo-rollouts")) \(all(.[]; .ok)) \(map(.n) | join(","))"' 2>/dev/null || true)"
+if [[ "$ready" == "true true "* ]]; then pass "Rollouts 컨트롤러 Ready (${ready#true true })"; else fail "Rollouts 컨트롤러 Ready (${ready:-조회 실패})"; fi
+plugins="$(kctl "$CTX_TARGET" -n "$ROLLOUTS_NS" get configmap argo-rollouts-config -o jsonpath='{.data.trafficRouterPlugins}' 2>/dev/null || true)"
+want_sha="$(yq -r '.target_platform_addons_argo_rollouts_plugin.sha256' "$ROOT_DIR/ansible/roles/target_platform_addons/defaults/main.yml")"
+if [[ "$plugins" == *"argoproj-labs/gatewayAPI"* && -n "$want_sha" && "$plugins" == *"$want_sha"* ]]; then
+  pass "Gateway API 플러그인 설정 (sha256 ${want_sha:0:12} 고정값과 같음)"
+else
+  fail "Gateway API 플러그인 설정 (argo-rollouts-config trafficRouterPlugins: ${plugins:0:120})"
+fi
+expect "CRD rollouts.argoproj.io" "rollouts.argoproj.io" "$(kctl "$CTX_TARGET" get crd rollouts.argoproj.io -o jsonpath='{.metadata.name}' 2>/dev/null || true)"
+kinds="$(kctl "$TELOS_CTX_MGMT" -n telos-argocd get appproject "$PROJECT" -o json 2>/dev/null \
+  | jq -r '.spec.namespaceResourceWhitelist[] | "\(.group)/\(.kind)"' 2>/dev/null || true)"
+if grep -qx 'argoproj.io/Rollout' <<<"$kinds"; then pass "AppProject $PROJECT 허용 kind argoproj.io/Rollout"; else fail "AppProject 허용 kind 에 Rollout 없음"; fi
+if grep -qxE 'argoproj.io/(AnalysisTemplate|AnalysisRun|\*)' <<<"$kinds"; then fail "AppProject 가 AnalysisTemplate·AnalysisRun 을 허용"; else pass "AppProject 허용 목록에 AnalysisTemplate·AnalysisRun 없음 (대조군)"; fi
+can() { kctl "$CTX_TARGET" auth can-i "$@" --as "$DEPLOYER" 2>/dev/null || true; }
+expect "배포 계정 Rollout 쓰기 ($APP_NS)" "yes" "$(can create rollouts.argoproj.io -n "$APP_NS")"
+expect "배포 계정 Rollout 쓰기 거부 (kube-system, 대조군)" "no" "$(can create rollouts.argoproj.io -n kube-system)"
+# Argo CD 리소스 액션(resume, promote-full, abort)은 status 하위 리소스를 patch 한다 (2026-11-30 실측: 없으면 promote-full 403)
+expect "배포 계정 Rollout status patch ($APP_NS)" "yes" "$(can patch rollouts.argoproj.io --subresource=status -n "$APP_NS")"
+
+# ---------------------------------------------------------------- 포털 Argo CD 계정 자격 증명 (KV → 0600 파일)
+log "== 포털 Argo CD 계정 자격 증명 (KV platform/portal/gitops-cd/*)"
+pf_open OB "$TELOS_CTX_MGMT" telos-openbao svc/openbao 8200
+openbao_token_header "$OB" "$WORK/ob.hdr"
+for acct in read action; do
+  json="$(curl -s -H @"$WORK/ob.hdr" "$OB/v1/kv/data/platform/portal/gitops-cd/$acct" || true)"
+  id="$(jq -r '.data.data.clientId // empty' <<<"$json" 2>/dev/null || true)"
+  sec="$(jq -r '.data.data.clientSecret // empty' <<<"$json" 2>/dev/null || true)"
+  [[ -n "$id" && -n "$sec" ]] || die "KV platform/portal/gitops-cd/$acct 를 읽지 못했습니다"
+  (umask 077; printf 'grant_type=client_credentials&client_id=%s&client_secret=%s' "$id" "$sec" > "$WORK/$acct.form")
+done
+unset json id sec
+# 토큰을 다 읽었으니 바로 폐기한다 (AppRole 토큰은 30분, 이 검증은 그보다 길다)
+openbao_token_revoke "$OB" "$WORK/ob.hdr"
+rm -f "$WORK/ob.hdr"
+cd_token action
+expect "액션 계정 토큰 발급, Argo CD 조회 (대조군)" "200" "$(code -H @"$WORK/action.hdr" "$AC/api/v1/applications?projects=$PROJECT")"
+
+# ================================================================ 2. 임시 Application (ApplicationSet 정책 그대로)
+log "== 2. 임시 Application: live ApplicationSet $APPSET 의 0.5.0 정책을 그대로 쓴다"
+appset="$(kctl "$TELOS_CTX_MGMT" -n telos-argocd get applicationset "$APPSET" -o json 2>/dev/null || true)"
+[[ -n "$appset" ]] || die "ApplicationSet $APPSET 를 읽지 못했습니다"
+patch_raw="$(jq -r '.spec.templatePatch // ""' <<<"$appset")"
+if [[ "$patch_raw" == *'semverCompare ">=0.5.0" .chart.version'* ]]; then
+  pass "templatePatch 조건은 차트 >=0.5.0 (임시 앱 차트 $CHART_VERSION 에 적용됨)"
+else
+  fail "templatePatch 조건이 예상과 다름"
+fi
+# templatePatch 의 Go 템플릿 줄({{ ... }})을 빼면 0.5.0 이상 앱에 덧붙는 YAML 이다
+patch_json="$(sed '/{{/d' <<<"$patch_raw" | yq -o json '.' 2>/dev/null || true)"
+APP_HOST=""; PREVIEW_HOST=""
+app_json="$(jq -n --argjson as "$appset" --argjson p "${patch_json:-null}" \
+  --arg name "$ARGO_APP" --arg app "$APP" --arg target "$TARGET" --arg ns "$APP_NS" --arg chart "$CHART_VERSION" \
+  --arg branch "$BRANCH" --arg dir "$DIR" '
+  $as.spec.template.spec as $t |
+  {
+    apiVersion: "argoproj.io/v1alpha1", kind: "Application",
+    metadata: { name: $name, namespace: "telos-argocd", finalizers: ["resources-finalizer.argocd.argoproj.io"],
+                labels: { "telos.io/verify": "progressive" } },
+    spec: {
+      project: $t.project,
+      sources: [
+        ($t.sources[0]
+          | .targetRevision = $chart
+          | .helm.releaseName = $app
+          | .helm.valueFiles = ["$values/\($dir)/values.yaml", "$values/\($dir)/values-strategy.yaml", "$values/\($dir)/values-image.yaml"]
+          | .helm.parameters |= map(if .name == "global.app" then .value = $app elif .name == "global.clusterId" then .value = $target else . end)),
+        ($t.sources[1] | .targetRevision = $branch),
+        { repoURL: $t.sources[1].repoURL, targetRevision: $branch, path: "\($dir)/extra" }
+      ],
+      destination: { name: $target, namespace: $ns },
+      syncPolicy: ($t.syncPolicy | .syncOptions = $p.spec.syncPolicy.syncOptions),
+      ignoreDifferences: $p.spec.ignoreDifferences
+    }
+  }' 2>/dev/null || true)"
+[[ -n "$app_json" ]] || die "임시 Application 을 만들지 못했습니다 (ApplicationSet 모양이 예상과 다름)"
+if [[ "$app_json" == *"{{"* ]]; then die "임시 Application 에 Go 템플릿이 남았습니다"; fi
+expect "ignoreDifferences: HTTPRoute weight" ".spec.rules[].backendRefs[].weight" \
+  "$(jq -r '[.spec.ignoreDifferences[]? | select(.kind == "HTTPRoute") | .jqPathExpressions[]][0] // empty' <<<"$app_json")"
+expect "syncOptions (PruneLast, ApplyOutOfSyncOnly, RespectIgnoreDifferences 없음)" "ApplyOutOfSyncOnly=true,PruneLast=true" \
+  "$(jq -r '.spec.syncPolicy.syncOptions // [] | sort | join(",")' <<<"$app_json")"
+expect "자동 동기화 prune·selfHeal" "true/true" "$(jq -r '"\(.spec.syncPolicy.automated.prune)/\(.spec.syncPolicy.automated.selfHeal)"' <<<"$app_json")"
+apps_domain="$(jq -r '.spec.sources[0].helm.parameters[] | select(.name == "global.appsDomain") | .value' <<<"$app_json")"
+[[ -n "$apps_domain" ]] || die "global.appsDomain 을 ApplicationSet 에서 읽지 못했습니다"
+APP_HOST="$APP.$TENANT.$apps_domain"
+PREVIEW_HOST="$APP-preview.$TENANT.$apps_domain"
+log "     주소: https://$APP_HOST, 미리보기 https://$PREVIEW_HOST"
+
+# 임시 브랜치: 값 파일 3개(ApplicationSet valueFiles 와 같은 계층) + 무관한 변경용 ConfigMap
+git clone -q "$GITOPS_REPO_HTTPS" "$WORK/gitops" || die "테넌트 저장소 clone 실패"
+git -C "$WORK/gitops" checkout -q -b "$BRANCH"
+mkdir -p "$WORK/gitops/$DIR/extra"
+img_src="$WORK/gitops/apps/sample-app/envs/$TARGET/values-image.yaml"
+[[ -f "$img_src" ]] || die "sample-app 배포 이미지 값이 없습니다: apps/sample-app/envs/$TARGET/values-image.yaml"
+yq '{"image": .image}' "$img_src" > "$WORK/gitops/$DIR/values-image.yaml"
+cat > "$WORK/gitops/$DIR/values.yaml" <<'EOF'
+# verify-progressive 임시 앱 (scripts/verify-progressive.sh 가 만들고 브랜치째 지운다)
+workload:
+  type: service
+  replicas: 1
+resources:
+  requests: { cpu: 100m, memory: 320Mi }
+  limits: { memory: 512Mi }
+route:
+  enabled: true
+  timeouts:
+    request: 30s
+pdb:
+  enabled: false
+observability:
+  otel:
+    enabled: false
+env:
+  JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75"
+  SPRING_PROFILES_ACTIVE: alpha
+  TELOS_SOURCE_SHA: ""
+EOF
+cat > "$WORK/gitops/$DIR/extra/cm.yaml" <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: $APP-extra }
+data: { marker: "0" }
+EOF
+set_marker "$(rev r0)"
+set_strategy RollingUpdate
+git_push "롤링 r0"
+
+printf '%s' "$app_json" | kctl "$TELOS_CTX_MGMT" apply -f - >/dev/null || die "임시 Application 생성 실패"
+check_app "롤링 r0 배포" "$LAST_SHA" Healthy || die "임시 앱이 배포되지 않아 멈춘다"
+if exists deployments.apps "$APP" && ! exists rollouts.argoproj.io "$APP"; then pass "롤링: Deployment 만 있음"; else fail "롤링: Deployment/Rollout 상태가 예상과 다름"; fi
+host_serves "운영 주소 응답 r0" "$APP_HOST" "$(rev r0)"
+
+# ================================================================ 3. 롤링 → 블루그린
+if [[ "$SCENARIO" != "canary-switch" ]]; then
+log "== 3. 롤링 → 블루그린 (한 번에, PruneLast)"
+probe_start "$APP_HOST"
+set_strategy BlueGreen
+git_push "블루그린 전환"
+# Deployment 가 지워지는 시점에 Rollout 이 이미 Healthy 였는지 본다 (PruneLast, 실측 7)
+seen_healthy=0; deadline=$((SECONDS + SYNC_WAIT_SEC)); next=0
+while (( SECONDS < deadline )); do
+  if (( SECONDS >= next )); then refresh; next=$((SECONDS + 30)); fi
+  if ro_phase_is Healthy; then seen_healthy=1; fi
+  if ! exists deployments.apps "$APP"; then break; fi
+  sleep 2
+done
+if exists deployments.apps "$APP"; then fail "Deployment 가 정리되지 않음"
+elif (( seen_healthy == 1 )); then pass "Deployment 는 Rollout Healthy 뒤에 정리됨 (PruneLast)"
+else fail "Deployment 가 Rollout Healthy 전에 지워짐"; fi
+check_app "블루그린 전환" "$LAST_SHA" Healthy || true
+expect "블루그린 첫 리비전 Rollout" "Healthy" "$(ro '{.status.phase}')"
+probe_stop_check "롤링 → 블루그린"
+
+set_marker "$(rev r1)"
+git_push "블루그린 새 리비전 r1"
+probe_start "$APP_HOST"
+if wait_for "$ROLL_WAIT_SEC" ro_phase_is Paused; then pass "블루그린 새 리비전 전환 대기 (Paused)"; else fail "블루그린 Paused 아님 ($(ro '{.status.phase}'))"; fi
+check_app "블루그린 전환 대기" "$LAST_SHA" Suspended || true
+host_serves "미리보기 주소가 새 리비전" "$PREVIEW_HOST" "$(rev r1)"
+expect "운영 주소는 이전 리비전 유지" "$(rev r0)" "$(version_of "$APP_HOST")"
+expect "액션 계정 promote-full (전환)" "200" "$(rollout_action action promote-full)"
+if wait_for "$ROLL_WAIT_SEC" ro_phase_is Healthy; then pass "전환 뒤 Rollout Healthy"; else fail "전환 뒤 Rollout $(ro '{.status.phase}')"; fi
+host_serves "운영 주소가 새 리비전" "$APP_HOST" "$(rev r1)"
+check_app "블루그린 전환 완료" "$LAST_SHA" Healthy || true
+if [[ -n "$(svc_selector_hash "$APP")" ]]; then pass "active Service selector 에 해시 (Rollouts 관리)"; else fail "active Service selector 에 해시 없음"; fi
+probe_stop_check "블루그린 새 리비전·전환"
+
+# ================================================================ 점진 → 롤링 두 단계 (블루그린·카나리 공통)
+detach_to_rolling() { # 전략 이름
+  local strategy="$1" hash0 rs0
+  probe_start "$APP_HOST"
+  hash0="$(ro '{.status.currentPodHash}')"; rs0="$(rs_count)"
+  set_strategy "$strategy" detach
+  git_push "$strategy → 롤링 1단계 (detach)"
+  check_app "$strategy detach" "$LAST_SHA" Healthy || true
+  sleep 10
+  if [[ -n "$hash0" && "$(ro '{.status.currentPodHash}')" == "$hash0" && "$(rs_count)" -le "$rs0" ]]; then
+    pass "$strategy detach: 새 롤아웃 없음 (currentPodHash $hash0, ReplicaSet $rs0 → $(rs_count))"
+  else
+    fail "$strategy detach: currentPodHash $hash0 → $(ro '{.status.currentPodHash}'), ReplicaSet $rs0 → $(rs_count)"
+  fi
+  no_hash() { [[ -z "$(svc_selector_hash "$APP")" ]]; }
+  if wait_for 120 no_hash; then pass "$strategy detach: Service selector 에 rollouts-pod-template-hash 없음"; else fail "$strategy detach: selector 해시 남음 ($(svc_selector_hash "$APP"))"; fi
+  set_strategy RollingUpdate
+  git_push "$strategy → 롤링 2단계"
+  check_app "롤링 복귀" "$LAST_SHA" Healthy || true
+  if exists deployments.apps "$APP" && ! exists rollouts.argoproj.io "$APP"; then pass "롤링 복귀: Deployment 만 남음"; else fail "롤링 복귀: Deployment/Rollout 상태가 예상과 다름"; fi
+  probe_stop_check "$strategy → 롤링 두 단계"
+}
+
+log "== 4. 블루그린 → 롤링 (두 단계)"
+detach_to_rolling BlueGreen
+if exists services "$APP-preview" || exists httproutes.gateway.networking.k8s.io "$APP-preview"; then fail "미리보기 Service·라우트가 남음"; else pass "미리보기 Service·라우트 정리됨"; fi
+fi
+
+# ================================================================ 5. 롤링 → 카나리
+log "== 5. 롤링 → 카나리"
+probe_start "$APP_HOST"
+set_strategy Canary
+git_push "카나리 전환"
+check_app "카나리 전환" "$LAST_SHA" Healthy || true
+if ! exists deployments.apps "$APP" && ro_phase_is Healthy; then pass "카나리 첫 리비전 Rollout Healthy, Deployment 정리"; else fail "카나리 전환 상태 ($(ro '{.status.phase}'))"; fi
+expect "HTTPRoute weight stable/canary" "100/0" "$(route_weight "$APP")/$(route_weight "$APP-canary")"
+if [[ -z "$(route_weight "$APP-canary")" && "$(argo '{.status.operationState.phase}')" == "Running" ]]; then
+  fail "카나리 전환 동기화 멈춤: HTTPRoute 에 canary backendRef 없음, 동기화 Running ($(argo '{.status.operationState.message}')). 복구: 동기화 종료 뒤 hard refresh (design.md §4.5)"
+else
+  pass "카나리 전환 동기화 멈춤 없음 (HTTPRoute canary backendRef 있음)"
+fi
+probe_stop_check "롤링 → 카나리"
+if [[ "$SCENARIO" != "all" ]]; then finish; exit 0; fi
+
+probe_start "$APP_HOST"
+set_marker "$(rev r2)"
+git_push "카나리 새 리비전 r2"
+paused_at() { ro_phase_is Paused && [[ "$(ro '{.status.canary.weights.canary.weight}')" == "$1" ]]; }
+if wait_for "$ROLL_WAIT_SEC" paused_at 20; then pass "카나리 20% 에서 정지"; else fail "카나리 정지 아님 ($(ro '{.status.phase}'), weight $(ro '{.status.canary.weights.canary.weight}'))"; fi
+check_app "카나리 정지" "$LAST_SHA" Suspended || true
+expect "Rollout 비율 = HTTPRoute canary weight" "20" "$(route_weight "$APP-canary")"
+n2="$(sample_count "$APP_HOST" 60 "$(rev r2)")"
+if (( n2 >= 3 && n2 <= 30 )); then pass "실제 분배: 60건 중 새 리비전 $n2 건 (20% 근처)"; else fail "실제 분배: 60건 중 새 리비전 $n2 건"; fi
+
+log "== 6. 권한 (실제 Rollout 대상)"
+expect "액션 계정 restart 거부" "403" "$(rollout_action action restart)"
+expect "액션 계정 플랫폼 앱(argocd) Rollout 액션 거부" "403" "$(rollout_action action resume argocd telos-argocd)"
+ac_ensure; cd_token read
+expect "조회 계정 Rollout 리소스 조회 (대조군)" "200" \
+  "$(code -H @"$WORK/read.hdr" "$AC/api/v1/applications/$ARGO_APP/resource?namespace=$APP_NS&resourceName=$APP&version=v1alpha1&kind=Rollout&group=argoproj.io")"
+expect "조회 계정 resume 거부" "403" "$(rollout_action read resume)"
+expect "권한 거부 뒤 Rollout 그대로 (정지 20%)" "Paused/20" "$(ro '{.status.phase}')/$(ro '{.status.canary.weights.canary.weight}')"
+
+log "== 5-1. 정지 중 무관한 Git 변경 (ignoreDifferences + ApplyOutOfSyncOnly)"
+printf 'apiVersion: v1\nkind: ConfigMap\nmetadata: { name: %s-extra }\ndata: { marker: "1" }\n' "$APP" > "$WORK/gitops/$DIR/extra/cm.yaml"
+git_push "무관한 변경 (ConfigMap)"
+check_app "무관한 변경 동기화" "$LAST_SHA" Suspended || true
+expect "무관한 변경이 클러스터에 반영 (대조군)" "1" "$(kctl "$CTX_TARGET" -n "$APP_NS" get configmap "$APP-extra" -o jsonpath='{.data.marker}' 2>/dev/null || true)"
+expect "무관한 동기화 뒤 HTTPRoute canary weight 유지" "20" "$(route_weight "$APP-canary")"
+flaps=0
+for _ in $(seq 1 20); do [[ "$(argo '{.status.sync.status}')" == "Synced" ]] || flaps=$((flaps + 1)); sleep 3; done
+expect "정지 중 60초 동안 OutOfSync 관찰 횟수" "0" "$flaps"
+expect "정지 중 weight 유지" "20/20" "$(ro '{.status.canary.weights.canary.weight}')/$(route_weight "$APP-canary")"
+
+log "== 5-2. 정지 중 라우트 규칙 변경 반영 (실측 11·12)"
+yq -i '.route.timeouts.request = "45s"' "$WORK/gitops/$DIR/values.yaml"
+git_push "라우트 timeout 45s"
+check_app "라우트 규칙 변경 동기화" "$LAST_SHA" Suspended || true
+expect "HTTPRoute timeout 반영" "45s" "$(kctl "$CTX_TARGET" -n "$APP_NS" get httproutes.gateway.networking.k8s.io "$APP" -o jsonpath='{.spec.rules[0].timeouts.request}' 2>/dev/null || true)"
+# 알려진 한계 (ADR 0035 실측 12): 이 적용이 weight 를 Git 값(0)으로 되돌린다. 포털 trafficMismatch 가 알린다. 판정하지 않고 기록만 한다
+log "     참고: 라우트 규칙 적용 뒤 canary weight $(route_weight "$APP-canary") (Rollout $(ro '{.status.canary.weights.canary.weight}'), 0 이면 실측 12 의 알려진 한계)"
+
+expect "액션 계정 resume (다음 단계)" "200" "$(rollout_action action resume)"
+if wait_for "$ROLL_WAIT_SEC" paused_at 50; then pass "resume 뒤 50% 정지"; else fail "resume 뒤 상태 ($(ro '{.status.phase}'), weight $(ro '{.status.canary.weights.canary.weight}'))"; fi
+expect "50% 단계 Rollout 비율 = HTTPRoute weight" "50" "$(route_weight "$APP-canary")"
+expect "액션 계정 promote-full (끝까지)" "200" "$(rollout_action action promote-full)"
+if wait_for "$ROLL_WAIT_SEC" ro_phase_is Healthy; then pass "promote-full 뒤 Rollout Healthy"; else fail "promote-full 뒤 $(ro '{.status.phase}')"; fi
+weights_full() { [[ "$(route_weight "$APP")/$(route_weight "$APP-canary")" == "100/0" ]]; }
+if wait_for 120 weights_full; then pass "100% 승격: HTTPRoute 100/0, stable 이 새 리비전"; else fail "승격 뒤 weight $(route_weight "$APP")/$(route_weight "$APP-canary")"; fi
+host_serves "운영 주소가 카나리 리비전" "$APP_HOST" "$(rev r2)"
+check_app "카나리 완료" "$LAST_SHA" Healthy || true
+probe_stop_check "카나리 정지·진행·승격"
+
+# ================================================================ 6. 중단
+log "== 7. 중단 (abort) 과 Git 되돌리기"
+set_marker "$(rev r3)"
+git_push "카나리 새 리비전 r3 (중단 대상)"
+if wait_for "$ROLL_WAIT_SEC" paused_at 20; then pass "r3 카나리 20% 정지"; else fail "r3 정지 아님 ($(ro '{.status.phase}'))"; fi
+r3_sha="$LAST_SHA"
+expect "액션 계정 abort (중단)" "200" "$(rollout_action action abort)"
+aborted() { [[ "$(ro '{.status.abort}')" == "true" && "$(ro '{.status.phase}')" == "Degraded" ]]; }
+if wait_for "$ROLL_WAIT_SEC" aborted; then pass "중단: Rollout abort, Degraded"; else fail "중단 상태 abort=$(ro '{.status.abort}') phase=$(ro '{.status.phase}')"; fi
+weights_back() { [[ "$(route_weight "$APP")/$(route_weight "$APP-canary")" == "100/0" ]]; }
+if wait_for 120 weights_back; then pass "중단 뒤 HTTPRoute 100/0"; else fail "중단 뒤 weight $(route_weight "$APP")/$(route_weight "$APP-canary")"; fi
+check_app "중단" "$r3_sha" Degraded || true
+expect "중단 뒤 20건 모두 stable(r2)" "20" "$(sample_count "$APP_HOST" 20 "$(rev r2)")"
+git -C "$WORK/gitops" -c user.name=telos-verify -c user.email=verify@telos.invalid revert --no-edit HEAD >/dev/null
+git -C "$WORK/gitops" push -q origin "$BRANCH" || die "revert push 실패"
+LAST_SHA="$(git -C "$WORK/gitops" rev-parse HEAD)"
+log "     커밋 ${LAST_SHA:0:12}: Git 되돌리기 (r3 revert)"
+check_app "Git 되돌리기" "$LAST_SHA" Healthy || true
+if ro_phase_is Healthy && [[ "$(ro '{.status.abort}')" != "true" ]]; then pass "되돌리기 뒤 Rollout Healthy, 중단 해제"; else fail "되돌리기 뒤 $(ro '{.status.phase}') abort=$(ro '{.status.abort}')"; fi
+
+# ================================================================ 7. 카나리 → 롤링
+log "== 8. 카나리 → 롤링 (두 단계)"
+detach_to_rolling Canary
+if exists services "$APP-canary"; then fail "canary Service 가 남음"; else pass "canary Service 정리됨"; fi
+expect "롤링 HTTPRoute backendRef 하나" "1" "$(kctl "$CTX_TARGET" -n "$APP_NS" get httproutes.gateway.networking.k8s.io "$APP" -o json 2>/dev/null | jq -r '.spec.rules[0].backendRefs | length' 2>/dev/null || true)"
+expect "롤링 복귀 뒤 응답 r2" "$(rev r2)" "$(version_of "$APP_HOST")"
+finish
