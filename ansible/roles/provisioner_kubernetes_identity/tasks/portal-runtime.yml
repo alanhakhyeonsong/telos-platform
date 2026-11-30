@@ -23,6 +23,9 @@
           - { apiGroups: [""], resources: [pods, pods/log, events], verbs: [get, list, watch] }
           - { apiGroups: [events.k8s.io], resources: [events], verbs: [get, list, watch] }
           - { apiGroups: [apps], resources: [deployments, replicasets], verbs: [get, list, watch] }
+          # 점진 배포 (ADR 0035, design.md §4.5): 블루그린 전환 전 쿼터 여유 경고(전환 동안 Pod 가 두 배), Rollout 레플리카·requests 조회
+          - { apiGroups: [""], resources: [resourcequotas], verbs: [get, list] }
+          - { apiGroups: [argoproj.io], resources: [rollouts], verbs: [get, list, watch] }
 
 # Management 에 배포한 포털(5-5 P7)이 이 클러스터를 읽는 자격 증명. 포털은 스토어 openbao-portal 로 받는다
 - name: "포털 런타임 조회 kubeconfig: {{ provisioner_kubernetes_identity_cluster.id }}"
