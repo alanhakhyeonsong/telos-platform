@@ -149,6 +149,7 @@ tool_token() { # 이름 KV경로 → $WORK/<이름>.hdr
 tool_token ci-read platform/portal/ci-engine/read
 tool_token ci-run platform/portal/ci-engine/run
 tool_token cd-read platform/portal/gitops-cd/read
+tool_token cd-action platform/portal/gitops-cd/action
 
 # ---------------------------------------------------------------- Jenkins (JWT Auth Filter)
 log "== Jenkins: 조회·실행 분리"
@@ -191,6 +192,27 @@ expect "조회 계정 sync 거부" "403" \
 expect "조회 계정 삭제 거부" "403" \
   "$(code -X DELETE -H @"$WORK/cd-read.hdr" -H 'Content-Type: application/json' "$AC/api/v1/applications/$app?cascade=false")"
 expect "다른 aud 토큰 거부" "401" "$(code -H @"$WORK/ci-read.hdr" "$AC/api/v1/applications")"
+
+# 액션 계정 (ADR 0035): 테넌트 프로젝트 앱의 Rollout 액션(resume·promote-full·abort)과 조회만. 권한 판정은 리소스 조회보다 먼저라,
+# 없는 Rollout 이름으로 부르면 허용이면 403 이 아닌 오류(리소스 없음), 거부면 403 이다. 실제 Rollout 을 움직이지 않는다
+log "== Argo CD: 액션 계정 (Rollout 액션만)"
+ns="app-$TENANT-sample-app"
+rq() { printf 'namespace=%s&resourceName=telos-verify-none&version=v1alpha1&kind=Rollout&group=argoproj.io' "$ns"; }
+act() { code -X POST -H @"$WORK/cd-action.hdr" -H 'Content-Type: application/json' -d "\"$2\"" "$AC/api/v1/applications/$1/resource/actions?$(rq)"; }
+expect "액션 계정 테넌트 앱 조회" "200" "$(code -H @"$WORK/cd-action.hdr" "$AC/api/v1/applications/$app")"
+for a in resume promote-full abort; do
+  rc="$(act "$app" "$a")"
+  if [[ "$rc" != "403" && "$rc" != "401" && -n "$rc" ]]; then pass "액션 계정 Rollout $a 권한 통과 ($rc, 리소스 없음)"; else fail "액션 계정 Rollout $a 권한 통과 ($rc)"; fi
+done
+expect "액션 계정 Rollout 다른 액션(restart) 거부" "403" "$(act "$app" restart)"
+expect "액션 계정 Deployment restart 거부" "403" \
+  "$(code -X POST -H @"$WORK/cd-action.hdr" -H 'Content-Type: application/json' -d '"restart"' \
+     "$AC/api/v1/applications/$app/resource/actions?namespace=$ns&resourceName=sample-app&version=v1&kind=Deployment&group=apps")"
+expect "액션 계정 sync 거부" "403" \
+  "$(code -X POST -H @"$WORK/cd-action.hdr" -H 'Content-Type: application/json' -d '{"dryRun":true}' "$AC/api/v1/applications/$app/sync")"
+expect "액션 계정 플랫폼 앱(argocd) Rollout 액션 거부" "403" "$(act argocd resume)"
+expect "조회 계정 Rollout 액션 거부" "403" \
+  "$(code -X POST -H @"$WORK/cd-read.hdr" -H 'Content-Type: application/json' -d '"resume"' "$AC/api/v1/applications/$app/resource/actions?$(rq)")"
 
 # ---------------------------------------------------------------- Harbor
 log "== Harbor: 조회 robot"

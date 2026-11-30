@@ -38,6 +38,7 @@
 | [0032](0032-portal-platform-catalog-pull-requests.md) | 포털은 플랫폼 카탈로그(telos-gitops)에 팀 등록 PR 만 연다. 포털 App 설치, `portal/*` 브랜치, 병합은 사람 | 채택 |
 | [0033](0033-in-cluster-provisioner-identity.md) | 프로비저너는 Management 에서 별도 워크로드로 돌고, 신원은 자기 SA 토큰에서 시작한다 | 채택 |
 | [0034](0034-target-addon-drift-detection.md) | 대상 클러스터 애드온 드리프트는 managedFields 로 읽기 전용 점검하고, 복구는 사람이 플래그로 한다 | 채택 |
+| [0035](0035-progressive-delivery-with-argo-rollouts.md) | 점진 배포(카나리·블루그린)는 Argo Rollouts 와 Gateway API 플러그인으로 하고, 표준 앱 차트의 전략 값 하나로 고른다 | 채택 |
 
 ## 형식
 

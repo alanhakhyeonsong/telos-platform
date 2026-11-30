@@ -1,0 +1,71 @@
+# 0035. 점진 배포(카나리·블루그린)는 Argo Rollouts 와 Gateway API 플러그인으로 하고, 표준 앱 차트의 전략 값 하나로 고른다
+
+- 상태: 채택 (2026-11-30 사용자 결정: Alpha 에 구축하고 포털 기능으로 제공. 계획 `docs/plans/portal-progressive-delivery/`. 구축 전이라 플랫폼·차트·포털 구현과 Alpha 실측은 계획 P1~P5)
+- 날짜: 2026-11-30
+- 관계: ADR 0009(역할과 구현체), ADR 0010(Gateway API, Envoy Gateway), ADR 0014(표준 앱 차트 계약), ADR 0029·0030(관측 경로), ADR 0034(대상 클러스터 애드온 드리프트). design.md §4.5, §8.2 "서비스 메시" 행
+
+## 배경
+
+- 지금 사용자 앱은 Deployment 롤링 업데이트로 배포된다(`workload.strategy`: `RollingUpdate`·`Recreate`). 새 버전의 결함은 전체 트래픽이 넘어간 뒤에 드러나고, 되돌리기는 Git revert 다(§4.4).
+- 플랫폼 전제는 SaaS IDP 이고, 점진 배포는 IDP 가 흔히 제공하는 기능이다. 사용자가 포털 기능으로 제공하기로 정했다(2026-11-30).
+- §8.2 는 "카나리만 필요하면 Argo Rollouts 를 먼저 검토한다"고 적어 두었고, 외부 노출을 Gateway API(HTTPRoute)로 고른 것도 메시 없이 트래픽 비율을 나누기 위한 대비였다(ADR 0010).
+- Alpha 는 노드 1대지만 표준 앱 차트의 레플리카 기본값이 2라 비율 분배가 성립한다. 레플리카 1인 앱도 Gateway API 라우터가 비율을 나누므로 카나리는 동작한다(Pod 수 근사가 아니다).
+
+## 결정
+
+| 항목 | 내용 |
+|---|---|
+| 역할·구현체 | 역할 `progressive-delivery`, 구현체 `argo-rollouts`(ADR 0009). 트래픽 분배는 Argo Rollouts Gateway API 플러그인이 HTTPRoute `backendRefs` weight 를 바꿔서 한다 |
+| 설치 | 대상 클러스터 애드온이다. `make configure`(Ansible)가 helm 으로 네임스페이스 `telos-argo-rollouts` 에 클러스터 범위로 넣고(기본 admin·edit·view 역할 합치기 끔, uninstall 때 CRD 유지) ADR 0034 드리프트 점검 목록에 더한다. 플러그인은 GitHub 릴리스 주소와 `sha256` 을 고정한다(바뀐 바이너리는 거부). 내부 미러는 Beta·Prod 등록 때 정한다 |
+| 사용자 계약 | 기존 `workload.strategy` 문자열에 `BlueGreen`·`Canary` 를 더한다. 세부는 `workload.progressive.{preset, manualGate}` 이고 단계는 프리셋 이름으로만 받는다. 자유 입력은 받지 않는다(ADR 0014). 기존 값과 호환되므로 차트 minor 상승이다. `service` 유형만 고를 수 있다 |
+| 렌더링 | `RollingUpdate`·`Recreate` 는 지금처럼 Deployment. 나머지는 Rollout. 카나리는 기존 Service(`<app>`)를 stable 로, `<app>-canary` 를 더한다(HTTPRoute 백엔드 이름이 바뀌지 않는다). 블루그린은 기존 Service 를 active 로, `<app>-preview` 와 미리보기 HTTPRoute `<app>-preview.<tenant>.<appsDomain>` 을 더한다(테넌트 와일드카드 리스너·인증서 안) |
+| 포털이 쓰는 값 | 포털은 앱 공통 `apps/<app>/values-strategy.yaml`(포털 전용 파일)에만 쓴다. 테넌트 ApplicationSet valueFiles 순서는 차트 기본 → `values.yaml` → `values-strategy.yaml` → `envs/<id>/values.yaml` → `values-image.yaml` |
+| 전환 (롤링 → 점진) | 한 번에 바꾼다. 테넌트 ApplicationSet 의 `PruneLast=true` 가 동기화 대상 전체가 Healthy 가 된 뒤 Deployment 를 지운다 (실측 7). `workloadRef` 는 쓰지 않는다 |
+| 전환 (점진 → 롤링) | 두 단계로 바꾼다. 1단계는 Rollout 에서 Service 참조와 트래픽 라우팅을 뺀 과도 상태(`workload.progressive.detach: true`), 그 Application 이 Synced·Healthy 이고 Service selector 에 `rollouts-pod-template-hash` 가 없어지면 2단계로 `RollingUpdate`. 한 번에 바꾸면 Rollout Pod 가 내려간 뒤 해시 selector 가 남아 약 2초 엔드포인트가 0개다 (실측 8·9) |
+| 분석 | 이번 범위 밖이다. 프리셋은 수동 정지만 둔다. 자동 판정(플랫폼 소유 `ClusterAnalysisTemplate`, 테넌트는 이름으로만 선택)은 별도 계획으로 한다 |
+| 사람 승인 | 포털이 Argo CD API resource action(`resume`, `promote-full`, `abort`)을 호출한다. 호출 계정은 Keycloak 서비스 계정 `telos-portal-cd-action` 이고 Argo CD 역할은 `applications, get` 과 `applications, action/argoproj.io/Rollout/{resume,promote-full,abort}` 를 `tenant-*/*` 에만 준다(조회 계정과 분리, 플랫폼 프로젝트 제외). 상태 조회는 기존 조회 계정(`applications get`)으로 리소스 API 를 읽는다 (실측 10) |
+| 권한 | `deploy:Advance`(진행·완전 승격): developer 는 Alpha·Beta, release-manager 는 모든 환경. `deploy:Abort`(중단): developer 이상 모든 대상 환경. `app:Configure`(전략 변경): developer 는 Alpha, release-manager 는 모든 환경. `deploy:Promote` 는 환경 승격(같은 digest PR) 의미로 그대로 둔다 |
+| 중단과 롤백 | `abort` 는 트래픽을 stable 로 되돌리는 조치일 뿐 롤백이 아니다. 포털은 중단 뒤 같은 화면에서 기존 롤백(`deploy:Rollback`, Git revert)을 제안하고 자동으로 revert 하지 않는다. 단일 원본 원칙(롤백은 Git revert 로만, §2.3)을 지킨다 |
+| GitOps 정합 | 셋을 같은 배포 묶음으로 넣는다. ①② 는 테넌트 ApplicationSet `templatePatch` 로 차트 0.5.0 이상 앱에만 건다(기존 0.4.0 앱에는 ③ 이 없다). 하나라도 빠지면 트래픽 분배가 조용히 깨진다 (실측 1~4). ① 테넌트 ApplicationSet `ignoreDifferences`: HTTPRoute `jqPathExpressions: [.spec.rules[].backendRefs[].weight]`. ② 같은 템플릿 `syncOptions` 에 `RespectIgnoreDifferences=true`. ③ 차트가 HTTPRoute 의 API 서버 기본값(`backendRefs[].group: ""`, `kind: Service`, `matches`)을 모두 명시하고, 카나리일 때 두 backendRef 에 `weight` 를 렌더링한다. Service selector 해시 라벨은 예외가 필요 없다 (실측 5) |
+| 배포 확인 | 포털 배포 기록 상태는 늘리지 않는다. 일시정지(Argo CD health Suspended)와 진행 중(Progressing)은 기존 "진행 중", 중단(Degraded)은 `DEGRADED` 로 기존 상태 기계에서 떨어진다. 배포 기록 상세에 Rollout 상태(단계, 비율, 미리보기 주소)를 붙이고, Rollout 의 비율과 HTTPRoute weight 가 다르면 경고한다 |
+| 정책 | AppProject `tenant-<tenant>` 의 kind 허용 목록에 `argoproj.io/Rollout` 만 더하고, Argo CD 배포 계정 ClusterRole 에 rollouts 쓰기를 더한다. AnalysisTemplate·AnalysisRun 은 허용하지 않는다. Kyverno 규칙은 Pod 기준 매칭인지 점검한다 |
+
+## 실측 (2026-11-30, nhncloud)
+
+Argo CD v3.6.1(클라이언트측 diff 기본값), Argo Rollouts v1.10.2(차트 2.43.12, `--namespaced`), Gateway API 플러그인 v0.18.0. 시험은 mgmt-kr1 임시 네임스페이스 `telos-verify-rollouts` 와 telos-gitops 임시 브랜치로 했고, 끝난 뒤 CRD·네임스페이스·브랜치를 모두 지웠다. alpha-kr1 이 아니라 mgmt-kr1 에서 한 이유는 Argo CD 의 alpha-kr1 등록이 앱 네임스페이스로 한정돼 있기 때문이다. diff·동기화 판정은 Argo CD 컨트롤러가 하므로 대상 클러스터와 무관하다.
+
+| # | 조건 | 결과 |
+|---|---|---|
+| 1 | 예외 없음, canary 30% 단계 | 플러그인이 weight 를 70/30 으로 바꾸고 1초 뒤 selfHeal 이 100/0 으로 되돌렸다(관리자 `argocd-controller`). 플러그인은 일시정지 중 다시 patch 하지 않고 "Desired weight 30 verified" 를 남겼다. Rollout 은 30% 라고 보지만 실제 트래픽은 0% 다 |
+| 2 | ①만 | 새 canary 는 70/30 을 유지하고 Synced 다. 일시정지 중 무관한 Git 변경으로 동기화가 일어나자 HTTPRoute 를 Git 값으로 다시 적용해 100/0 이 됐는데 상태는 Synced 였다 |
+| 3 | ①+② | 동기화가 live weight 를 보존하지만, live 의 기본값(`group`, `kind`, `matches`)까지 last-applied 에 들어가 Git 매니페스트와 계속 달라졌다. HTTPRoute 가 OutOfSync 로 남고 자동 동기화가 "unchanged" 적용을 되풀이했다 |
+| 4 | ①+②+③ | Synced. 일시정지 중 무관한 동기화에도 70/30 유지 |
+| 5 | blueGreen selector 해시 | preview 전환·승격 뒤에도 Service 는 Synced, 되돌림 없음 (클라이언트측 3방향 diff 가 Git 에 없는 map 키를 무시한다) |
+| 6 | 승격·중단 | `status.pauseConditions` 제거(Argo CD `resume` 액션과 같은 변경)로 canary 100/0·stable selector 새 해시, blueGreen active 전환. `status.abort` 로 100/0 복귀, Rollout `Degraded`, Application `Synced/Degraded` |
+| 7 | Deployment → Rollout 한 번에 (`PruneLast=true`, 레플리카 2, 0.1초 간격 요청) | 요청 실패 0. Rollout Healthy 와 Service selector 해시 주입 뒤 Deployment 가 지워졌다. `PruneLast` 는 동기화 대상 전체가 Healthy 가 되기를 기다린다: Gateway 에 붙지 않은 HTTPRoute 가 있으면 "waiting for healthy state of HTTPRoute" 로 Deployment 정리가 멈춘다(실제 앱 라우트는 Gateway 에 붙는다) |
+| 8 | Rollout → Deployment 한 번에 | 약 2초 동안 요청 4건 실패(연결 실패). Rollout 이 지워져 Pod 가 내려간 뒤 컨트롤러가 Service 의 해시 selector 를 거두기까지 엔드포인트가 0개였다 |
+| 9 | Rollout → Service 참조 제거 → Deployment (두 단계) | 요청 실패 0. 1단계 동기화 직후 컨트롤러가 해시 selector 를 거뒀고, 2단계에서 Deployment Pod 가 바로 엔드포인트에 들어갔다 |
+| 10 | 포털 조회 계정(`telos-portal-cd-read`)으로 Argo CD API | 앱 조회, 리소스 live manifest(`/resource`), resource-tree, 액션 목록 조회 200. 액션 실행 403(`permission denied`). 토큰 없음 401 |
+
+남은 미검증: 포털 액션 계정으로 resource action 을 부르는 경로, 일시정지 중 Application health `Suspended` 표시, Envoy Gateway 의 실제 트래픽 분배, alpha-kr1 의 `telos-tenant-image-source`·Kyverno 정책이 Rollout 이 만든 ReplicaSet·Pod 에 그대로 적용되는지. 계획 P5 에서 alpha-kr1 로 확인한다.
+
+## 검토한 대안
+
+| 대안 | 채택하지 않은 이유 |
+|---|---|
+| Flagger (Gateway API) | Deployment 를 유지해 차트 변경이 적다. 대신 `-primary` Deployment 를 복제해 Argo CD 가 보는 상태와 실제 트래픽 대상이 어긋나고, 포털이 쓸 Argo CD resource action 이 없다 |
+| Git 커밋으로 weight 조정 (컨트롤러 없음) | 새 구성요소가 없고 완전히 GitOps 다. 앱마다 Deployment 두 벌이 필요하고 자동 중단이 없으며, 단계마다 커밋이 쌓인다 |
+| Istio ambient + Rollouts | 헤더 기반 라우팅과 mTLS 를 함께 얻는다. 메시 도입 조건(§8.2)이 아직 없다. 메시를 도입하면 트래픽 라우터만 바꾸고 차트 계약은 유지한다 |
+| 레플리카 수 기반 카나리 (트래픽 라우터 없음) | 플러그인과 diff 예외가 필요 없다. 비율이 Pod 수로만 근사된다 |
+| `workload.strategy` 를 객체(`kind`)로 바꾸기 | 기존 앱 값이 깨져 major 상승이 필요하다 |
+| `workloadRef` 로 Deployment 넘겨받기 | 차트가 두 벌 상태를 오래 갖는다. `PruneLast` 로 공백 없이 바뀌었다(실측 7) |
+| 배포 기록 상태 추가(PROGRESSING·PAUSED·ABORTED) | 기존 상태 기계로 맞게 떨어지고, 상태를 늘리면 저장소 스키마·필터·화면을 모두 바꿔야 한다 |
+| 포털이 사람이 고치는 `values.yaml` 수정 | YAML 주석·서식을 깨고 사람 변경과 충돌한다 |
+| 중단과 함께 자동 revert | Alpha 롤백은 즉시 커밋이라 실수 영향이 크다 |
+| 테넌트가 AnalysisTemplate 을 직접 작성 | 임의 PromQL·Job 실행 통로가 되어 ADR 0014 의 원시 매니페스트 금지와 충돌한다 |
+
+## 결과
+
+- 얻는 것: 새 버전을 일부 트래픽이나 미리보기 주소에서 먼저 확인하고, 문제가 보이면 포털에서 바로 stable 로 돌린다. 사용자는 값 하나만 고르고, 진행과 중단은 포털에서 한다. 포털에 클러스터 자격 증명이 새로 생기지 않는다.
+- 잃는 것: 대상 클러스터 애드온이 하나 늘고, 차트·AppProject·ApplicationSet·Argo CD RBAC·포털을 함께 고쳐야 한다. 블루그린은 전환하는 동안 Pod 가 두 배라 ResourceQuota 여유가 필요하다. Rollouts 컨트롤러가 HTTPRoute weight 와 Service selector 를 바꾸므로 Git 과 클러스터가 일부 필드에서 의도적으로 다르다. `RespectIgnoreDifferences` 는 Application 전체 옵션이라 앞으로 더하는 `ignoreDifferences` 도 "무시 필드는 live 값 유지" 로 동작한다. 점진 → 롤링 전환은 두 커밋이 필요하다.
+- 다시 검토할 조건: 서비스 메시를 도입할 때(트래픽 라우터 교체), Argo CD 를 서버측 diff 로 바꿀 때(③ 이 필요 없어질 수 있다), Argo CD 를 다른 GitOps 도구로 바꿀 때(Flagger 재검토), Gateway API 표준에 점진 배포 기능이 들어올 때.

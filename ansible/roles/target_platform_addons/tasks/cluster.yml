@@ -351,6 +351,69 @@
 # SBOM 검증 telos-sbom-<t>, Gateway 리스너·인증서)는 프로비저너가 만든다 (5-4 P7 A안, design.md §3.14.1).
 # 검증 동작(Deny·Audit)은 프로비저너 설정 imageVerifyAction·sbomVerifyAction 이다 (defaults 주석)
 
+# 점진 배포 컨트롤러 (ADR 0035, design.md §4.5). 클러스터 범위 설치: 앱 네임스페이스가 테넌트마다 늘어난다.
+# 차트 ClusterRole 이 Rollout·ReplicaSet·Service·HTTPRoute(get·list·watch·update)를 가진다. 플러그인 주소와 sha256 은 defaults 한 곳에 둔다
+- name: "점진 배포 설치 여부: {{ target.id }}"
+  ansible.builtin.set_fact:
+    target_platform_addons_argo_rollouts_enabled: >-
+      {{ 'progressive-delivery=argo-rollouts' in telos_enabled_capabilities
+         and (telos_gitops_dir ~ '/clusters/' ~ target.id ~ '/platform/argo-rollouts') is directory }}
+
+- name: "점진 배포 네임스페이스: {{ target.id }}"
+  kubernetes.core.k8s:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Namespace
+      metadata:
+        name: telos-argo-rollouts
+        labels:
+          telos.io/tenant: platform
+          telos.io/purpose: platform-tool
+          telos.io/capability: progressive-delivery
+  when: target_platform_addons_argo_rollouts_enabled | bool
+
+- name: "점진 배포 플러그인 values: {{ target.id }}"
+  ansible.builtin.copy:
+    dest: "{{ telos_state_dir }}/argo-rollouts-plugin-values-{{ target.id }}.yaml"
+    mode: "0600"
+    content: "{{ {'controller': {'trafficRouterPlugins': [target_platform_addons_argo_rollouts_plugin]}} | to_nice_yaml }}"
+  when: target_platform_addons_argo_rollouts_enabled | bool
+
+- name: "Argo Rollouts: {{ target.id }}"
+  kubernetes.core.helm:
+    kubeconfig: "{{ telos_kubeconfig }}"
+    context: "{{ target.context }}"
+    name: argo-rollouts
+    chart_ref: argo-rollouts
+    chart_repo_url: https://argoproj.github.io/argo-helm
+    chart_version: "{{ target_platform_addons_argo_rollouts_chart_version }}"
+    release_namespace: telos-argo-rollouts
+    values_files:
+      - "{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/argo-rollouts/values.yaml"
+      - "{{ telos_state_dir }}/argo-rollouts-plugin-values-{{ target.id }}.yaml"
+    wait: true
+    timeout: 10m
+  when: target_platform_addons_argo_rollouts_enabled | bool
+
+- name: "Argo Rollouts 되돌리기 (ADDON_RECONCILE): {{ target.id }}"
+  ansible.builtin.include_tasks: helm-reconcile.yml
+  vars:
+    target_platform_addons_release:
+      name: argo-rollouts
+      chart: argo-rollouts
+      version: "{{ target_platform_addons_argo_rollouts_chart_version }}"
+      namespace: telos-argo-rollouts
+      repo: https://argoproj.github.io/argo-helm
+      values:
+        - "{{ telos_gitops_dir }}/clusters/{{ target.id }}/platform/argo-rollouts/values.yaml"
+        - "{{ telos_state_dir }}/argo-rollouts-plugin-values-{{ target.id }}.yaml"
+  when:
+    - target_platform_addons_reconcile | bool
+    - target_platform_addons_argo_rollouts_enabled | bool
+
 - name: "관측 수집기: {{ target.id }}"
   ansible.builtin.include_tasks: observability.yml
   when:

@@ -16,6 +16,7 @@ identity_keycloak_baseline_machine_groups:
   - telos-portal-ci-read
   - telos-portal-ci-run
   - telos-portal-cd-read
+  - telos-portal-cd-action
 # 시스템 그룹 = 운영자 + 기계. 이 역할이 만들고, 프로비저너는 관리하지 못한다 (FGAP v2 NEGATIVE 정책)
 identity_keycloak_baseline_system_groups: "{{ identity_keycloak_baseline_groups + identity_keycloak_baseline_machine_groups }}"
 
@@ -26,6 +27,8 @@ identity_keycloak_baseline_portal_tool_clients:
   - { clientId: telos-portal-ci-read, group: telos-portal-ci-read, audience: jenkins-api }
   - { clientId: telos-portal-ci-run, group: telos-portal-ci-run, audience: jenkins-api }
   - { clientId: telos-portal-cd-read, group: telos-portal-cd-read, audience: argocd-api }
+  # 점진 배포 진행·중단 (ADR 0035). Argo CD 역할은 Rollout 액션 resume·promote-full·abort 를 테넌트 프로젝트에만 (조회 계정과 분리)
+  - { clientId: telos-portal-cd-action, group: telos-portal-cd-action, audience: argocd-api }
 
 # 토큰·세션 수명 (design.md §3.13.2: access 10분, 세션 8시간)
 identity_keycloak_baseline_access_token_lifespan: 600

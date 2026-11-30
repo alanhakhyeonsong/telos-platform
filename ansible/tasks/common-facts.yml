@@ -208,7 +208,7 @@
     telos_portal_kc_secret_created: >-
       {{ lookup('ansible.builtin.password', telos_state_dir ~ '/secrets/keycloak-client-' ~ item,
                 length=40, chars=['ascii_letters', 'digits']) | length > 0 }}
-  loop: [telos-portal-ci-read, telos-portal-ci-run, telos-portal-cd-read]
+  loop: [telos-portal-ci-read, telos-portal-ci-run, telos-portal-cd-read, telos-portal-cd-action]
   when: telos_capabilities['identity'].enabled | default(false)
   no_log: true
 
@@ -216,5 +216,5 @@
   ansible.builtin.file:
     path: "{{ telos_state_dir }}/secrets/keycloak-client-{{ item }}"
     mode: "0600"
-  loop: [telos-portal-ci-read, telos-portal-ci-run, telos-portal-cd-read]
+  loop: [telos-portal-ci-read, telos-portal-ci-run, telos-portal-cd-read, telos-portal-cd-action]
   when: telos_capabilities['identity'].enabled | default(false)

@@ -9,6 +9,15 @@ target_platform_addons_external_secrets_chart_version: 2.14.0
 target_platform_addons_alloy_chart_version: 1.15.0
 target_platform_addons_kube_state_metrics_chart_version: 9.0.0
 target_platform_addons_node_exporter_chart_version: 5.0.0
+# 점진 배포 (ADR 0035, design.md §4.5). 역할 progressive-delivery=argo-rollouts 가 켜진 대상에만 넣는다.
+# 차트 2.43.12 = Argo Rollouts v1.10.2 (2026-11-30 mgmt-kr1 임시 환경 실측 버전)
+target_platform_addons_argo_rollouts_chart_version: 2.43.12
+# Gateway API 트래픽 라우터 플러그인. 컨트롤러가 시작할 때 이 주소에서 받고 sha256 이 다르면 거부한다.
+# 값은 릴리스 자산 digest(GitHub API)와 내려받아 계산한 값이 같음을 확인했다 (2026-11-30). 내부 미러는 Beta·Prod 등록 때 정한다
+target_platform_addons_argo_rollouts_plugin:
+  name: argoproj-labs/gatewayAPI
+  location: https://github.com/argoproj-labs/rollouts-plugin-trafficrouter-gatewayapi/releases/download/v0.18.0/gatewayapi-plugin-linux-amd64
+  sha256: b18ffefd53416f3c630d655e938fdf5b5b38bbf724326e20a124556bb134720d
 
 # ---------------------------------------------------------------- 애드온 드리프트 점검 (계획 infra-solver-backup-drift D, design.md §6.4)
 # 대상 클러스터 CronJob 이 managedFields 로 "허용 목록 밖 관리자가 바꾼 필드" 와 "configure 때 있던 오브젝트의 삭제" 를 찾는다.
@@ -83,6 +92,7 @@ target_platform_addons_drift_allowed_managers:
   - external-secrets
   - kyverno*
   - kube-state-metrics
+  - argo-rollouts   # 컨트롤러가 자기 네임스페이스 ConfigMap 을 쓸 수 있다. 실제 이름은 P5 `make drift-check MODE=report` 로 맞춘다 (ADR 0035)
 # 특정 오브젝트·관리자 조합을 드리프트로 보지 않을 때 (resource, namespace, name, manager. 생략하면 *). 쓰면 이유를 주석으로 남긴다.
 # fields(필드 경로 패턴 목록)가 있으면 그 관리자가 가진 필드가 모두 패턴에 맞을 때만 무시한다
 target_platform_addons_drift_ignore:

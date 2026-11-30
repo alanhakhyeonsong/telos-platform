@@ -27,6 +27,8 @@
           - { apiGroups: [policy], resources: [poddisruptionbudgets], verbs: [create, update, patch, delete] }
           - { apiGroups: [external-secrets.io], resources: [externalsecrets], verbs: [create, update, patch, delete] }
           - { apiGroups: [monitoring.coreos.com], resources: [podmonitors], verbs: [create, update, patch, delete] }
+          # 점진 배포 (ADR 0035). Rollout 만. AnalysisTemplate·AnalysisRun 은 허용하지 않는다(AppProject 허용 목록과 같다)
+          - { apiGroups: [argoproj.io], resources: [rollouts], verbs: [create, update, patch, delete] }
 
 - name: "토큰 파일 확인: {{ target.id }}"
   ansible.builtin.stat:

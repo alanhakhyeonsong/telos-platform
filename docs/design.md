@@ -78,6 +78,7 @@
 | **[확정]** | 첫 대상 프로필은 **`nhncloud`**: NHN Cloud NKS 두 클러스터 `mgmt-kr1`·`alpha-kr1`, 도메인 `telos-srep.cloud`(DNS Plus). 사내 공유 프로젝트 안에서 `telos-` 접두사와 소유 경계로 분리하고, LB 는 Envoy Gateway Service 를 보고 CCM 이 만들며 TLS 는 Envoy 가 종단한다(§3.9, §6.1.1, [ADR 0024](adr/0024-nhncloud-target-profile.md)). 와일드카드 인증서는 직접 작성한 DNS Plus DNS-01 솔버로 발급하고 솔버를 격리한다([ADR 0025](adr/0025-dns01-solver-for-dnsplus.md)). |
 | **[확정]** | 로그·트레이스·메트릭 보관 주기는 **30일**이다(§6.5). 감사 기록은 이 정책과 분리한다. |
 | **[확정]** | 클러스터 안 도구와 사용자 앱의 배포 정의는 **Helm 차트 + Git의 values** 로 둔다. 플랫폼 도구는 upstream 차트, 사용자 앱은 Telos 표준 앱 차트를 쓴다(§3.5, [ADR 0004](adr/0004-helm-as-default-packaging.md)). |
+| **[확정]** | 점진 배포(블루그린·카나리)는 **Argo Rollouts + Gateway API 플러그인**이다. 표준 앱 차트 `workload.strategy` 값 하나로 고르고, 포털이 진행·중단을 Argo CD resource action 으로 한다. 롤백은 그대로 Git revert 다(§4.5, [ADR 0035](adr/0035-progressive-delivery-with-argo-rollouts.md)). |
 | **[제안]** | 참조 VM 구성(§3.9), 단일 Jenkins Controller, BuildKit rootless, Kyverno 이미지 검증, ESO, 정책 기반 인가 모델(§3.13.4), 관측 스택 Prometheus·Grafana·Loki·Alloy·Tempo·Alertmanager (§6.5, ADR 0029·0030). |
 | **[미결정]** | 호스트와 Kubernetes 배포판(`nhncloud` 프로필 밖의 환경), 운영자 kubectl 직접 접근 규칙(§3.13.6), Beta·Prod 승인 규칙·취약점 차단 수치와 RTO·RPO 수치(설계안 §3.17, 클러스터 확보 전까지 구축 보류), 서비스 메시(Istio) 도입 여부(§8.2). |
 
@@ -1000,6 +1001,9 @@ policies: ["team-developer"]
 | 빌드 실행·중단 | `build:Run`, `build:Cancel` | 환경과 무관 (`mgmt` TRN) | 같음 |
 | 롤백 | `deploy:Rollback` | 즉시 revert 커밋. 버튼 문구 "이전 정상 버전으로 되돌리기" | revert PR 생성까지. 병합은 보호 브랜치 승인자. 버튼 문구 "롤백 PR 만들기" |
 | 승격 | `deploy:Promote` (대상 환경 TRN) | 해당 없음 (Alpha 는 CI 게시가 반영) | 같은 digest 승격 PR 생성 |
+| 배포 전략 | `app:Configure` | `values-strategy.yaml` 즉시 커밋 (§4.5) | PR 생성까지 |
+| 다음 단계·끝까지 진행·전환 | `deploy:Advance` | Argo CD 액션(`resume`, `promote-full`) | 같음. Prod 는 `release-manager` 이상 |
+| 중단 | `deploy:Abort` | Argo CD 액션(`abort`), 뒤이어 롤백 제안 | 같음 |
 | 런타임 로그 | `runtime:ReadLogs` | 팀 앱 네임스페이스 최근 로그 | 같음. Prod 로그를 막을지는 팀 정책에서 Deny 로 정한다 |
 
 - 버튼은 같은 화면이라도 환경 행마다 판정한다. 예: `developer` 는 Alpha·Beta 롤백 버튼이 켜지고 Prod 롤백 버튼은 꺼진다(Prod Allow 없음).
@@ -1013,6 +1017,9 @@ policies: ["team-developer"]
 | `build:Run`, `build:Cancel` | 아니오 | 허용 | 허용 | 허용 | 아니오 |
 | `deploy:Rollback` | 아니오 | Alpha·Beta 허용, Prod 없음 | Alpha·Beta·Prod·Management 허용 (Beta·Prod 는 PR 까지, Management 는 platform 테넌트만 배포된다) | `release-manager` 와 같음 | 아니오 |
 | `deploy:Promote` | 아니오 | 아니오 | 허용 (PR 까지) | 허용 (PR 까지) | 아니오 |
+| `deploy:Advance` (§4.5) | 아니오 | Alpha·Beta 허용 | 모든 대상 환경 | `release-manager` 와 같음 | 아니오 |
+| `deploy:Abort` (§4.5) | 아니오 | 모든 대상 환경 | 모든 대상 환경 | 모든 대상 환경 | 아니오 |
+| `app:Configure` (§4.5) | 아니오 | Alpha 허용 | 모든 대상 환경 (Beta·Prod 는 PR 까지) | `release-manager` 와 같음 | 아니오 |
 | `runtime:ReadLogs` | 아니오 | 허용 | 허용 | 허용 | 아니오 |
 | `repo:Connect` | 아니오 | 아니오 | 아니오 | 허용 | 아니오 |
 | `iam:Read`, `console:Read` | 허용 | 허용 (계층) | 허용 (계층) | 허용 (계층) | 아니오 |
@@ -1678,6 +1685,7 @@ sequenceDiagram
 3. Terraform 에 `beta-kr1`(그리고 `prod-kr1`) 추가, 인벤토리에 `stage`·`environment` 기입, `make lint` 로 포털 환경 목록 대조.
 4. 테넌트 저장소 규칙 집합·CODEOWNERS(§3.17.2) 적용, 봇 직접 푸시 거부를 대조군과 함께 시험.
 5. 포털 승격 기능(백로그 §6.2) 구현, 승격 → 승인 → 동기화 시나리오를 verify 스크립트로 묶는다.
+6. 점진 배포(§4.5)는 Alpha 에 먼저 구축한다. Beta·Prod 를 등록할 때는 `deploy:Advance` 를 `release-manager` 이상만 갖는지, 플러그인 바이너리 내부 미러를 둘지 정한다.
 
 ## 4) 동작 흐름 (Flow)
 
@@ -1816,6 +1824,46 @@ trace:
   buildTag: main-20261116143012-4ddd7f4
   buildId: <CI 빌드 ID>
 ```
+
+### 4.5 점진 배포 (블루그린·카나리) [확정]
+
+근거는 [ADR 0035](adr/0035-progressive-delivery-with-argo-rollouts.md) (2026-11-30 채택, 실측 포함). 계획은 작업 공간 `docs/plans/portal-progressive-delivery/`. 구현과 alpha-kr1 실측은 계획 P1~P5 이고 그 전까지 이 절의 동작은 (라이브 미검증) 이다. 단, 아래 "GitOps 예외"·"전환"·"포털 계정" 은 2026-11-30 mgmt-kr1 임시 환경에서 실측했다.
+
+```mermaid
+sequenceDiagram
+    participant Dev as "개발자 (포털)"
+    participant Portal as "portal-api"
+    participant Repo as "테넌트 GitOps 저장소"
+    participant Argo as "Argo CD"
+    participant RO as "Argo Rollouts (alpha-kr1)"
+    participant Route as "HTTPRoute"
+    Dev->>Portal: "배포 전략: 카나리 (app:Configure)"
+    Portal->>Repo: "apps/app/values-strategy.yaml 커밋"
+    Note over Repo,Argo: "CI 게시가 새 digest 를 values-image.yaml 에 커밋"
+    Argo->>RO: "Rollout 동기화"
+    RO->>Route: "canary weight 20"
+    RO-->>Argo: "일시정지, health Suspended"
+    Portal->>Argo: "조회 계정: Rollout 단계·비율, HTTPRoute weight"
+    Dev->>Portal: "다음 단계 (deploy:Advance)"
+    Portal->>Argo: "액션 계정: resume"
+    RO->>Route: "50 → 100"
+    Argo-->>Portal: "Synced·Healthy, 배포 정상"
+    Note over Dev,Repo: "중단(deploy:Abort, abort 액션) 뒤에는 롤백(Git revert)을 제안한다"
+```
+
+| 항목 | 내용 |
+|---|---|
+| 사용자 값 | 표준 앱 차트 `workload.strategy: RollingUpdate(기본) \| Recreate \| BlueGreen \| Canary`, `workload.progressive.{preset, manualGate}`. 점진 전략은 `service` 유형만. 포털이 쓰는 파일은 `apps/<app>/values-strategy.yaml` 뿐이고, 사람이 `envs/<id>/values.yaml` 로 환경별로 덮을 수 있다 |
+| 렌더링 | 카나리: Rollout, 기존 Service `<app>`(stable), `<app>-canary`, HTTPRoute 두 backendRef. 블루그린: Rollout, 기존 Service(active), `<app>-preview`, 미리보기 HTTPRoute `<app>-preview.<tenant>.<appsDomain>` |
+| 구현체 | 역할 `progressive-delivery`, 구현체 `argo-rollouts` + Gateway API 플러그인(주소·sha256 고정). 대상 클러스터 애드온(`make configure`, 네임스페이스 `telos-argo-rollouts`, ADR 0034 점검 대상) |
+| GitOps 예외 | 셋 모두 필요하다(실측). ①② 는 테넌트 ApplicationSet `templatePatch` 가 차트 `telos-app` 0.5.0 이상 앱에만 건다(0.4.0 앱에 ② 를 걸면 ③ 이 없어 OutOfSync 가 계속된다. `semverCompare` 조건과 병합 동작은 2026-11-30 실측). ① 테넌트 ApplicationSet `ignoreDifferences`: HTTPRoute `.spec.rules[].backendRefs[].weight`. ② `syncOptions: RespectIgnoreDifferences=true`(없으면 다른 변경의 동기화가 weight 를 Git 값으로 덮고도 Synced 로 보인다). ③ 차트가 HTTPRoute 기본값(`group`, `kind`, `matches`)과 두 backendRef 의 `weight` 를 명시(없으면 ② 때문에 OutOfSync 가 계속된다). Service selector 해시 라벨은 예외 없이 Synced |
+| 전환 | 롤링 → 점진은 한 번에 바꾼다: `PruneLast=true` 가 Rollout 이 Healthy 가 된 뒤 Deployment 를 지운다(실측 실패 0). 점진 → 롤링은 두 단계다: 1단계 `workload.progressive.detach: true`(Rollout 에서 Service 참조·라우팅 제거), Synced·Healthy 이고 selector 해시가 사라지면 2단계 `RollingUpdate`. 한 번에 바꾸면 약 2초 엔드포인트가 0개다(실측). 포털이 두 단계를 차례로 커밋한다 |
+| 포털 계정 | 상태 조회는 기존 조회 계정(`applications get`)으로 리소스 API 를 읽는다(실측 200, 액션 403). 진행·전환·중단은 새 Keycloak 서비스 계정 `telos-portal-cd-action`, Argo CD 역할 `applications, action/argoproj.io/Rollout/{resume,promote-full,abort}, tenant-*/*` 만 |
+| 배포 기록 | 상태는 늘리지 않는다. 일시정지·진행 중은 기존 "진행 중", 중단(Degraded)은 `DEGRADED`, 완전 승격 뒤 Synced·Healthy 가 `DEPLOYED`. 상세에 Rollout 단계·비율·미리보기 주소를 붙이고, Rollout 비율과 HTTPRoute weight 가 다르면 경고한다 |
+| 롤백 | `abort` 는 트래픽 복귀일 뿐이다. 롤백은 그대로 Git revert(`deploy:Rollback`)이고, 포털은 중단 뒤 롤백을 제안만 한다(자동 revert 없음) |
+| 자원 | 블루그린은 전환하는 동안 Pod 가 두 배다. 쿼터가 부족하면 포털이 경고하고(차단 안 함), preview Pod 가 Pending 으로 보인다 |
+| 정책 | AppProject 허용 목록에 `argoproj.io/Rollout`, Argo CD 배포 계정 ClusterRole 에 rollouts 쓰기. AnalysisTemplate·AnalysisRun 은 허용하지 않는다 |
+| 범위 밖 | 자동 판정(AnalysisRun), 헤더 기반 라우팅, Management(포털 자신) 배포의 점진 배포 |
 
 ## 5) 예외/에러 처리
 
@@ -2205,4 +2253,4 @@ kubectl --context telos-<profile>-alpha -n app-<tenant>-<app> get pods \
 | 선택 역할의 구현체 | `package-repository`(Nexus 에디션 상한), `code-quality`(SonarQube 에디션) 채택 여부와 시점 (§3.16.4) |
 | 환경별 승인 | Beta·Prod 보호 브랜치 승인자, Prod 자동 동기화·prune 허용 여부. 기준은 배포 속도, 변경 감사, 장애 영향 범위. 적용안은 §3.17.2·§3.17.3 [제안], 클러스터 확보 때 확정 |
 | 동시 빌드·가용성 | 대표 프로젝트의 빌드 시간과 자원 피크로 동시 실행 한도 결정. Beta·Prod는 RTO·RPO 수치부터 정하고 제어 평면·워커·저장소 중복성을 산정. 출발 수치는 §3.17.7 [제안] |
-| 서비스 메시 (Istio) | 지금은 도입하지 않는다. 첫 워크로드가 상태 없는 서비스 하나이고, 서비스 간 통신 제한은 NetworkPolicy로 이미 집행된다(1단계 검증). 도입 조건: Beta·Prod 등록 시 서비스 간 mTLS 의무화나 트래픽 비율 카나리가 요구사항이 될 때. 도입한다면 대상 클러스터에만 ambient 모드로 넣고, Management(CI)에는 넣지 않는다(sidecar가 Agent Pod 종료를 막을 위험). 대비로 Ingress는 Gateway API 구현체로 고르고, 카나리만 필요하면 Argo Rollouts를 먼저 검토한다 |
+| 서비스 메시 (Istio) | 지금은 도입하지 않는다. 첫 워크로드가 상태 없는 서비스 하나이고, 서비스 간 통신 제한은 NetworkPolicy로 이미 집행된다(1단계 검증). 도입 조건: Beta·Prod 등록 시 서비스 간 mTLS 의무화나 트래픽 비율 카나리가 요구사항이 될 때. 도입한다면 대상 클러스터에만 ambient 모드로 넣고, Management(CI)에는 넣지 않는다(sidecar가 Agent Pod 종료를 막을 위험). 대비로 Ingress는 Gateway API 구현체로 고르고, 카나리만 필요하면 Argo Rollouts를 먼저 검토한다. 카나리·블루그린은 Argo Rollouts 로 정했다(§4.5, ADR 0035). 메시를 도입하면 트래픽 라우터만 바꾼다 |

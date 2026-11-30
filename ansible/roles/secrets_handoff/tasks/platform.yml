@@ -89,6 +89,17 @@
   when: telos_portal.enabled | default(false) and telos_capabilities['identity'].enabled | default(false)
   no_log: true
 
+# 포털 GitOps CD 액션 계정 (ADR 0035). 점진 배포 진행·중단만 한다. 포털 ExternalSecret 연결은 포털 구현(계획 P3)과 함께 넣는다
+- name: 포털 GitOps CD 액션 계정 이관 등록 (KV 만)
+  ansible.builtin.set_fact:
+    secrets_handoff_queue: >-
+      {{ secrets_handoff_queue + [{'name': 'portal-gitops-cd-action', 'kvOnly': true, 'kvPath': 'platform/portal/gitops-cd/action',
+                                   'data': {'clientId': 'telos-portal-cd-action',
+                                            'clientSecret': lookup('ansible.builtin.file',
+                                              telos_state_dir ~ '/secrets/keycloak-client-telos-portal-cd-action')}}] }}
+  when: telos_portal.enabled | default(false) and telos_capabilities['identity'].enabled | default(false)
+  no_log: true
+
 # 포털 이벤트 수신 토큰 (5-5 P4, design.md §3.11.3). 출처(Jenkins, Argo CD notifications, Alertmanager)마다 따로다.
 # 이벤트는 "이 앱을 다시 조회하라"는 신호로만 쓰므로, 토큰이 새도 기록을 꾸밀 수는 없고 조회 호출만 는다
 - name: 포털 배포 이벤트 수신 토큰 (없으면 생성)
