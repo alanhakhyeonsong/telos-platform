@@ -253,8 +253,11 @@ GITOPS_DIR="${TELOS_GITOPS_DIR:-$ROOT_DIR/../telos-gitops}"
 want_repos="$({ echo telos-gitops; for f in "$GITOPS_DIR"/tenants/*.yaml; do yq -r '.gitopsRepo // ""' "$f" \
   | sed -nE 's#.*/([^/]+)\.git$#\1#p'; done; } | jq -Rsc 'split("\n") | map(select(length > 0)) | sort')"
 expect "설치 저장소는 플랫폼 카탈로그와 테넌트 GitOps 저장소만" "$want_repos" "$repos"
-# 대조군: 설치 범위 밖의 비공개 저장소(플랫폼 운영자 저장소). 공개 저장소는 설치와 무관하게 200 이라 쓰지 않는다
-expect "범위 밖 저장소(telos-platform) 접근 거부" "404" "$(code -H @"$WORK/ghi.hdr" https://api.github.com/repos/alanhakhyeonsong/telos-platform/contents/README.md)"
+# 대조군: 설치 범위 밖의 비공개 저장소(샘플 앱 소스 저장소). 공개 저장소는 설치와 무관하게 200 이라 쓰지 않는다.
+# telos-platform 은 2026-11-30 공개로 바뀌어 대조군에서 뺐다. 대조군이 비공개인지 인증 없는 조회로 먼저 확인한다(공개면 이 검사가 의미 없다)
+CONTROL_REPO=alanhakhyeonsong/telos-sample-app
+expect "범위 밖 대조군 저장소는 비공개 (인증 없이 404)" "404" "$(code "https://api.github.com/repos/$CONTROL_REPO")"
+expect "범위 밖 저장소(telos-sample-app) 접근 거부" "404" "$(code -H @"$WORK/ghi.hdr" "https://api.github.com/repos/$CONTROL_REPO/contents/README.md")"
 expect "deploy key 관리 거부" "403" "$(code -H @"$WORK/ghi.hdr" "https://api.github.com/repos/alanhakhyeonsong/telos-gitops-$TENANT/keys")"
 expect "카탈로그 deploy key 관리 거부 (ADR 0032)" "403" "$(code -H @"$WORK/ghi.hdr" https://api.github.com/repos/alanhakhyeonsong/telos-gitops/keys)"
 curl -s -o /dev/null -X DELETE -H @"$WORK/ghi.hdr" https://api.github.com/installation/token || true
