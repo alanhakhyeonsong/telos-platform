@@ -22,12 +22,18 @@ description: viewer, developer, release-manager, team-admin 이 포털에서 할
 | Pod 로그 보기 (런타임 탭) | `runtime:ReadLogs` | | O | O | O |
 | 빌드 실행·중단 | `build:Run`, `build:Cancel` | | O | O | O |
 | Alpha·Beta 롤백 | `deploy:Rollback` | | O | O | O |
+| Alpha 배포 전략 바꾸기 | `app:Configure` | | O | O | O |
+| 점진 배포 전환·다음 단계·끝까지 진행 (Alpha·Beta) | `deploy:Advance` | | O | O | O |
+| 점진 배포 중단 (모든 환경) | `deploy:Abort` | | O | O | O |
 | 다음 환경으로 승격 | `deploy:Promote` | | | O | O |
 | Prod 롤백 | `deploy:Rollback` | | | O | O |
+| Prod 점진 배포 전환·다음 단계·끝까지 진행 | `deploy:Advance` | | | O | O |
+| Beta·Prod 배포 전략 바꾸기 (PR 생성까지) | `app:Configure` | | | O | O |
 | 저장소 연결 | `repo:Connect` | | | | O |
 | 구성원 역할 바인딩 변경 | `iam:ManageBinding` | | | | O |
 
-- Beta·Prod 는 설계상 환경 이름입니다. 지금 검증 환경은 Alpha 하나라 승격과 Prod 롤백은 화면에서 확인할 수 없습니다.
+- Beta·Prod 는 설계상 환경 이름입니다. 지금 검증 환경은 Alpha 하나라 승격, Prod 롤백, Beta·Prod 배포 전략 변경은 화면에서 확인할 수 없습니다.
+- 배포 전략과 점진 배포 버튼은 [배포 전략: 블루그린·카나리](./progressive.md)에 있습니다.
 - 구성원 역할 변경은 포털 버튼이 아니라 PR 로 합니다([팀 관리](./team.md#구성원)).
 
 ## 화면에서 확인한 차이
