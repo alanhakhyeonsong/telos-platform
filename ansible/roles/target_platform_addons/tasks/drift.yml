@@ -8,7 +8,8 @@
       {{ target_platform_addons_drift_base_namespaces
          + (['telos-observability'] if ('observability' in telos_enabled_capabilities
             and (telos_capabilities['secrets'].enabled | default(false))
-            and (telos_gitops_dir ~ '/clusters/' ~ target.id ~ '/platform/alloy') is directory) else []) }}
+            and (telos_gitops_dir ~ '/clusters/' ~ target.id ~ '/platform/alloy') is directory) else [])
+         + (['telos-argo-rollouts'] if target_platform_addons_argo_rollouts_enabled | bool else []) }}
 
 - name: "드리프트 점검 설정 JSON: {{ target.id }}"
   ansible.builtin.set_fact:
