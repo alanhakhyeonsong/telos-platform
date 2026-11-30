@@ -3,9 +3,11 @@
 #   1. 전제: Rollouts 컨트롤러 Ready, Gateway API 플러그인 설정(sha256 이 Ansible 고정값과 같음), CRD, AppProject 허용 kind,
 #      배포 계정 rollouts 쓰기 (대조군: AnalysisTemplate 은 허용 목록 밖, kube-system 쓰기 거부)
 #   2. 임시 Application 이 테넌트 ApplicationSet 의 0.5.0 동기화 정책(templatePatch)을 그대로 쓰는지 (live ApplicationSet 에서 만든다)
+#      롤링에서도 HTTPRoute 가 <app> 100·<app>-canary 0 두 backendRef 이고 <app>-canary Service 가 있는지 (차트 0.6.0, 실측 16)
 #   3. 롤링 → 블루그린: 연속 요청 실패 0, Rollout Healthy 뒤 Deployment 정리(PruneLast), 새 리비전은 미리보기 주소에만,
 #      Application Suspended, 액션 계정 promote-full 뒤 운영 주소가 새 리비전
-#   4. 블루그린 → 롤링 두 단계: detach 뒤 새 ReplicaSet 없음(currentPodHash 유지), active Service 해시 selector 제거, 실패 0
+#   4. 블루그린 → 롤링 두 단계: detach 뒤 새 ReplicaSet 없음(currentPodHash 유지), active Service 해시 selector 제거, 실패 0,
+#      HTTPRoute 모양 유지(두 backendRef 100/0)
 #   5. 롤링 → 카나리: 20% 정지, Rollout 비율 = HTTPRoute weight, 실제 분배, 권한 대조군, 무관한 Git 변경 뒤 비율 유지
 #      (ignoreDifferences + ApplyOutOfSyncOnly), 정지 중 Synced 유지, 라우트 규칙 변경 반영(실측 11), resume → 50%, promote-full → 100%
 #   6. 중단: abort → 100/0, Rollout Degraded, Application Synced/Degraded, 응답은 stable. Git 되돌리기 → Healthy
@@ -38,7 +40,8 @@ readonly APP_NS="app-${TENANT}-sample-app"
 readonly ARGO_APP="verify-${APP}"
 readonly PROJECT="tenant-${TENANT}"
 readonly APPSET="tenant-${TENANT}-apps"
-readonly CHART_VERSION="${TELOS_PROBE_CHART_VERSION:-0.5.0}"
+# 0.6.0: HTTPRoute 가 전략과 무관하게 같은 모양이다(실측 16). 0.5.0 으로 돌리면 롤링 모양 확인이 실패한다
+readonly CHART_VERSION="${TELOS_PROBE_CHART_VERSION:-0.6.0}"
 readonly GITOPS_REPO_HTTPS="https://github.com/alanhakhyeonsong/telos-gitops-${TENANT}.git"
 RUN_ID="$(date +%Y%m%d%H%M%S)"; readonly RUN_ID
 readonly BRANCH="verify/progressive-${RUN_ID}"
@@ -52,7 +55,11 @@ readonly SYNC_WAIT_SEC=600
 readonly ROLL_WAIT_SEC=600
 readonly HTTP_WAIT_SEC=300
 readonly MIN_PROBE_SAMPLES=30
+readonly STALL_WAIT_SEC="${TELOS_PROGRESSIVE_STALL_WAIT_SEC:-300}"
+# 카나리 전환 멈춤(실측 14)을 FAIL 로 남긴 뒤 복구해 뒤 항목을 계속 본다. false 면 복구하지 않는다(원인 조사용)
+readonly STALL_RECOVER="${TELOS_PROGRESSIVE_STALL_RECOVER:-true}"
 # all(기본), canary-switch(롤링 r0 → 카나리 전환만), bluegreen-canary-switch(블루그린 구간 뒤 카나리 전환까지). 뒤 둘은 동기화 문제 재현용
+STALL_DIR=""
 readonly SCENARIO="${TELOS_PROGRESSIVE_SCENARIO:-all}"
 case "$SCENARIO" in all|canary-switch|bluegreen-canary-switch) ;; *) die "TELOS_PROGRESSIVE_SCENARIO 는 all, canary-switch, bluegreen-canary-switch 입니다 (입력: $SCENARIO)";; esac
 
@@ -126,6 +133,10 @@ route_weight() { # 백엔드 Service 이름 → 첫 규칙의 weight
   kctl "$CTX_TARGET" -n "$APP_NS" get httproutes.gateway.networking.k8s.io "$APP" -o json 2>/dev/null \
     | jq -r --arg n "$1" '[.spec.rules[0].backendRefs[] | select(.name == $n) | .weight][0] // empty' 2>/dev/null || true
 }
+route_shape() { # 첫 규칙의 backendRef 이름:weight 목록 (예: progressive-probe:100,progressive-probe-canary:0)
+  kctl "$CTX_TARGET" -n "$APP_NS" get httproutes.gateway.networking.k8s.io "$APP" -o json 2>/dev/null \
+    | jq -r '[.spec.rules[0].backendRefs[] | "\(.name):\(.weight)"] | join(",")' 2>/dev/null || true
+}
 svc_selector_hash() { kctl "$CTX_TARGET" -n "$APP_NS" get service "$1" -o jsonpath='{.spec.selector.rollouts-pod-template-hash}' 2>/dev/null || true; }
 exists() { [[ -n "$(kctl "$CTX_TARGET" -n "$APP_NS" get "$1" "$2" -o name 2>/dev/null || true)" ]]; }
 rs_count() { kctl "$CTX_TARGET" -n "$APP_NS" get replicasets.apps -l "app.kubernetes.io/name=$APP" -o name 2>/dev/null | grep -c . || true; }
@@ -145,6 +156,14 @@ app_at() { # 리비전 동기화상태 health
   revs="$(argo '{.status.sync.revisions}')"
   st="$(argo '{.status.sync.status}/{.status.health.status}')"
   [[ "$revs" == *"$1"* && "$st" == "$2/$3" ]]
+}
+stall_dump() { # 멈춤 진단: Application·Rollout·HTTPRoute 상태를 상태 디렉토리에 남긴다 (비밀값 없음)
+  STALL_DIR="$TELOS_STATE_DIR/verify/progressive-stall-$RUN_ID"
+  (umask 077; mkdir -p "$STALL_DIR")
+  kctl "$TELOS_CTX_MGMT" -n telos-argocd get application "$ARGO_APP" -o json > "$STALL_DIR/application.json" 2>/dev/null || true
+  kctl "$CTX_TARGET" -n "$APP_NS" get rollouts.argoproj.io "$APP" -o json > "$STALL_DIR/rollout.json" 2>/dev/null || true
+  kctl "$CTX_TARGET" -n "$APP_NS" get httproutes.gateway.networking.k8s.io "$APP" -o json > "$STALL_DIR/httproute.json" 2>/dev/null || true
+  kctl "$CTX_TARGET" -n "$APP_NS" get events --field-selector "involvedObject.name=$APP" -o json > "$STALL_DIR/events.json" 2>/dev/null || true
 }
 refresh() { kctl "$TELOS_CTX_MGMT" -n telos-argocd annotate application "$ARGO_APP" "argocd.argoproj.io/refresh=${1:-normal}" --overwrite >/dev/null 2>&1 || true; }
 wait_app() { # 리비전 health(기본 Healthy) → Synced 이고 그 health 일 때까지 (Argo CD 가 저장소를 빨리 보게 refresh 를 건다)
@@ -182,15 +201,19 @@ probe_start() { # 호스트 → 0.2초 간격 요청을 기록한다 (시각 코
   ) &
   PROBE_PID=$!
 }
-probe_stop_check() { # 설명 → 실패 0 이고 표본이 충분한지
+probe_stop_check() { # 설명 → HTTP 오류 0 이고 표본이 충분한지
+  # 응답 없음(000: 3초 안에 응답이 없거나 연결 오류)은 HTTP 오류와 따로 센다. 전환 공백이면 Envoy 가 503 을 준다.
+  # 2026-11-30 반복 실측에서 000 은 전환 시점과 무관하게 한 건씩만 나왔다(운영자 Mac → 공인 LB 경로). 연속 2건 이상이거나 1% 를 넘으면 실패다
   probe_kill
-  local f="$WORK/probe.log" total bad
+  local f="$WORK/probe.log" total http_bad none none_run
   total="$(grep -c . "$f" 2>/dev/null || true)"; total="${total:-0}"
-  bad="$(awk '$2 != "200"' "$f" | grep -c . || true)"; bad="${bad:-0}"
-  if (( total >= MIN_PROBE_SAMPLES && bad == 0 )); then
-    pass "$1: 연속 요청 $total 건 실패 0"
+  http_bad="$(awk '$2 != "200" && $2 != "000"' "$f" | grep -c . || true)"; http_bad="${http_bad:-0}"
+  none="$(awk '$2 == "000"' "$f" | grep -c . || true)"; none="${none:-0}"
+  none_run="$(awk '{ if ($2 == "000") { r++; if (r > m) m = r } else r = 0 } END { print m + 0 }' "$f" 2>/dev/null || echo 0)"
+  if (( total >= MIN_PROBE_SAMPLES && http_bad == 0 && none_run < 2 && none * 100 <= total )); then
+    if (( none > 0 )); then pass "$1: 연속 요청 $total 건 HTTP 오류 0 (응답 없음 $none 건, 연속 없음)"; else pass "$1: 연속 요청 $total 건 실패 0"; fi
   else
-    fail "$1: 연속 요청 $total 건 중 실패 $bad (표본 최소 $MIN_PROBE_SAMPLES)"
+    fail "$1: 연속 요청 $total 건 중 HTTP 오류 $http_bad, 응답 없음 $none (최대 연속 $none_run, 표본 최소 $MIN_PROBE_SAMPLES)"
     awk '$2 != "200"' "$f" | head -5 | sed 's/^/    /' >&2 || true
   fi
 }
@@ -377,6 +400,9 @@ printf '%s' "$app_json" | kctl "$TELOS_CTX_MGMT" apply -f - >/dev/null || die "�
 check_app "롤링 r0 배포" "$LAST_SHA" Healthy || die "임시 앱이 배포되지 않아 멈춘다"
 if exists deployments.apps "$APP" && ! exists rollouts.argoproj.io "$APP"; then pass "롤링: Deployment 만 있음"; else fail "롤링: Deployment/Rollout 상태가 예상과 다름"; fi
 host_serves "운영 주소 응답 r0" "$APP_HOST" "$(rev r0)"
+# 차트 0.6.0: 롤링에서도 카나리와 같은 HTTPRoute 모양이다. 카나리 전환이 HTTPRoute 적용을 기다리지 않는다 (실측 16)
+expect "롤링 HTTPRoute 모양 (두 backendRef, canary weight 0)" "$APP:100,$APP-canary:0" "$(route_shape)"
+if exists services "$APP-canary"; then pass "롤링: $APP-canary Service 있음 (차트 0.6.0)"; else fail "롤링: $APP-canary Service 없음 (차트 $CHART_VERSION)"; fi
 
 # ================================================================ 3. 롤링 → 블루그린
 if [[ "$SCENARIO" != "canary-switch" ]]; then
@@ -429,10 +455,14 @@ detach_to_rolling() { # 전략 이름
   fi
   no_hash() { [[ -z "$(svc_selector_hash "$APP")" ]]; }
   if wait_for 120 no_hash; then pass "$strategy detach: Service selector 에 rollouts-pod-template-hash 없음"; else fail "$strategy detach: selector 해시 남음 ($(svc_selector_hash "$APP"))"; fi
+  # <app>-canary 해시가 남아도 weight 0 이라 판정하지 않는다 (차트 0.6.0 service.yaml 주석). Rollouts 가 거두는지 기록만 한다
+  log "     참고: $APP-canary selector 해시 '$(svc_selector_hash "$APP-canary")' (비면 Rollouts 가 거둠)"
   set_strategy RollingUpdate
   git_push "$strategy → 롤링 2단계"
   check_app "롤링 복귀" "$LAST_SHA" Healthy || true
   if exists deployments.apps "$APP" && ! exists rollouts.argoproj.io "$APP"; then pass "롤링 복귀: Deployment 만 남음"; else fail "롤링 복귀: Deployment/Rollout 상태가 예상과 다름"; fi
+  expect "$strategy → 롤링: HTTPRoute 모양 유지 (두 backendRef, canary weight 0)" "$APP:100,$APP-canary:0" "$(route_shape)"
+  if exists services "$APP-canary"; then pass "$strategy → 롤링: $APP-canary Service 유지"; else fail "$strategy → 롤링: $APP-canary Service 없음"; fi
   probe_stop_check "$strategy → 롤링 두 단계"
 }
 
@@ -446,14 +476,24 @@ log "== 5. 롤링 → 카나리"
 probe_start "$APP_HOST"
 set_strategy Canary
 git_push "카나리 전환"
-check_app "카나리 전환" "$LAST_SHA" Healthy || true
-if ! exists deployments.apps "$APP" && ro_phase_is Healthy; then pass "카나리 첫 리비전 Rollout Healthy, Deployment 정리"; else fail "카나리 전환 상태 ($(ro '{.status.phase}'))"; fi
-expect "HTTPRoute weight stable/canary" "100/0" "$(route_weight "$APP")/$(route_weight "$APP-canary")"
-if [[ -z "$(route_weight "$APP-canary")" && "$(argo '{.status.operationState.phase}')" == "Running" ]]; then
-  fail "카나리 전환 동기화 멈춤: HTTPRoute 에 canary backendRef 없음, 동기화 Running ($(argo '{.status.operationState.message}')). 복구: 동기화 종료 뒤 hard refresh (design.md §4.5)"
+# 카나리 전환 완료 = Rollout Healthy + Deployment 정리. Application 의 Synced/Healthy 만으로는 판정하지 않는다:
+# 실측 14·16 에서 커밋 직후 이전 리비전 manifest 로 비교한 결과로 Synced/Healthy 가 먼저 보였다. 차트 0.5.0 은 그 뒤 동기화가
+# HTTPRoute(canary backendRef 추가)를 건너뛴 채 Rollout Healthy 를 기다리며 멈췄다. 0.6.0 은 HTTPRoute 가 이미 두 backendRef 라 멈추지 않는다
+canary_switched() { ro_phase_is Healthy && ! exists deployments.apps "$APP"; }
+if wait_for "$STALL_WAIT_SEC" canary_switched; then
+  pass "카나리 전환 동기화 멈춤 없음 (Rollout Healthy, Deployment 정리)"
 else
-  pass "카나리 전환 동기화 멈춤 없음 (HTTPRoute canary backendRef 있음)"
+  stall_dump
+  fail "카나리 전환 동기화 멈춤 (실측 14·16): HTTPRoute '$(route_shape)', Rollout $(ro '{.status.phase}'), 동기화 $(argo '{.status.operationState.phase}'). 진단: $STALL_DIR"
+  if [[ "$STALL_RECOVER" == "true" ]]; then
+    log "     복구: 멈춘 동기화를 끝내고 새 자동 동기화를 기다린다 (design.md §4.5 Runbook, 뒤 항목 연쇄 실패를 막는다)"
+    kctl "$TELOS_CTX_MGMT" -n telos-argocd patch application "$ARGO_APP" --type merge -p '{"status":{"operationState":{"phase":"Terminating"}}}' >/dev/null 2>&1 || true
+    refresh hard
+    if wait_for "$STALL_WAIT_SEC" canary_switched; then log "     복구됨"; else log "     복구 안 됨"; fi
+  fi
 fi
+check_app "카나리 전환" "$LAST_SHA" Healthy || true
+expect "HTTPRoute weight stable/canary" "100/0" "$(route_weight "$APP")/$(route_weight "$APP-canary")"
 probe_stop_check "롤링 → 카나리"
 if [[ "$SCENARIO" != "all" ]]; then finish; exit 0; fi
 
@@ -529,7 +569,5 @@ if ro_phase_is Healthy && [[ "$(ro '{.status.abort}')" != "true" ]]; then pass "
 # ================================================================ 7. 카나리 → 롤링
 log "== 8. 카나리 → 롤링 (두 단계)"
 detach_to_rolling Canary
-if exists services "$APP-canary"; then fail "canary Service 가 남음"; else pass "canary Service 정리됨"; fi
-expect "롤링 HTTPRoute backendRef 하나" "1" "$(kctl "$CTX_TARGET" -n "$APP_NS" get httproutes.gateway.networking.k8s.io "$APP" -o json 2>/dev/null | jq -r '.spec.rules[0].backendRefs | length' 2>/dev/null || true)"
 expect "롤링 복귀 뒤 응답 r2" "$(rev r2)" "$(version_of "$APP_HOST")"
 finish
