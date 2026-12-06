@@ -71,6 +71,21 @@ expect() { # 설명 기대 실제
   if [[ "$3" == "$2" ]]; then pass "$1 ($3)"; else fail "$1 (기대 $2, 실제 ${3:-없음})"; fi
 }
 
+# 동시 실행 가드: 이름이 고정이라(APP, ARGO_APP) 두 실행이 겹치면 뒤 실행이 앞 실행의 Application 을 덮어쓰고,
+# 먼저 끝난 쪽의 정리가 다른 실행의 Application 을 지운다 (2026-12-06 lessons-log). trap 을 걸기 전에 멈춰 남의 것을 정리하지 않는다
+other_app="$(kctl "$TELOS_CTX_MGMT" -n telos-argocd get application "$ARGO_APP" -o name 2>/dev/null || true)"
+other_branches="$(git ls-remote --heads "$GITOPS_REPO_HTTPS" 'verify/progressive-*' 2>/dev/null \
+  | awk '{sub("refs/heads/", "", $2); printf "%s ", $2}' || true)"
+if [[ -n "$other_app" || -n "$other_branches" ]]; then
+  app_state="없음"
+  if [[ -n "$other_app" ]]; then
+    app_state="$(kctl "$TELOS_CTX_MGMT" -n telos-argocd get application "$ARGO_APP" -o jsonpath='{.metadata.labels.telos\.io/verify-run}' 2>/dev/null || true)"
+    app_state="있음 (실행 ID ${app_state:-모름})"
+  fi
+  die "다른 점진 배포 검증이 실행 중이거나 지난 실행의 잔여물이 있습니다 (Application $ARGO_APP: $app_state, 원격 브랜치: ${other_branches:-없음}). 실행 중인 검증이 없으면 둘을 지운 뒤 다시 실행하세요"
+fi
+unset other_app other_branches
+
 (umask 077; mkdir -p "$TELOS_STATE_DIR/verify")
 WORK="$(mktemp -d "$TELOS_STATE_DIR/verify/progressive.XXXXXX")"
 chmod 700 "$WORK"
@@ -86,6 +101,15 @@ residue() { # 앱 네임스페이스에 남은 progressive-probe 리소스 이�
 }
 teardown() {
   probe_kill
+  local owner
+  owner="$(kctl "$TELOS_CTX_MGMT" -n telos-argocd get application "$ARGO_APP" -o jsonpath='{.metadata.labels.telos\.io/verify-run}' 2>/dev/null || true)"
+  if [[ -n "$owner" && "$owner" != "$RUN_ID" ]]; then
+    # 다른 실행이 같은 이름으로 다시 만든 Application 이다. 지우면 그 실행이 깨진다
+    warn "정리: Application $ARGO_APP 은 다른 실행($owner)의 것이라 지우지 않는다" >&2
+    if [[ -d "$WORK/gitops/.git" ]]; then git -C "$WORK/gitops" push -q origin --delete "$BRANCH" >/dev/null 2>&1 || true; fi
+    echo ""
+    return 0
+  fi
   log "정리: 임시 Application $ARGO_APP 삭제 (finalizer 로 리소스 정리)"
   kctl "$TELOS_CTX_MGMT" -n telos-argocd delete application "$ARGO_APP" --ignore-not-found --wait=false >/dev/null 2>&1 || true
   local deadline=$((SECONDS + 300)) left=""
@@ -339,12 +363,12 @@ patch_json="$(sed '/{{/d' <<<"$patch_raw" | yq -o json '.' 2>/dev/null || true)"
 APP_HOST=""; PREVIEW_HOST=""
 app_json="$(jq -n --argjson as "$appset" --argjson p "${patch_json:-null}" \
   --arg name "$ARGO_APP" --arg app "$APP" --arg target "$TARGET" --arg ns "$APP_NS" --arg chart "$CHART_VERSION" \
-  --arg branch "$BRANCH" --arg dir "$DIR" '
+  --arg branch "$BRANCH" --arg dir "$DIR" --arg run "$RUN_ID" '
   $as.spec.template.spec as $t |
   {
     apiVersion: "argoproj.io/v1alpha1", kind: "Application",
     metadata: { name: $name, namespace: "telos-argocd", finalizers: ["resources-finalizer.argocd.argoproj.io"],
-                labels: { "telos.io/verify": "progressive" } },
+                labels: { "telos.io/verify": "progressive", "telos.io/verify-run": $run } },
     spec: {
       project: $t.project,
       sources: [
