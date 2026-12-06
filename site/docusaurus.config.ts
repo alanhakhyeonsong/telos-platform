@@ -76,6 +76,8 @@ const config: Config = {
   ],
 
   themeConfig: {
+    // 링크 미리보기 썸네일 (og:image · twitter:image). 1200x630
+    image: 'img/og-telos.png',
     announcementBar: {
       id: 'project-notice',
       content: NOTICE,
