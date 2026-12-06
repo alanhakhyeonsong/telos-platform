@@ -117,7 +117,11 @@ finish() {
   CLEANED=1
   if [[ -z "$left" ]]; then pass "임시 Application·앱 네임스페이스 리소스 정리, 잔여 없음"; else fail "정리 뒤 남은 것: $(echo "$left" | tr '\n' ' ')"; fi
   if [[ -z "$(git ls-remote --heads "$GITOPS_REPO_HTTPS" "$BRANCH" 2>/dev/null || true)" ]]; then pass "원격 임시 브랜치 삭제"; else fail "원격 임시 브랜치 남음: $BRANCH"; fi
-  expect "sample-app Deployment 영향 없음 (대조군)" "sample-app" "$(kctl "$CTX_TARGET" -n "$APP_NS" get deployments.apps sample-app -o jsonpath='{.metadata.name}' 2>/dev/null || true)"
+  if [[ -z "$SAMPLE_BEFORE" ]]; then
+    fail "sample-app 워크로드 영향 없음 (대조군): 시작 시 sample-app Deployment·Rollout 을 찾지 못해 기준이 없음"
+  else
+    expect "sample-app 워크로드 영향 없음 (대조군)" "$SAMPLE_BEFORE" "$(sample_workload)"
+  fi
 
   log "== 결과: PASS $passed, FAIL $failed"
   (( failed == 0 )) || die "점진 배포 검증 실패 ${failed}건"
@@ -139,6 +143,8 @@ route_shape() { # 첫 규칙의 backendRef 이름:weight 목록 (예: progressiv
 }
 svc_selector_hash() { kctl "$CTX_TARGET" -n "$APP_NS" get service "$1" -o jsonpath='{.spec.selector.rollouts-pod-template-hash}' 2>/dev/null || true; }
 exists() { [[ -n "$(kctl "$CTX_TARGET" -n "$APP_NS" get "$1" "$2" -o name 2>/dev/null || true)" ]]; }
+# PruneLast 라 점진 배포 → 롤링에서 Rollout 은 동기화 마지막에 지워진다. Application Healthy 직후 한 번만 보면 지우는 중에 걸리므로 기다려서 본다
+deployment_only() { exists deployments.apps "$APP" && ! exists rollouts.argoproj.io "$APP"; }
 rs_count() { kctl "$CTX_TARGET" -n "$APP_NS" get replicasets.apps -l "app.kubernetes.io/name=$APP" -o name 2>/dev/null | grep -c . || true; }
 version_of() { # 호스트 → /version 의 sourceSha
   edge_curl "$1" -s --max-time 5 --cacert "$CA_FILE" "https://$1/version" 2>/dev/null | jq -r '.sourceSha // empty' 2>/dev/null || true
@@ -263,9 +269,20 @@ set_strategy() { # 전략 [detach]
   fi
 }
 rev() { echo "verify-${RUN_ID}-$1"; }
+sample_workload() { # 대조군: sample-app 워크로드(전략에 따라 Deployment 또는 Rollout)의 종류·세대·이미지
+  local kind out
+  for kind in deployments.apps rollouts.argoproj.io; do
+    out="$(kctl "$CTX_TARGET" -n "$APP_NS" get "$kind" sample-app \
+      -o jsonpath='{.kind}/{.metadata.name} generation={.metadata.generation} image={.spec.template.spec.containers[0].image}' 2>/dev/null || true)"
+    if [[ -n "$out" ]]; then echo "$out"; return; fi
+  done
+}
 
 # ================================================================ 1. 전제
 log "== 1. 전제: Argo Rollouts·플러그인·CRD·AppProject ($TARGET)"
+# 대조군 기준: 같은 네임스페이스의 sample-app 은 전략(롤링·블루그린·카나리, 중단 포함)과 무관하게 끝날 때 그대로여야 한다
+SAMPLE_BEFORE="$(sample_workload)"
+log "     대조군 sample-app: ${SAMPLE_BEFORE:-없음}"
 # 네임스페이스의 모든 Deployment 가 원하는 수만큼 Ready 이고 컨트롤러(argo-rollouts)가 있는지
 ready="$(kctl "$CTX_TARGET" -n "$ROLLOUTS_NS" get deployments.apps -o json 2>/dev/null \
   | jq -r '[.items[] | {n: .metadata.name, ok: ((.status.readyReplicas // 0) >= (.spec.replicas // 1) and (.spec.replicas // 1) > 0)}]
@@ -398,7 +415,7 @@ git_push "롤링 r0"
 
 printf '%s' "$app_json" | kctl "$TELOS_CTX_MGMT" apply -f - >/dev/null || die "임시 Application 생성 실패"
 check_app "롤링 r0 배포" "$LAST_SHA" Healthy || die "임시 앱이 배포되지 않아 멈춘다"
-if exists deployments.apps "$APP" && ! exists rollouts.argoproj.io "$APP"; then pass "롤링: Deployment 만 있음"; else fail "롤링: Deployment/Rollout 상태가 예상과 다름"; fi
+if wait_for 60 deployment_only; then pass "롤링: Deployment 만 있음"; else fail "롤링: Deployment/Rollout 상태가 예상과 다름 (60초 대기)"; fi
 host_serves "운영 주소 응답 r0" "$APP_HOST" "$(rev r0)"
 # 차트 0.6.0: 롤링에서도 카나리와 같은 HTTPRoute 모양이다. 카나리 전환이 HTTPRoute 적용을 기다리지 않는다 (실측 16)
 expect "롤링 HTTPRoute 모양 (두 backendRef, canary weight 0)" "$APP:100,$APP-canary:0" "$(route_shape)"
@@ -460,7 +477,7 @@ detach_to_rolling() { # 전략 이름
   set_strategy RollingUpdate
   git_push "$strategy → 롤링 2단계"
   check_app "롤링 복귀" "$LAST_SHA" Healthy || true
-  if exists deployments.apps "$APP" && ! exists rollouts.argoproj.io "$APP"; then pass "롤링 복귀: Deployment 만 남음"; else fail "롤링 복귀: Deployment/Rollout 상태가 예상과 다름"; fi
+  if wait_for 60 deployment_only; then pass "롤링 복귀: Deployment 만 남음"; else fail "롤링 복귀: Deployment/Rollout 상태가 예상과 다름 (60초 대기)"; fi
   expect "$strategy → 롤링: HTTPRoute 모양 유지 (두 backendRef, canary weight 0)" "$APP:100,$APP-canary:0" "$(route_shape)"
   if exists services "$APP-canary"; then pass "$strategy → 롤링: $APP-canary Service 유지"; else fail "$strategy → 롤링: $APP-canary Service 없음"; fi
   probe_stop_check "$strategy → 롤링 두 단계"
