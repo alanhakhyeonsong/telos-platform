@@ -61,7 +61,9 @@ readonly STALL_RECOVER="${TELOS_PROGRESSIVE_STALL_RECOVER:-true}"
 # all(기본), canary-switch(롤링 r0 → 카나리 전환만), bluegreen-canary-switch(블루그린 구간 뒤 카나리 전환까지). 뒤 둘은 동기화 문제 재현용
 STALL_DIR=""
 readonly SCENARIO="${TELOS_PROGRESSIVE_SCENARIO:-all}"
-case "$SCENARIO" in all|canary-switch|bluegreen-canary-switch) ;; *) die "TELOS_PROGRESSIVE_SCENARIO 는 all, canary-switch, bluegreen-canary-switch 입니다 (입력: $SCENARIO)";; esac
+# abort-detach: 롤링 → 카나리 전환 뒤 r3 중단 직후 되돌리기와 detach 를 한 커밋으로 반영한다. 정리 지연(30초) 중인 중단 Pod 가
+# 운영 Service 에 들어오는지 본다 (2026-12-06 가설 1 재현)
+case "$SCENARIO" in all|canary-switch|bluegreen-canary-switch|abort-detach) ;; *) die "TELOS_PROGRESSIVE_SCENARIO 는 all, canary-switch, bluegreen-canary-switch, abort-detach 입니다 (입력: $SCENARIO)";; esac
 
 passed=0
 failed=0
@@ -89,18 +91,25 @@ unset other_app other_branches
 (umask 077; mkdir -p "$TELOS_STATE_DIR/verify")
 WORK="$(mktemp -d "$TELOS_STATE_DIR/verify/progressive.XXXXXX")"
 chmod 700 "$WORK"
+# 연속 요청·엔드포인트 기록은 정리 뒤에도 남긴다 (2026-12-06: 응답 없음 원인을 가를 기록이 WORK 와 함께 지워졌다)
+KEEP_DIR="$TELOS_STATE_DIR/verify/progressive-$RUN_ID"
+(umask 077; mkdir -p "$KEEP_DIR")
+PROBE_SEQ=0
 PROBE_PID=""
+EP_PID=""
 CLEANED=0
 OB=""
 
 # ---------------------------------------------------------------- 정리
 probe_kill() { if [[ -n "$PROBE_PID" ]]; then kill "$PROBE_PID" 2>/dev/null || true; wait "$PROBE_PID" 2>/dev/null || true; PROBE_PID=""; fi; }
+ep_kill() { if [[ -n "$EP_PID" ]]; then kill "$EP_PID" 2>/dev/null || true; wait "$EP_PID" 2>/dev/null || true; EP_PID=""; fi; }
 residue() { # 앱 네임스페이스에 남은 progressive-probe 리소스 이름 (이 스크립트가 만든 이름만 본다)
   kctl "$CTX_TARGET" -n "$APP_NS" get deployments.apps,rollouts.argoproj.io,replicasets.apps,pods,services,httproutes.gateway.networking.k8s.io,serviceaccounts,configmaps \
     -o name 2>/dev/null | grep -E "/${APP}(-|$)" || true
 }
 teardown() {
   probe_kill
+  ep_kill
   local owner
   owner="$(kctl "$TELOS_CTX_MGMT" -n telos-argocd get application "$ARGO_APP" -o jsonpath='{.metadata.labels.telos\.io/verify-run}' 2>/dev/null || true)"
   if [[ -n "$owner" && "$owner" != "$RUN_ID" ]]; then
@@ -215,6 +224,38 @@ host_serves() { # 설명 호스트 기대 리비전
   if wait_for "$HTTP_WAIT_SEC" version_is "$2" "$3"; then pass "$1 ($2 → $3)"; else fail "$1 ($2 → $(version_of "$2"), 기대 $3)"; fi
 }
 
+# 운영 Service 엔드포인트 기록 (detach 구간). selector 에서 해시가 빠지면 정리 지연 중인 다른 리비전 Pod 가
+# 운영 Service 에 들어올 수 있다 (2026-12-06 가설 1). 1초마다 Ready 엔드포인트의 Pod 이름을 Mac 시각과 함께 남긴다
+ep_sampler_start() { # 기록 이름
+  local f="$KEEP_DIR/endpoints-$1.log"
+  (umask 077; : > "$f")
+  (
+    set +e
+    while :; do
+      pods="$(kctl "$CTX_TARGET" -n "$APP_NS" get endpointslices.discovery.k8s.io -l "kubernetes.io/service-name=$APP" -o json 2>/dev/null \
+        | jq -r '[.items[].endpoints[]? | select(.conditions.ready != false) | .targetRef.name // empty] | sort | join(",")' 2>/dev/null)"
+      printf '%s %s\n' "$(date +%s)" "${pods:--}" >> "$f"
+      sleep 1
+    done
+  ) &
+  EP_PID=$!
+}
+ep_sampler_stop_check() { # 설명 기록이름 기대해시 → 기록 동안 운영 Service 엔드포인트 Pod 가 기대 해시뿐인지
+  ep_kill
+  local f="$KEEP_DIR/endpoints-$2.log" others n
+  n="$(grep -c . "$f" 2>/dev/null || true)"; n="${n:-0}"
+  # Rollout Pod 이름은 <앱>-<해시>-<접미사>
+  others="$(awk '{ print $2 }' "$f" 2>/dev/null | tr ',' '\n' | grep -v '^-$' | grep . \
+    | sed -E "s/^${APP}-([a-z0-9]+)-[a-z0-9]+$/\1/" | sort -u | grep -vx "$3" | tr '\n' ' ' || true)"
+  if (( n == 0 )); then
+    fail "$1: 엔드포인트 기록 없음 ($f)"
+  elif [[ -z "$others" ]]; then
+    pass "$1: 운영 Service 엔드포인트는 stable($3) Pod 뿐 ($n 회 기록)"
+  else
+    fail "$1: 운영 Service 엔드포인트에 stable($3) 밖 Pod 해시 $others가 들어옴. 처음 $(awk -v h="$3" '{ n=split($2, a, ","); for (i=1;i<=n;i++) if (a[i] != "-" && index(a[i], "-" h "-") == 0) { print $1; exit } }' "$f" 2>/dev/null || true) (기록 $f)"
+  fi
+}
+
 # ---------------------------------------------------------------- 연속 요청 (공백 판정)
 probe_start() { # 호스트 → 0.2초 간격 요청을 기록한다 (시각 코드 리비전)
   local host="$1" f="$WORK/probe.log"
@@ -236,6 +277,11 @@ probe_stop_check() { # 설명 → HTTP 오류 0 이고 표본이 충분한지
   # 2026-11-30 반복 실측에서 000 은 전환 시점과 무관하게 한 건씩만 나왔다(운영자 Mac → 공인 LB 경로). 연속 2건 이상이거나 1% 를 넘으면 실패다
   probe_kill
   local f="$WORK/probe.log" total http_bad none none_run
+  PROBE_SEQ=$((PROBE_SEQ + 1))
+  # 파일 이름은 번호만 쓰고 설명은 목록 파일에 둔다 (설명이 한글이다)
+  (umask 077; cp "$f" "$KEEP_DIR/probe-$PROBE_SEQ.log" 2>/dev/null || true; printf 'probe-%s.log %s\n' "$PROBE_SEQ" "$1" >> "$KEEP_DIR/index.txt")
+  # 응답한 리비전 분포 (sourceSha 의 verify-<RUN_ID>- 접두사를 뺀다, - 는 응답 없음·본문 없음)
+  log "     응답 리비전 분포: $(awk -v p="verify-$RUN_ID-" '{ sub(p, "", $3); n[$3]++ } END { for (k in n) printf "%s=%d ", k, n[k] }' "$f" 2>/dev/null || true)"
   total="$(grep -c . "$f" 2>/dev/null || true)"; total="${total:-0}"
   http_bad="$(awk '$2 != "200" && $2 != "000"' "$f" | grep -c . || true)"; http_bad="${http_bad:-0}"
   none="$(awk '$2 == "000"' "$f" | grep -c . || true)"; none="${none:-0}"
@@ -446,7 +492,7 @@ expect "롤링 HTTPRoute 모양 (두 backendRef, canary weight 0)" "$APP:100,$AP
 if exists services "$APP-canary"; then pass "롤링: $APP-canary Service 있음 (차트 0.6.0)"; else fail "롤링: $APP-canary Service 없음 (차트 $CHART_VERSION)"; fi
 
 # ================================================================ 3. 롤링 → 블루그린
-if [[ "$SCENARIO" != "canary-switch" ]]; then
+if [[ "$SCENARIO" != "canary-switch" && "$SCENARIO" != "abort-detach" ]]; then
 log "== 3. 롤링 → 블루그린 (한 번에, PruneLast)"
 probe_start "$APP_HOST"
 set_strategy BlueGreen
@@ -481,10 +527,25 @@ if [[ -n "$(svc_selector_hash "$APP")" ]]; then pass "active Service selector �
 probe_stop_check "블루그린 새 리비전·전환"
 
 # ================================================================ 점진 → 롤링 두 단계 (블루그린·카나리 공통)
+other_rs_up() { # stableRS 해시 → Rollout 소유 ReplicaSet 중 stable 밖이고 spec.replicas > 0 인 이름 (포털 사전조건과 같은 판정)
+  kctl "$CTX_TARGET" -n "$APP_NS" get replicasets.apps -o json 2>/dev/null \
+    | jq -r --arg ro "$APP" --arg stable "$APP-$1" '.items[]
+        | select(any(.metadata.ownerReferences[]?; .kind == "Rollout" and .name == $ro))
+        | select((.spec.replicas // 0) > 0 and .metadata.name != $stable) | .metadata.name' 2>/dev/null || true
+}
+only_stable_rs() { [[ -z "$(other_rs_up "$1")" ]]; }
 detach_to_rolling() { # 전략 이름
-  local strategy="$1" hash0 rs0
+  local strategy="$1" hash0 rs0 stable_rs
+  # 포털은 이전 리비전 Pod 정리(약 30초)가 끝나기 전에는 detach 를 거부한다 (ADR 0035 실측 21). 같은 조건을 기다린다
+  stable_rs="$(ro '{.status.stableRS}')"
+  if wait_for 120 only_stable_rs "$stable_rs"; then
+    pass "$strategy detach 전 이전 리비전 정리 끝 (stable $stable_rs 만 replicas > 0)"
+  else
+    fail "$strategy detach 전 이전 리비전 정리 안 됨: $(other_rs_up "$stable_rs" | tr '\n' ' ')"
+  fi
   probe_start "$APP_HOST"
   hash0="$(ro '{.status.currentPodHash}')"; rs0="$(rs_count)"
+  ep_sampler_start "$strategy-detach"
   set_strategy "$strategy" detach
   git_push "$strategy → 롤링 1단계 (detach)"
   check_app "$strategy detach" "$LAST_SHA" Healthy || true
@@ -498,6 +559,7 @@ detach_to_rolling() { # 전략 이름
   if wait_for 120 no_hash; then pass "$strategy detach: Service selector 에 rollouts-pod-template-hash 없음"; else fail "$strategy detach: selector 해시 남음 ($(svc_selector_hash "$APP"))"; fi
   # <app>-canary 해시가 남아도 weight 0 이라 판정하지 않는다 (차트 0.6.0 service.yaml 주석). Rollouts 가 거두는지 기록만 한다
   log "     참고: $APP-canary selector 해시 '$(svc_selector_hash "$APP-canary")' (비면 Rollouts 가 거둠)"
+  ep_sampler_stop_check "$strategy detach" "$strategy-detach" "$hash0"
   set_strategy RollingUpdate
   git_push "$strategy → 롤링 2단계"
   check_app "롤링 복귀" "$LAST_SHA" Healthy || true
@@ -536,6 +598,45 @@ fi
 check_app "카나리 전환" "$LAST_SHA" Healthy || true
 expect "HTTPRoute weight stable/canary" "100/0" "$(route_weight "$APP")/$(route_weight "$APP-canary")"
 probe_stop_check "롤링 → 카나리"
+
+# ================================================================ R. 중단 직후 detach (abort-detach 시나리오)
+ad_paused() { ro_phase_is Paused && [[ "$(ro '{.status.canary.weights.canary.weight}')" == "20" ]]; }
+ad_aborted() { [[ "$(ro '{.status.abort}')" == "true" && "$(ro '{.status.phase}')" == "Degraded" ]]; }
+ad_weights_back() { [[ "$(route_weight "$APP")/$(route_weight "$APP-canary")" == "100/0" ]]; }
+r3_pods() { kctl "$CTX_TARGET" -n "$APP_NS" get pods -l "rollouts-pod-template-hash=${r3_hash:-none}" -o name 2>/dev/null | grep -c . || true; }
+r3_gone() { [[ "$(r3_pods)" == "0" ]]; }
+if [[ "$SCENARIO" == "abort-detach" ]]; then
+  log "== R. 중단 직후 되돌리기 + detach (가설 1: 정리 지연 중인 중단 Pod 가 운영 Service 에 들어오는가)"
+  stable_hash="$(ro '{.status.stableRS}')"
+  set_marker "$(rev r3)"
+  git_push "카나리 새 리비전 r3 (중단 대상)"
+  if wait_for "$ROLL_WAIT_SEC" ad_paused; then pass "r3 카나리 20% 정지"; else fail "r3 정지 아님 ($(ro '{.status.phase}'))"; fi
+  r3_hash="$(ro '{.status.currentPodHash}')"
+  expect "액션 계정 abort (중단)" "200" "$(rollout_action action abort)"
+  if wait_for "$ROLL_WAIT_SEC" ad_aborted; then pass "중단: Rollout abort, Degraded"; else fail "중단 상태 abort=$(ro '{.status.abort}') phase=$(ro '{.status.phase}')"; fi
+  abort_at=$SECONDS
+  if wait_for 120 ad_weights_back; then pass "중단 뒤 HTTPRoute 100/0"; else fail "중단 뒤 weight $(route_weight "$APP")/$(route_weight "$APP-canary")"; fi
+  # 여기부터의 r3 응답·r3 엔드포인트는 모두 누수다 (라우트가 이미 stable 100)
+  probe_start "$APP_HOST"
+  ep_sampler_start "abort-detach"
+  git -C "$WORK/gitops" revert --no-commit HEAD >/dev/null
+  set_strategy Canary detach
+  git_push "중단 직후 되돌리기 + detach (한 커밋)"
+  log "     중단 확인 → push $((SECONDS - abort_at))초 (r3 정리 지연 30초 안이어야 재현 조건이 선다)"
+  log "     push 직후 r3($r3_hash) Pod $(r3_pods) 개"
+  check_app "중단 직후 되돌리기 + detach" "$LAST_SHA" Healthy || true
+  if wait_for 180 r3_gone; then log "     r3 Pod 정리됨 (중단 확인 뒤 $((SECONDS - abort_at))초)"; else log "     r3 Pod 180초 안에 정리 안 됨"; fi
+  sleep 10
+  ep_sampler_stop_check "중단 직후 detach" "abort-detach" "$stable_hash"
+  set_strategy RollingUpdate
+  git_push "롤링 2단계"
+  check_app "롤링 복귀" "$LAST_SHA" Healthy || true
+  if wait_for 60 deployment_only; then pass "롤링 복귀: Deployment 만 남음"; else fail "롤링 복귀: Deployment/Rollout 상태가 예상과 다름 (60초 대기)"; fi
+  probe_stop_check "중단 직후 detach → 롤링"
+  r3_seen="$(awk -v r="$(rev r3)" '$3 == r' "$WORK/probe.log" | grep -c . || true)"
+  expect "중단 뒤 r3 응답 없음 (누수)" "0" "${r3_seen:-0}"
+  finish; exit 0
+fi
 if [[ "$SCENARIO" != "all" ]]; then finish; exit 0; fi
 
 probe_start "$APP_HOST"

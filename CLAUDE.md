@@ -70,7 +70,7 @@ make drift-check PROFILE=nhncloud    # 대상 클러스터 애드온 드리프�
 make configure ADDON_RECONCILE=true  # 대상 클러스터 helm 애드온을 같은 values 로 다시 upgrade 해 수동 변경을 되돌린다
 make portal-dev         # 포털 BFF 로컬 개발 실행 (5-5, 127.0.0.1:18080, Ctrl-C 로 끝낸다. PROVISIONER=true 면 대조 실행, WEB=true 면 FE 도 띄운다)
 make verify-portal-identity # 포털 머신 신원·도구 계정 권한 대조군 (5-5, configure 뒤, Jenkins 시험 빌드 1회)
-make verify-progressive PROFILE=nhncloud # 점진 배포 완료 기준 (ADR 0035, 약 40분. 테넌트 저장소 임시 브랜치·임시 앱 progressive-probe 를 만들고 지운다. TELOS_PROGRESSIVE_SCENARIO=canary-switch|bluegreen-canary-switch 는 전환 재현용)
+make verify-progressive PROFILE=nhncloud # 점진 배포 완료 기준 (ADR 0035, 약 40분. 테넌트 저장소 임시 브랜치·임시 앱 progressive-probe 를 만들고 지운다. TELOS_PROGRESSIVE_SCENARIO=canary-switch|bluegreen-canary-switch 는 전환 재현용, abort-detach 는 중단 직후 Git 직접 detach 누수 재현용(약 10분, 누수가 보이면 FAIL). 동시 실행은 시작 시 거부한다. 연속 요청·엔드포인트 기록은 ~/.telos/<프로필>/verify/progressive-<RUN_ID>/ 에 남는다)
 make lint               # 커밋 전 필수: bash -n, shellcheck, ansible-lint, 부트스트랩 단계 목록 대조
 make down CONFIRM=yes
 ```
