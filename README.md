@@ -6,7 +6,7 @@ Telos 는 **멀티 클러스터 GitOps 배포 플랫폼**이다. 개발자는 �
 
 > Telos 는 개인 기술 검증을 위한 프로젝트다. 운영 서비스가 아니다.
 
-- 가이드 사이트: <https://docs.telos-srep.cloud>
+- 가이드 사이트: <https://docs.telos-srep.cloud> (환경 종료 뒤에도 기록으로 유지)
 - 설계 원본: [`docs/design.md`](docs/design.md)
 - 결정 기록: [`docs/adr/`](docs/adr/README.md)
 
@@ -41,11 +41,13 @@ flowchart LR
 
 주요 구성 요소: Argo CD, Jenkins(Kubernetes Plugin), Harbor, Keycloak, OpenBao, External Secrets Operator, Envoy Gateway(Gateway API), cert-manager, cosign, Prometheus·Loki·Tempo·Grafana·Alloy. 도구 선택과 근거는 ADR 에 있다.
 
-## 현재 상태 (2026-11-28)
+## 현재 상태 (2026-12)
+
+> **2026년 12월 NHN Cloud 검증 환경 자원을 내렸다.** 클러스터와 그 위의 포털(`https://portal.telos-srep.cloud`), 도구 화면은 더 이상 접속할 수 없다. 가이드 사이트는 기록으로 남긴다. 아래 표는 환경을 내리기 전 마지막 상태이고, 이후 다시 실측하지 않았다.
 
 | 항목 | 상태 |
 |---|---|
-| 대상 프로필 | `nhncloud`: NHN Cloud NKS 두 클러스터 `mgmt-kr1`(Management)·`alpha-kr1`(Alpha), 도메인 `telos-srep.cloud` |
+| 대상 프로필 | `nhncloud`: NHN Cloud NKS 두 클러스터 `mgmt-kr1`(Management)·`alpha-kr1`(Alpha), 도메인 `telos-srep.cloud`. 2026년 12월 자원 철수 |
 | 무개입 재구축 | 클러스터 정리 뒤 `make bootstrap` 약 20분 → `make provision` 1분 → 첫 빌드 배포까지 사람 조치 없이 완료, Argo CD 전 Application Synced/Healthy |
 | 통합 검증 | `make verify-all` PASS 395 / FAIL 0 (약 25분) |
 | 로컬 프로필 (`local`, k3d) | 코드는 남아 있으나 2026-11-25 부터 진행하지 않는다 |
@@ -87,6 +89,8 @@ Telos 는 여러 저장소로 나뉜다. 이 저장소는 작업 공간의 다�
 | `mise.toml` | 도구 버전 (kubectl, helm, terraform) |
 
 ## 시작하기 (nhncloud 프로필)
+
+> 환경을 내리기 전까지 검증한 절차다. 다시 세우려면 아래 순서를 처음부터 따른다.
 
 ### 준비
 
