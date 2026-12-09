@@ -2,9 +2,9 @@ import type { Config } from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
 import { themes as prismThemes } from 'prism-react-renderer';
 
-// 프로젝트 성격 고지 (guide-site G9). 모든 페이지 상단에 닫을 수 없게 띄운다
+// 프로젝트 성격 고지 (guide-site G9)와 클라우드 검증 환경 종료 안내. 모든 페이지 상단에 닫을 수 없게 띄운다
 const NOTICE =
-  'Telos 는 개인 기술 검증을 위한 프로젝트입니다. 프로덕션 환경에서 쓰도록 만든 제품이 아니며, 보안·가용성·데이터 보존·지원을 보장하지 않습니다. <a href="/#not-this-project">자세히</a>';
+  'Telos 는 개인 기술 검증을 위한 프로젝트입니다. 프로덕션 환경에서 쓰도록 만든 제품이 아니며, 보안·가용성·데이터 보존·지원을 보장하지 않습니다. <a href="/#not-this-project">자세히</a><br/>2026년 12월 클라우드 검증 환경을 내려 포털(portal.telos-srep.cloud)은 더 이상 접속할 수 없습니다. 이 사이트는 설계와 검증 기록으로 남겨 둡니다. <a href="/#cloud-env-ended">자세히</a>';
 
 const config: Config = {
   title: 'Telos',
@@ -79,7 +79,7 @@ const config: Config = {
     // 링크 미리보기 썸네일 (og:image · twitter:image). 1200x630
     image: 'img/og-telos.png',
     announcementBar: {
-      id: 'project-notice',
+      id: 'project-notice-env-ended',
       content: NOTICE,
       isCloseable: false,
     },
@@ -92,7 +92,6 @@ const config: Config = {
       logo: { alt: 'Telos', src: 'img/favicon.svg' },
       items: [
         { type: 'docSidebar', sidebarId: 'guide', position: 'left', label: '가이드' },
-        { href: 'https://portal.telos-srep.cloud', label: '포털', position: 'right' },
       ],
     },
     footer: {
